@@ -32,6 +32,10 @@ export default defineConfig({
       '@dsh-mywork/core',
       '@dsh-mywork/evidence',
       '@dsh-mywork/execution',
+      // Step 7 mounts the attempt's gate port here (`R-68`), so the runner is a
+      // runtime import of this bundle like the other workspace packages, and it
+      // has to be inlined for the same reason.
+      '@dsh-mywork/gate-runner',
       '@dsh-mywork/lease',
       '@dsh-mywork/planner',
       '@dsh-mywork/scheduler',

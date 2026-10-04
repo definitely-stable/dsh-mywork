@@ -177,19 +177,25 @@ test('the inventory covers exactly the nine events the contract lists', () => {
   assert.equal(keys.length, 9)
   assert.deepEqual([...keys].sort(), [...EVENTS].sort(), 'the key set is the event set')
 
-  // Step 6 gave exactly two of the nine a producer: the attempt launch settles an
-  // attempt and records the §16.2 event that settlement produces. The partition is
-  // asserted in both directions, so a verdict cannot move without this test seeing
-  // it — and the other seven are still `none`.
+  // Steps 6 and 7 gave five of the nine a producer: the attempt launch settles an
+  // attempt, the review path drives a task to `awaiting-review` and rules on the
+  // claim it queues, and the integrator's finalization is the transition that
+  // closes the blockers waiting on the task. The partition is asserted in both
+  // directions, so a verdict cannot move without this test seeing it — and the
+  // other four are still `none`.
   const produced = [...controller.producedSchedulerEvents()]
   const unproduced = [...controller.unproducedSchedulerEvents()]
   assert.equal(produced.length + unproduced.length, EVENTS.length)
   assert.deepEqual([...produced, ...unproduced].sort(), [...EVENTS].sort())
-  assert.deepEqual(produced, ['agent.idle', 'agent.failed'], 'the attempt launch produces these two transitions')
+  assert.deepEqual(
+    produced,
+    ['dependency.closed', 'review.requested', 'review.rejected', 'agent.idle', 'agent.failed'],
+    'the launch, the review path and the integrator produce these five transitions',
+  )
   assert.deepEqual(
     unproduced,
-    EVENTS.filter(event => event !== 'agent.idle' && event !== 'agent.failed'),
-    'the other seven events are unproduced, in §16.2 order',
+    ['task.created', 'task.ready', 'config.changed', 'workspace.enabled'],
+    'the other four events are unproduced, in §16.2 order',
   )
   assert.equal(Object.isFrozen(controller.producedSchedulerEvents()), true)
   assert.equal(Object.isFrozen(controller.unproducedSchedulerEvents()), true)
@@ -251,30 +257,31 @@ test('every verdict is anchored to a file:line that exists and is not blank', ()
 })
 
 test('the two verdict kinds of §6 are stated as §6 states them', () => {
-  // §6 rows 1–3, 5–8: the path exists, no production caller reaches it. Two of
-  // those rows moved in step 6: the attempt launch now reaches the settle and the
-  // binding, so `agent.idle` and `agent.failed` are producers rather than
-  // unreachable paths.
-  const unreachable = EVENTS.filter(event =>
-    event !== 'review.requested'
-    && event !== 'workspace.enabled'
-    && event !== 'agent.idle'
-    && event !== 'agent.failed')
-  assert.equal(unreachable.length, 5)
+  // §6 rows 1–3, 5, 8: the path exists, no production caller reaches it. Three of
+  // those rows have moved — step 6 reached the settle and the binding
+  // (`agent.idle`/`agent.failed`), step 7 reached the review path and the
+  // integrator's finalization (`review.requested`, `review.rejected`,
+  // `dependency.closed`) — so what is left here is exactly the three whose path
+  // still has no production caller.
+  const unreachable = ['task.created', 'task.ready', 'config.changed']
   for (const event of unreachable) {
+    assert.equal(INVENTORY[event].kind, 'none', `${event} has no producer`)
     assert.match(INVENTORY[event].why, /PRODUCER-UNREACHABLE/, `${event} is §6 PRODUCER-UNREACHABLE`)
   }
 
-  // The two the step made reachable: a producer, and no longer an explanation.
-  for (const event of ['agent.idle', 'agent.failed']) {
-    assert.equal(INVENTORY[event].kind, 'producer', `${event}: the attempt launch performs its transition`)
+  // The five the two steps made reachable: a producer, and no longer an explanation.
+  for (const event of [
+    'dependency.closed',
+    'review.requested',
+    'review.rejected',
+    'agent.idle',
+    'agent.failed',
+  ]) {
+    assert.equal(INVENTORY[event].kind, 'producer', `${event}: a production path performs its transition`)
   }
 
-  // §6 rows 4 and 9: no path performs the transition at all — `review.requested`
-  // names the machine that would, and `workspace.enabled` names the read-only
-  // store that has no writer.
-  assert.match(INVENTORY['review.requested'].why, /NO-PRODUCER/)
-  assert.match(INVENTORY['review.requested'].why, /packages\/core\/src\/task\.ts:378/, 'the machine is named')
+  // §6 row 9: no path performs the transition at all — `workspace.enabled` names
+  // the read-only store that has no writer.
   assert.match(INVENTORY['workspace.enabled'].why, /NO-PRODUCER/)
   assert.match(INVENTORY['workspace.enabled'].why, /TeamStateStore/)
   assert.match(INVENTORY['workspace.enabled'].why, /no such path at all/)
@@ -359,5 +366,9 @@ test('the producer branch of the check has teeth: it finds a literal that is the
     )
     assert.equal(lineHasLiteralInCode(absolute, Number(line), event), true, `${event}: ${INVENTORY[event].at} holds it in code`)
   }
-  assert.deepEqual(claimed, ['agent.idle', 'agent.failed'], 'the attempt launch is what step 6 made reachable')
+  assert.deepEqual(
+    claimed,
+    ['dependency.closed', 'review.requested', 'review.rejected', 'agent.idle', 'agent.failed'],
+    'the launch, the review path and the integrator are what steps 6 and 7 made reachable',
+  )
 })

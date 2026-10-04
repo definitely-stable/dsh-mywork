@@ -135,14 +135,66 @@ function scrub(source) {
  * skipped. That is the same class of hole as the one F-42 closes, so it is
  * closed here too. Measured across all 115 package sources, the exclusion drops
  * exactly one bogus specifier (`beads-adapter/src/memory.ts`) and adds none.
+ *
+ * Template literals are dropped by {@link scrub}, which is what keeps a bundle's
+ * own diagnostic prose — `cannot move from "${review.state}"`, `a review is
+ * requested from "awaiting-review"` — from reading as an import clause. That
+ * works on sources, and it is why {@link specifiersOf} is the right reader there.
+ * It is **not** enough for a built bundle: `scrub` is a single left-to-right pass
+ * and a nested template literal inside a `${…}` desynchronizes it, after which a
+ * later backtick is no longer recognised as one. Step 7 made `integrator.ts`,
+ * `review.ts` and `review-queue.ts` reachable from the controller bundle for the
+ * first time, and four such fragments arrived with them. Bundles are therefore
+ * read by {@link bundleSpecifiersOf}, which anchors on the statement instead of
+ * depending on the tokenizer's state.
  */
 function specifiersOf(source) {
+  assertNoTemplateImport(source)
   const scrubbed = scrub(source)
   return [
     ...[...scrubbed.matchAll(/\bfrom\s*['"]([^'"\s]+)['"]/g)].map(match => match[1]),
     ...[...scrubbed.matchAll(/\bimport\s*['"]([^'"\s]+)['"]/g)].map(match => match[1]),
     ...[...scrubbed.matchAll(/\bimport\s*\(\s*['"]([^'"\s]+)['"]/g)].map(match => match[1]),
   ]
+}
+
+/**
+ * Every module specifier a BUILT bundle imports, read at statement level.
+ *
+ * A bundler emits one import clause per line and hoists all of them, so an
+ * import always begins its own line — while prose inside a diagnostic can only
+ * *contain* the word `from`, never begin a line with `import … from '…'`. The
+ * pattern therefore needs no tokenizer state at all, which is exactly the
+ * property {@link specifiersOf} cannot offer on 972 KB of generated code.
+ *
+ * The two readers are deliberately separate: a source file may wrap an import
+ * across lines, which no line-anchored pattern can see, and a bundle may nest a
+ * template literal, which the tokenizer cannot survive. Each reads the artifact
+ * it fits, and the pair is pinned by `the two readers agree on what a clause is`.
+ * @param source - the built file's text.
+ * @returns every specifier its import and re-export clauses name, deduplicated.
+ */
+function bundleSpecifiersOf(source) {
+  assertNoTemplateImport(source)
+  return [...new Set([
+    ...[...source.matchAll(/^import\s+(?:[^'"\n]*?\sfrom\s*)?['"]([^'"\n]+)['"]/gm)].map(match => match[1]),
+    ...[...source.matchAll(/^export\s+[^'"\n]*?\sfrom\s*['"]([^'"\n]+)['"]/gm)].map(match => match[1]),
+  ])]
+}
+
+/**
+ * Whether a file carries a dynamic import whose specifier is a template literal.
+ *
+ * The one form the blanking above could hide. It is not used anywhere in this
+ * repository, and this guard is what keeps that true: if one is ever written,
+ * this throws with the file's name instead of silently narrowing the scan.
+ * @param source - the file's text.
+ * @throws {Error} when a template-literal dynamic import is present.
+ */
+function assertNoTemplateImport(source) {
+  if (/import\s*\(\s*`/.test(scrub(source))) {
+    throw new Error('a dynamic import with a template literal cannot be checked by this scan; use a string specifier')
+  }
 }
 
 /** Read a package manifest. */
@@ -239,6 +291,42 @@ test('the cordis allowlist is the only thing that lets a platform import through
   assert.equal(forbiddenIn('@deepseek-ai/dsh-home-paths', FORBIDDEN, ALLOWED_PLATFORM), '@deepseek-ai/')
 })
 
+test('the two readers agree on what an import clause is, and reject prose', () => {
+  // Both directions are pinned for both readers: a real clause is read, and a
+  // bundle's own diagnostic prose — which says `from "…"` — is not. The bundle
+  // reader must also survive the construct that desynchronizes the tokenizer.
+  const real = "import { createIntegrator } from '@dsh-mywork/execution'"
+  assert.deepEqual(specifiersOf(real), ['@dsh-mywork/execution'], 'the source reader reads a real clause')
+  assert.deepEqual(bundleSpecifiersOf(real), ['@dsh-mywork/execution'], 'and so does the bundle reader')
+
+  const prose = 'const m = `task "T-1" is in "ready"; a review is requested from "awaiting-review"`'
+  assert.deepEqual(specifiersOf(prose), [], 'a bare `from "…"` inside a template literal is not an import')
+  assert.deepEqual(bundleSpecifiersOf(prose), [], 'and the bundle reader does not fall for it either')
+
+  // The construct that made the single-pass tokenizer useless on the real
+  // bundle: a template nested inside the interpolation of another one. The
+  // bundle reader never depends on that state, so it reads the clause beside it.
+  const nested = 'const m = `a ${x ? `b` : `c`} d`\nimport x from "node:fs"\n'
+  assert.deepEqual(
+    bundleSpecifiersOf(nested),
+    ['node:fs'],
+    'a nested template does not hide the import that follows it',
+  )
+
+  // The one form the tokenizer cannot see is refused rather than ignored, so a
+  // future template-literal dynamic import fails loudly instead of passing.
+  assert.throws(
+    () => specifiersOf('const mod = await import(`./${name}.ts`)'),
+    /template literal cannot be checked/,
+  )
+  assert.throws(
+    () => bundleSpecifiersOf('const mod = await import(`./${name}.ts`)'),
+    /template literal cannot be checked/,
+  )
+  // A string-specifier dynamic import is read, and it always was.
+  assert.deepEqual(specifiersOf("const mod = await import('./loaded.ts')"), ['./loaded.ts'])
+})
+
 test('the domain packages declare no runtime dependencies', () => {
   const contracts = manifestOf('contracts')
   const core = manifestOf('core')
@@ -251,7 +339,7 @@ test('the domain packages declare no runtime dependencies', () => {
 test('the built packages carry exactly the imports they are allowed to', () => {
   // The two domain bundles inline everything they use, so they import nothing.
   for (const relative of ['packages/contracts/lib/index.js', 'packages/core/lib/index.js']) {
-    assert.deepEqual(specifiersOf(readFileSync(join(repoRoot, relative), 'utf8')), [], `${relative} imports`)
+    assert.deepEqual(bundleSpecifiersOf(readFileSync(join(repoRoot, relative), 'utf8')), [], `${relative} imports`)
   }
 
   // The controller is the published bundle, and since the composition root mounts
@@ -260,7 +348,7 @@ test('the built packages carry exactly the imports they are allowed to', () => {
   // specifiers are the host runtime and `node:*`; a `@dsh-mywork/*` import would
   // mean a workspace package was NOT inlined, and any other `@deepseek-ai/*`
   // would mean a dependency the host does not promise to provide.
-  const controller = specifiersOf(readFileSync(join(repoRoot, 'packages/controller/lib/index.js'), 'utf8'))
+  const controller = bundleSpecifiersOf(readFileSync(join(repoRoot, 'packages/controller/lib/index.js'), 'utf8'))
   assert.deepEqual(
     controller.filter(specifier => !specifier.startsWith('node:')),
     ['@deepseek-ai/cordis'],
@@ -319,7 +407,7 @@ test('the domain packages do not import the storage layer', () => {
 })
 
 test('the built storage package carries only Node builtin imports', () => {
-  const found = specifiersOf(readFileSync(join(repoRoot, 'packages/storage/lib/index.js'), 'utf8'))
+  const found = bundleSpecifiersOf(readFileSync(join(repoRoot, 'packages/storage/lib/index.js'), 'utf8'))
   assert.ok(found.length > 0, 'expected the built storage bundle to import its Node builtins')
   for (const specifier of found) {
     assert.match(specifier, /^node:/, `packages/storage/lib/index.js must stay self-contained, found "${specifier}"`)
@@ -402,7 +490,7 @@ test('the domain packages do not import the evidence layer', () => {
 })
 
 test('the built evidence package carries only Node builtin imports', () => {
-  const found = specifiersOf(readFileSync(join(repoRoot, 'packages/evidence/lib/index.js'), 'utf8'))
+  const found = bundleSpecifiersOf(readFileSync(join(repoRoot, 'packages/evidence/lib/index.js'), 'utf8'))
   assert.ok(found.length > 0, 'expected the built evidence bundle to import its Node builtins')
   for (const specifier of found) {
     assert.match(specifier, /^node:/, `packages/evidence/lib/index.js must stay self-contained, found "${specifier}"`)
@@ -482,7 +570,7 @@ test('the domain packages do not import the lease layer', () => {
 })
 
 test('the built lease package carries no external import at all', () => {
-  const found = specifiersOf(readFileSync(join(repoRoot, 'packages/lease/lib/index.js'), 'utf8'))
+  const found = bundleSpecifiersOf(readFileSync(join(repoRoot, 'packages/lease/lib/index.js'), 'utf8'))
   // Unlike the storage and evidence bundles, this one needs no Node builtin: it
   // only issues SQL through the executor the caller hands in. An import here
   // would mean a workspace package was NOT inlined.
@@ -557,7 +645,7 @@ test('the built execution package inlines its layers and imports only its own bu
   // The scanner is textual and the bundle keeps its doc comments, so prose can
   // contain the word "from" — only real module specifiers are considered, which is
   // what the `node:` / `@` / relative prefixes below select.
-  const found = specifiersOf(readFileSync(join(repoRoot, 'packages/execution/lib/index.js'), 'utf8'))
+  const found = bundleSpecifiersOf(readFileSync(join(repoRoot, 'packages/execution/lib/index.js'), 'utf8'))
   const modules = found.filter(specifier => specifier.startsWith('node:') || specifier.startsWith('@') || specifier.startsWith('.'))
   // The workspace layers must be inlined; the only external module allowed is the
   // Node builtin the saga uses for its unique evidence suffix.

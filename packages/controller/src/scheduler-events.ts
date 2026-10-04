@@ -6,12 +6,15 @@
  * tenth one as a programming error (`packages/scheduler/src/service.ts:511-527`,
  * the `requireKick` refusal at `:520`).
  * This module records, per event, **who would perform the transition** that
- * produces it — and it records the truth of this deployment. Since step 6 two of
- * the nine have a producer: the attempt launch runs an admitted attempt and, on
+ * produces it — and it records the truth of this deployment. Steps 6 and 7 gave
+ * five of the nine a producer: the attempt launch runs an admitted attempt and, on
  * its way out, either records the run's session as an idle instance (`agent.idle`)
- * or settles the attempt as failed (`agent.failed`). The other seven are still
- * `{ kind: 'none', why }`, and {@link producedSchedulerEvents} names exactly the
- * two.
+ * or settles the attempt as failed (`agent.failed`); the review path walks a
+ * settled attempt's task into `awaiting-review` (`review.requested`) and rules on
+ * the claim it queued (`review.rejected`); and the integrator's finalization is
+ * the transition that closes the dependencies waiting on a task
+ * (`dependency.closed`). The other four are still `{ kind: 'none', why }`, and
+ * {@link producedSchedulerEvents} names exactly the five.
  *
  * A producer verdict names the **transition**, not a delivery: nothing in
  * `packages/**` calls `.kick(...)`, so the events are still not handed to the
@@ -78,7 +81,7 @@ function frozenInventory(
 
 /**
  * Every §16.2 event, with the producer that performs its transition — or the
- * exact reason none exists. Two producers today: see the module doc.
+ * exact reason none exists. Five producers today: see the module doc.
  */
 export const SCHEDULER_EVENT_PRODUCERS: Readonly<Record<SchedulerEventType, SchedulerEventProducer>> =
   frozenInventory({
@@ -97,25 +100,28 @@ export const SCHEDULER_EVENT_PRODUCERS: Readonly<Record<SchedulerEventType, Sche
         + '`packages/beads-adapter/src/adapter.ts:584`; no caller anywhere in `packages/**` targets `ready`.',
     },
     'dependency.closed': {
-      kind: 'none',
-      why:
-        'PRODUCER-UNREACHABLE: a dependency closes when its blocker reaches `done`, which is '
-        + '`packages/execution/src/integrator.ts:1104` through the helper at `packages/execution/src/integrator.ts:632`; '
-        + '`createIntegrator` is constructed only by tests, so the production path never runs it.',
+      kind: 'producer',
+      owner:
+        'the integration path (`integration.ts` → `Integrator.finalize` → the revision-guarded `graph.transition` to '
+        + '`done` at `packages/execution/src/integrator.ts:1104`): finalizing a task is the transition that closes the '
+        + 'dependencies waiting on it, and the record of the integration carries the event that transition produces',
+      at: 'packages/controller/src/integration.ts:123',
     },
     'review.requested': {
-      kind: 'none',
-      why:
-        'NO-PRODUCER: the transition machine exists — `packages/core/src/task.ts:378` is the `awaiting-review` branch — '
-        + 'but `transitionTask` has no caller anywhere in `packages/**`, and `ReviewQueue.requestReview` '
-        + '(`packages/execution/src/review-queue.ts:1642`) only refuses unless the task is already `awaiting-review` '
-        + '(`packages/execution/src/review-queue.ts:1675`), a state nothing writes.',
+      kind: 'producer',
+      owner:
+        'the review path (`review-launch.ts` → `ReviewLaunch.afterSettle`): a settled successful attempt walks its '
+        + 'task `executing` → `awaiting-review` — the branch at `packages/core/src/task.ts:378` — and the record of '
+        + 'the walk carries the event that transition produces',
+      at: 'packages/controller/src/review-launch.ts:114',
     },
     'review.rejected': {
-      kind: 'none',
-      why:
-        'PRODUCER-UNREACHABLE: `ReviewQueue.rejectReview` (`packages/execution/src/review-queue.ts:2093`) is the path '
-        + 'that would reject; the controller composes the queue, but the method is called only from tests.',
+      kind: 'producer',
+      owner:
+        'the review path (`review-launch.ts` → `ReviewLaunch.rule` → `ReviewQueue.rejectReview`, declared at '
+        + '`packages/execution/src/review-queue.ts:2093`): a refusal settles the claim as `rejected` and reopens the '
+        + 'task, and the record of the ruling carries the event that settlement produces',
+      at: 'packages/controller/src/review-launch.ts:115',
     },
     'agent.idle': {
       kind: 'producer',
@@ -155,16 +161,19 @@ export const SCHEDULER_EVENT_PRODUCERS: Readonly<Record<SchedulerEventType, Sche
 
 /**
  * Events whose verdict names a producer that performs the transition, in §16.2
- * order. Today `agent.idle` and `agent.failed`: {@link SCHEDULER_EVENT_PRODUCERS}
- * is the evidence.
+ * order. Today `dependency.closed`, `review.requested`, `review.rejected`,
+ * `agent.idle` and `agent.failed`: {@link SCHEDULER_EVENT_PRODUCERS} is the
+ * evidence.
  */
 export function producedSchedulerEvents(): readonly SchedulerEventType[] {
   return Object.freeze(SCHEDULER_EVENT_TYPES.filter(event => SCHEDULER_EVENT_PRODUCERS[event].kind === 'producer'))
 }
 
 /**
- * Events with no producer, in §16.2 order. Today all nine of them, which is why
- * the armed scheduler is timer-only.
+ * Events with no producer, in §16.2 order. Today four of them — `task.created`,
+ * `task.ready`, `config.changed` and `workspace.enabled` — which is why the armed
+ * scheduler is timer-only for everything but a settled attempt, a ruled review
+ * and a finalized integration.
  */
 export function unproducedSchedulerEvents(): readonly SchedulerEventType[] {
   return Object.freeze(SCHEDULER_EVENT_TYPES.filter(event => SCHEDULER_EVENT_PRODUCERS[event].kind === 'none'))

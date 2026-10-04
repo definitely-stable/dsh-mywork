@@ -46,6 +46,7 @@ import {
   type ControllerConfig,
   type ControllerState,
 } from '@dsh-mywork/core'
+import { readGatePolicies } from '@dsh-mywork/gate-runner'
 import { mountModelCatalog } from './model-catalog.ts'
 import {
   DSH_AGENT_RUNTIME_KIND,
@@ -63,9 +64,30 @@ export {
   myworkDatabaseMigrations,
   type MyWorkApplication,
   type MyWorkApplicationOptions,
+  type MyWorkIntegrationSurface,
+  type MyWorkReviewPathSurface,
   type MyWorkSubsystem,
   type MyWorkSubsystemName,
 } from './app.ts'
+
+/**
+ * The step-7 production review path: a settled attempt becomes a queued review,
+ * and a ruling becomes an approval or a rejection (`E-19`…`E-24`).
+ */
+export {
+  REVIEW_EVENT_BY_OUTCOME,
+  REVIEW_LAUNCH_CAPACITY,
+  createReviewLaunch,
+  type ReviewEvidencePort,
+  type ReviewEvidenceRequest,
+  type ReviewLaunch,
+  type ReviewLaunchDeps,
+  type ReviewLaunchOutcome,
+  type ReviewLaunchRecord,
+  type ReviewLaunchStats,
+  type ReviewRuleRequest,
+  type ReviewSettleRequest,
+} from './review-launch.ts'
 
 /** Controller-owned projection that feeds one deterministic scheduler tick. */
 export {
@@ -279,6 +301,22 @@ export {
   type AttemptLaunchRequest,
   type AttemptLaunchStats,
 } from './attempt-launch.ts'
+/**
+ * The step-7 composition of the integrator: the three ports the module declares,
+ * built here, and the §16.2 event its finalization produces.
+ */
+export {
+  INTEGRATION_CAPACITY,
+  INTEGRATION_CORRELATION_ID,
+  INTEGRATION_EVENT_BY_STATE,
+  createIntegrationComposition,
+  type IntegrationAttentionWriter,
+  type IntegrationComposition,
+  type IntegrationCompositionDeps,
+  type IntegrationRecord,
+  type IntegrationRunOutcome,
+  type IntegrationStats,
+} from './integration.ts'
 /** The production attempt runtime: one `AttemptRunPort` over the platform's agent runtime. */
 export {
   ATTEMPT_RUN_POLL_MS,
@@ -298,6 +336,14 @@ export {
  * gains the table by migration, for one — must not spell the literal itself.
  */
 export { ATTEMPT_WORKTREE_SCHEMA_NAME } from '@dsh-mywork/execution'
+
+/**
+ * The integration ledger's schema, re-exported for the same reason as
+ * {@link ATTEMPT_WORKTREE_SCHEMA_NAME}: this root allocates its number, the
+ * migration belongs to `@dsh-mywork/execution` (§19, `E-28`), and a consumer
+ * that needs the name must not spell the literal itself.
+ */
+export { INTEGRATION_SCHEMA_NAME } from '@dsh-mywork/execution'
 
 /** The §22/§39 session and agent-runtime binding, re-exported as its public surface. */
 export {
@@ -408,6 +454,23 @@ export interface Config {
    * `MyWorkApplication.attempts.missing` names the ones it did not provide.
    */
   attemptRuntime?: 'off' | 'live'
+  /**
+   * The gate sets of every workspace, as the deployment declares them (`R-68`).
+   *
+   * Step 6 made the attempt's gate port injectable and nothing built it, so a
+   * deployment had no way to make gates run: with no `gate-result` records the
+   * review queue refuses admission, and every attempt reads as "verification was
+   * not run". This key is that missing configuration surface — a plain
+   * declaration (`[{ workspaceId, gates: [{ id, command, args, … }] }]`) which
+   * this row validates and hands to the root, and **absent means no gate port is
+   * mounted at all**, never a default set.
+   *
+   * The declaration is refused loudly rather than ignored: a typo in a profile
+   * that silently disabled verification would be worse than a mount that fails.
+   * `@dsh-mywork/gate-runner` carries the reader, so the vocabulary of a refusal
+   * is defined once, beside the runner that executes the gates.
+   */
+  gatePolicies?: unknown
 }
 
 /**
@@ -488,11 +551,22 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   // read here, before the application exists, and its default is off — a profile
   // that says nothing gets no session and no model call.
   const liveRun = attemptRuntimeEnabled(config) ? liveAttemptRuntime(adapters, clock) : undefined
+  // Step 7 / `R-68`: the gate sets this deployment declared. The reader is the
+  // runner's own, so a malformed declaration is refused with the same vocabulary
+  // the port refuses a malformed request with — and a profile typo fails the
+  // mount rather than silently leaving verification unrun.
+  const declaredGates = config?.gatePolicies === undefined ? undefined : readGatePolicies(config.gatePolicies)
+  if (declaredGates !== undefined && !declaredGates.ok) {
+    throw new TypeError(
+      `dsh-mywork: gatePolicies is not a valid gate declaration — ${declaredGates.error.message}`,
+    )
+  }
   const app = createMyWorkApplication({
     clock,
     adapters,
     diagnostics: resolved.diagnostics,
     ...(liveRun === undefined ? {} : { attemptRun: liveRun }),
+    ...(declaredGates === undefined ? {} : { gatePolicies: declaredGates.value }),
     // This row *is* the embedded deployment: it lives inside the DSH host
     // process, so unloading the row stops the controller with it. A resident
     // (headless) profile mounts the same application with `mode: 'resident'`

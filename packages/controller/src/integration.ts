@@ -1,0 +1,1106 @@
+/**
+ * The deployment's composition of the integrator (step 7, `W-INTEGRATE`; §9, §19, §48).
+ *
+ * `createIntegrator` (`packages/execution/src/integrator.ts:573`) was written with
+ * every dependency injected and, until this module existed, no line of
+ * `packages/**` supplied any of them: it was constructed only by tests. Three of
+ * the ports it asks for have no implementation anywhere in the repository, and
+ * this module is where each of them is built out of durable state:
+ *
+ * - **`IntegrationRecordPort`** answers the four questions the admission and the
+ *   finalize ask. The attempt's identity comes from the attempt table, read
+ *   through `execution`'s own `readAttempt` (`packages/execution/src/store.ts:389`);
+ *   its directory and its base commit come from the worktree registry
+ *   (`WorktreePort.resolve`), which is the only component that may speak for a
+ *   checkout; the artifact under review — `headSha` and `diffHash` — comes from the
+ *   review claim the queue holds for that attempt (`ReviewQueue.queueOf`), because
+ *   the `attempt` table stores neither (R-74); and the target branch's head comes
+ *   from `GitPort.resolveHead` of the deployment's shared checkout, which is the
+ *   value `IntegrationSubject.targetHeadSha` exists to compare against.
+ * - **`IntegrationGatePort`** is a bridge, not a second gate runner (D2). The
+ *   integrator asks the *workspace's policy* of `{workspaceId, cwd, strict}`
+ *   (`integrator.ts:291`) while `AttemptGatePort` is asked for a run pinned to an
+ *   exact head (`packages/contracts/src/verification.ts:221`). The bridge names
+ *   the pin — `GitPort.resolveHead(request.cwd)` — and the attempt the run belongs
+ *   to, which it reads from the integration ledger row of the operation identity
+ *   the integrator passed. Nothing is invented: `strict` has no field in
+ *   `AttemptGateRequest`, so it is not forwarded; the policy's own strictness (and
+ *   the `required` flag of each gate) is the workspace's decision.
+ * - **`IntegrationEscalationPort`** is the writer of `needs-attention` and of the
+ *   `HumanDecision` request (D3). The graph move is deduplicated by a fresh read
+ *   exactly as `createStallEscalator` does it (`packages/execution/src/stall.ts:347`)
+ *   — a task already there is `already` and writes nothing — and the two durable
+ *   records are written through {@link IntegrationAttentionWriter}, the deployment's
+ *   own seam for them. Neither method waits for a human: both return markers
+ *   (`Q-19`).
+ *
+ * **Idempotency is the integrator's**, not this module's: `integrate` and
+ * `finalize` are keyed by `meta.operationId`, the insert is
+ * `ON CONFLICT (operation_id) DO NOTHING`, a settled operation replays its recorded
+ * outcome, and every later write re-states the state it read
+ * (`packages/execution/src/integration-schema.ts:256`, `:314`). What this module
+ * adds is the *record* of each call, so a repeat is visible as a repeat and the
+ * §16.2 event is claimed only when the transition it names actually happened —
+ * {@link INTEGRATION_EVENT_BY_STATE} is attached to a call that moved the task to
+ * `done`, never to one that replayed it.
+ *
+ * Nothing here spawns a process, opens a repository, or reads a clock of its own:
+ * git arrives as a port, time as a port, and the only import outside the workspace
+ * packages is the type surface of the store. `packages/execution` stays on
+ * `node:crypto`.
+ * @module
+ */
+
+import {
+  MYWORK_ERROR_CODES,
+  REVIEW_TERMINAL_STATES,
+  type AttemptGatePort,
+  type AttemptGateRequest,
+  type AttemptId,
+  type AttemptRecord,
+  type ClockPort,
+  type EpochMs,
+  type GateRunResult,
+  type GitCallOptions,
+  type GitCommitRequest,
+  type GitLandOutcome,
+  type GitLandRequest,
+  type GitPort,
+  type MyWorkErrorCode,
+  type MyWorkErrorShape,
+  type NeedsAttentionReason,
+  type OperationMeta,
+  type Result,
+  type Review,
+  type SchedulerEventType,
+  type Task,
+  type TaskGraphPort,
+  type TaskId,
+  type TaskState,
+  type WorktreePort,
+} from '@dsh-mywork/contracts'
+import { MyWorkError, canTransitionTask, defineOperationMeta, fail, ok } from '@dsh-mywork/core'
+import {
+  createIntegrator,
+  isIntegrationTerminal,
+  readAttempt,
+  readIntegrationOperation,
+  readLiveAttempt,
+  type IntegrationAttentionRequest,
+  type IntegrationCommand,
+  type IntegrationDecisionRequest,
+  type IntegrationEscalationPort,
+  type IntegrationFinalizeCommand,
+  type IntegrationGatePort,
+  type IntegrationGateRequest,
+  type IntegrationOperationRecord,
+  type IntegrationOutcome,
+  type IntegrationRecordPort,
+  type IntegrationState,
+  type IntegrationSubject,
+  type Integrator,
+  type ReviewClaim,
+  type ReviewQueue,
+} from '@dsh-mywork/execution'
+import type { MyWorkStore } from '@dsh-mywork/storage'
+
+/**
+ * The §16.2 event the finalization of a task produces.
+ *
+ * A task that reaches `done` is a dependency that has closed, and the transition
+ * that writes it is `packages/execution/src/integrator.ts:1104` — the guarded
+ * `graph.transition({ to: 'done' })` of `finalizeRow`. The literal sits on its own
+ * declaration line because the producer inventory
+ * (`packages/controller/src/scheduler-events.ts`) anchors to the line that carries
+ * it *in code*, the same device `attempt-launch.ts:88-95` uses for `agent.idle`
+ * and `agent.failed`.
+ *
+ * The record of a call carries the event only when that transition ran: a repeat
+ * of a settled `operationId` replays the recorded outcome and moves nothing, so it
+ * produces nothing.
+ */
+export const INTEGRATION_EVENT_BY_STATE: Readonly<Record<'finalized', SchedulerEventType>> = Object.freeze({
+  finalized: 'dependency.closed',
+})
+
+/** Correlation every record of this composition carries. */
+export const INTEGRATION_CORRELATION_ID = 'integration'
+
+/** Size of the retained window of {@link IntegrationRecord}s. */
+export const INTEGRATION_CAPACITY = 64
+
+/** The §28 state a task an integration could not finish is left in. */
+const ATTENTION_STATE: TaskState = 'needs-attention'
+
+/**
+ * Detail key that marks a failure as "a seam this deployment did not compose".
+ *
+ * The two are different facts and a caller acts on them differently: a refusal is
+ * a decision the integrator reached about the work, while a missing seam is a fact
+ * about the deployment that would refuse the same work on every attempt. The
+ * integrator passes port failures through verbatim, so the marker survives into
+ * the caller's `Result` and into the record of the call.
+ */
+const SEAM_DETAIL = 'integrationSeam'
+
+/**
+ * Where the deployment keeps the two durable artefacts of an escalation.
+ *
+ * `D14`'s `HumanDecision` entity does not exist in this repository yet and §34's
+ * audit catalogue names no "escalation recorded" event, so this module does not
+ * choose a carrier on the deployment's behalf: it states the two writes — one for
+ * the board row the reason belongs to, one for the question a human answers — and
+ * the deployment answers with its carrier's own marker. Both are **required**: an
+ * integration that could settle `needs-attention` with nothing written down would
+ * be the silence §28 exists to prevent.
+ *
+ * Both methods must be non-blocking. They answer with a marker, never with an
+ * answer from a human, so no path of the integrator can hold a session open
+ * waiting for one (`Q-19`).
+ */
+export interface IntegrationAttentionWriter {
+  /**
+   * Record that a task needs attention.
+   * @param request - task, attempt, closed-catalogue reason, and the detail.
+   * @param meta - operation identity carried by the result.
+   * @returns the marker of the row the carrier wrote.
+   */
+  attention(request: IntegrationAttentionRequest, meta: OperationMeta): Promise<Result<string>>
+  /**
+   * File a request for a human decision (`D14`, `MW-030`).
+   * @param request - task, attempt, question, and the answers that may be given.
+   * @param meta - operation identity carried by the result.
+   * @returns the marker of the requested decision.
+   */
+  decision(request: IntegrationDecisionRequest, meta: OperationMeta): Promise<Result<string>>
+}
+
+/** Everything the composition reads and writes through. */
+export interface IntegrationCompositionDeps {
+  /**
+   * The open controller store, resolved per call.
+   *
+   * A resolver rather than an instance because the store exists only while this
+   * controller leads: the surface this module publishes outlives one leadership,
+   * and a captured store would keep integrating through a database the next
+   * leadership already closed.
+   */
+  readonly store: () => MyWorkStore | undefined
+  /** Task graph the final transition writes through and the escalation reads. */
+  readonly graph: TaskGraphPort
+  /** The review queue: the only source of the artifact an approval is bound to. */
+  readonly queue: () => ReviewQueue | undefined
+  /**
+   * Git port of the deployment, resolved per call. The composition never spawns a
+   * process of its own; a deployment that composes none refuses every read the
+   * integrator asks for.
+   */
+  readonly git: () => GitPort | undefined
+  /**
+   * The gates the workspace's policy runs through. Resolved per call for the same
+   * reason as the store: the runner is bound to the store the deployment holds.
+   */
+  readonly gates: () => AttemptGatePort | undefined
+  /** Where `needs-attention` and the human decision request are recorded. */
+  readonly attention: IntegrationAttentionWriter
+  /** Time source; a fake clock keeps every record deterministic in tests. */
+  readonly clock: ClockPort
+  /**
+   * Version the allocator gave the integration migration (`D08`, `F-63`), resolved
+   * per call: it is allocated while the store is opened, not at composition time.
+   */
+  readonly integrationSchemaVersion: () => number | undefined
+  /**
+   * The shared checkout of the deployment: the directory the target branch is
+   * integrated into.
+   *
+   * This is `AttemptIsolation.repository` (`packages/controller/src/app.ts:451`),
+   * and it is the only path that may serve as
+   * {@link IntegrationSubject.targetPath} — a worktree of an attempt is not the
+   * branch the result lands on (§19).
+   */
+  readonly checkout: string
+  /**
+   * The worktree registry of the deployment. Absent means no attempt of this
+   * deployment has an isolated checkout, and every `read` refuses with a named
+   * seam rather than guessing a directory.
+   */
+  readonly worktrees?: WorktreePort
+  /** Write one line per record to stderr. Default false. */
+  readonly diagnostics?: boolean
+}
+
+/** What became of one integration call. */
+export type IntegrationRunOutcome =
+  /** The call ran the whole path and the task reached a settled state. */
+  | 'integrated'
+  /** The call finished an operation a crash left behind. */
+  | 'finalized'
+  /** The integrator refused the work, with a reason of its own catalogue. */
+  | 'refused'
+  /** A seam this deployment did not compose was needed; nothing was attempted. */
+  | 'deferred'
+  /** The call threw: a malformed command, or a port outside its contract. */
+  | 'failed'
+
+/** One integration call, as the surface records it. */
+export interface IntegrationRecord {
+  /** Clock reading of the record. */
+  readonly at: EpochMs
+  /** Operation identity of the call; `''` when the command carried none. */
+  readonly operationId: string
+  /** Task the operation was about, when the ledger knows one. */
+  readonly taskId?: TaskId
+  /** Attempt whose result was integrated, when the ledger knows one. */
+  readonly attemptId?: AttemptId
+  /** What became of the call. */
+  readonly outcome: IntegrationRunOutcome
+  /** Where the operation stands in its own lifecycle after the call. */
+  readonly state?: IntegrationState
+  /** §42 code of a refusal, or of the failure that stopped the call. */
+  readonly code?: string
+  /** Human-readable reason. */
+  readonly reason: string
+  /**
+   * §16.2 event the call produced. Present only when this call performed the
+   * transition into `done`; a replay of a settled operation produces none.
+   */
+  readonly event?: SchedulerEventType
+}
+
+/** Counters over every call this composition made, evictions included. */
+export interface IntegrationStats {
+  /** Calls that reached a settled state through `integrate`. */
+  readonly integrated: number
+  /** Calls that finished an earlier operation through `finalize`. */
+  readonly finalized: number
+  /** Calls the integrator refused. */
+  readonly refused: number
+  /** Calls stopped by a seam this deployment did not compose. */
+  readonly deferred: number
+  /** Calls that threw. */
+  readonly failed: number
+  /** Records the ring still holds. */
+  readonly retained: number
+  /** Records later ones evicted; not calls that were lost. */
+  readonly evicted: number
+  /** Every code ever recorded, counted. */
+  readonly byCode: Readonly<Record<string, number>>
+}
+
+/** The integrator, composed from durable state and callable by the deployment. */
+export interface IntegrationComposition {
+  /** Admit, land, gate, and finalize one approved attempt. Idempotent per `operationId`. */
+  integrate(command: IntegrationCommand): Promise<Result<IntegrationOutcome>>
+  /** Finish an admitted operation: move the task to `done`, exactly once. */
+  finalize(command: IntegrationFinalizeCommand): Promise<Result<IntegrationOutcome>>
+  /** Read the ledger row of one operation, for an operator or a surface. */
+  operation(operationId: string): IntegrationOperationRecord | undefined
+  /** The retained records, oldest first. */
+  entries(): readonly IntegrationRecord[]
+  /** A frozen snapshot of the counters. */
+  stats(): IntegrationStats
+}
+
+/**
+ * Identity the composition answers with when a caller supplied none.
+ *
+ * A malformed command is a programming error and the integrator throws for it
+ * (`integrator.ts:1238`); this meta exists only so a seam refusal can be *answered
+ * with a `Result`* on the way to that throw, instead of becoming a second failure
+ * mode of its own.
+ */
+const PLACEHOLDER_META: OperationMeta = defineOperationMeta({
+  operationId: 'integration-command',
+  correlationId: INTEGRATION_CORRELATION_ID,
+})
+
+/** Human-readable message of anything thrown by a port. */
+function messageOf(error: unknown): string {
+  return String((error as { readonly message?: unknown } | undefined)?.message ?? error)
+}
+
+/**
+ * The §42 shape of a thrown value, when it carries a code of the closed catalogue.
+ *
+ * The check reads `code` structurally rather than through `instanceof`, because
+ * every package here bundles its dependencies and an adapter that refuses carries
+ * its own copy of the error class (`integrator.ts:510` does the same).
+ * @param error - value thrown by a port.
+ * @returns the shape, or `undefined` when the value carries no catalogue code.
+ */
+function refusalShape(error: unknown): MyWorkErrorShape | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
+  const { code, message, details } = error as {
+    readonly code?: unknown
+    readonly message?: unknown
+    readonly details?: unknown
+  }
+  if (typeof code !== 'string' || !(MYWORK_ERROR_CODES as readonly string[]).includes(code)) return undefined
+  return Object.freeze({
+    code: code as MyWorkErrorCode,
+    message: typeof message === 'string' ? message : `dsh-mywork: a port refused with ${code}`,
+    details:
+      typeof details === 'object' && details !== null
+        ? (details as Readonly<Record<string, unknown>>)
+        : Object.freeze({ code }),
+  })
+}
+
+/**
+ * The failure shape of anything thrown by a port or a store.
+ *
+ * A typed refusal is passed through untouched — an adapter's `TASK_CONFLICT` is
+ * the fact the caller branches on — and an untyped throw is answered with the code
+ * this layer owns for the call it was making, carrying the original message.
+ * @param error - the thrown value.
+ * @param what - the call that threw, for the message.
+ * @param fallback - code to use when the value carries none of the catalogue.
+ */
+function thrownShape(error: unknown, what: string, fallback: MyWorkErrorCode): MyWorkErrorShape {
+  const carried = refusalShape(error)
+  if (carried !== undefined) return carried
+  return Object.freeze({
+    code: fallback,
+    message: `dsh-mywork: ${what} failed without a typed code: ${messageOf(error)}`,
+    details: Object.freeze({ what }),
+  })
+}
+
+/** The newest claim that names one attempt, preferring an approved one. */
+function claimFor(claims: readonly ReviewClaim[], attemptId: AttemptId): ReviewClaim | undefined {
+  const mine = claims.filter(claim => claim.attemptId === attemptId)
+  if (mine.length === 0) return undefined
+  const approved = mine.filter(claim => claim.state === 'approved')
+  const pool = approved.length === 0 ? mine : approved
+  let newest = pool[0] as ReviewClaim
+  for (const claim of pool) {
+    if (claim.requestedAt > newest.requestedAt) newest = claim
+    else if (claim.requestedAt === newest.requestedAt && claim.reviewId > newest.reviewId) newest = claim
+  }
+  return newest
+}
+
+/**
+ * The §18.3 review contract value of one claim, for the integrator's admission.
+ *
+ * Three fields need a word. `artifact` is set unconditionally, as the queue's own
+ * `toReview` does (`review-queue.ts:1240`), because it is the claim's
+ * `headSha`/`diffHash` verbatim and never a second reading of the checkout. A
+ * review nobody holds has no reviewer, and `reviewerId` is required by the
+ * contract: the empty string is how this projection says "none" instead of naming
+ * an identity that did not review anything (§13.2 refuses a fabricated reviewer),
+ * and the integrator reads only `state` and `artifact` before a queued claim is
+ * refused by its state. `findings` is left absent: the queue's summary of a
+ * verdict is its own projection and is not exported, and the integrator never
+ * reads it — an invented summary would be worse than an absent optional.
+ * @param claim - the stored claim.
+ * @returns the review value.
+ */
+function toReview(claim: ReviewClaim): Review {
+  return Object.freeze({
+    id: claim.reviewId,
+    taskId: claim.taskId,
+    attemptId: claim.attemptId,
+    reviewerId: claim.reviewerId ?? '',
+    state: claim.state,
+    revision: claim.revision,
+    requestedAt: claim.requestedAt,
+    artifact: Object.freeze({ headSha: claim.headSha, diffHash: claim.diffHash }),
+    ...(claim.settledAt === undefined ? {} : { settledAt: claim.settledAt }),
+  })
+}
+
+/** What the graph did about the state the escalation names. */
+type AttentionMove =
+  /** The task already carried the state; no second transition was written. */
+  | 'already'
+  /** This call moved the task into the state. */
+  | 'moved'
+  /** The task's state has no edge into it (a terminal task, or `changes-requested`). */
+  | 'no-edge'
+  /** The graph could not be read. */
+  | 'unavailable'
+  /** The graph refused the transition with a code of its own. */
+  | 'refused'
+
+/**
+ * The metadata one escalation transition carries.
+ *
+ * `OperationMeta` is the identity every mutation needs; the extra fields are what
+ * make the transition readable after the fact — which catalogue reason produced
+ * it, which attempt the request named, and the line for a human. It is the same
+ * shape `createStallEscalator` writes (`packages/execution/src/stall.ts:286`), so
+ * one operator query reads both escalations the same way.
+ */
+interface AttentionTransitionMeta extends OperationMeta {
+  /** Catalogue reason of the escalation. */
+  readonly reason: NeedsAttentionReason
+  /** Attempt the escalation is about. */
+  readonly attemptId: AttemptId
+  /** One line for the event log: what the integrator saw. */
+  readonly detail: string
+}
+
+/**
+ * Build the integrator over the durable state this deployment holds.
+ *
+ * The integrator is bound lazily, on the first call, because its dependencies
+ * exist only while this controller leads: the store is opened per leadership and
+ * the integration migration's version is allocated while it is opened. A call that
+ * arrives before either exists is answered with a typed `deferred` refusal, and a
+ * store that is replaced (or a version that changes) rebinds the integrator rather
+ * than reusing one built over a closed database.
+ * @param deps - the store, the ports, the checkout, and the clock.
+ * @returns the composition surface.
+ * @throws {TypeError} when a dependency is missing or not the shape it declares —
+ *   a composition mistake must fail where it was wired, not as an integration.
+ */
+export function createIntegrationComposition(deps: IntegrationCompositionDeps): IntegrationComposition {
+  const { graph, clock } = deps
+  if (clock === null || typeof clock !== 'object' || typeof clock.now !== 'function') {
+    throw new TypeError('dsh-mywork: an integration composition needs a clock with now()')
+  }
+  if (graph === null || typeof graph?.get !== 'function' || typeof graph?.transition !== 'function') {
+    throw new TypeError('dsh-mywork: an integration composition needs a task graph with get() and transition()')
+  }
+  if (
+    deps.attention === null
+    || typeof deps.attention?.attention !== 'function'
+    || typeof deps.attention?.decision !== 'function'
+  ) {
+    throw new TypeError(
+      'dsh-mywork: an integration composition needs an attention writer with attention() and decision()',
+    )
+  }
+  if (typeof deps.checkout !== 'string' || deps.checkout.trim() === '') {
+    throw new TypeError('dsh-mywork: an integration composition needs the deployment\'s shared checkout path')
+  }
+  const checkout = deps.checkout
+  if (typeof deps.store !== 'function' || typeof deps.queue !== 'function' || typeof deps.git !== 'function') {
+    throw new TypeError('dsh-mywork: an integration composition needs store(), queue(), and git() resolvers')
+  }
+  if (typeof deps.gates !== 'function' || typeof deps.integrationSchemaVersion !== 'function') {
+    throw new TypeError('dsh-mywork: an integration composition needs gates() and integrationSchemaVersion() resolvers')
+  }
+
+  const ring: IntegrationRecord[] = []
+  const counters = { integrated: 0, finalized: 0, refused: 0, deferred: 0, failed: 0, evicted: 0 }
+  const byCode = new Map<string, number>()
+
+  /**
+   * Record one call: the ring, the counters, and — when asked for — one line.
+   *
+   * The diagnostic line is written per call rather than per outcome, because the
+   * question an operator asks of this surface is "what did the deployment do with
+   * the integration it was handed", and a refusal is an answer to it.
+   */
+  function record(entry: IntegrationRecord): IntegrationRecord {
+    const frozen = Object.freeze(entry)
+    ring.push(frozen)
+    if (ring.length > INTEGRATION_CAPACITY) {
+      ring.shift()
+      counters.evicted += 1
+    }
+    counters[frozen.outcome] += 1
+    if (frozen.code !== undefined) byCode.set(frozen.code, (byCode.get(frozen.code) ?? 0) + 1)
+    if (deps.diagnostics === true) {
+      process.stderr.write(
+        `dsh-mywork: integration ${frozen.outcome} ${frozen.operationId === '' ? '<no-operation>' : frozen.operationId} `
+        + `${frozen.state ?? 'unknown'} ${frozen.reason}\n`,
+      )
+    }
+    return frozen
+  }
+
+  /** The human name of each seam, for the message of a refusal. */
+  const SEAM_LABELS: Readonly<Record<string, string>> = Object.freeze({
+    store: 'the controller store',
+    'integration-schema-version': 'the allocated version of the integration migration',
+    'review-queue': 'the review queue',
+    git: 'the git port',
+    worktrees: 'the attempt worktree registry',
+    gates: 'the attempt gate port',
+  })
+
+  /**
+   * The first seam this deployment did not compose, in the order the integrator
+   * reads them.
+   *
+   * Checked before a call rather than discovered inside one: the integrator lands
+   * the approved revision *before* it asks for the gates, so a deployment with no
+   * gate port would otherwise write a commit into the checkout and only then find
+   * out it cannot finish the operation. A missing seam is a fact about the
+   * deployment, and the honest answer is to touch nothing.
+   */
+  function missingSeam(): string | undefined {
+    if (deps.store() === undefined) return 'store'
+    if (deps.integrationSchemaVersion() === undefined) return 'integration-schema-version'
+    if (deps.queue() === undefined) return 'review-queue'
+    if (deps.git() === undefined) return 'git'
+    if (deps.worktrees === undefined) return 'worktrees'
+    if (deps.gates() === undefined) return 'gates'
+    return undefined
+  }
+
+  /** The §42 shape of "this deployment did not compose that seam". */
+  function seamShape(name: string): MyWorkErrorShape {
+    return Object.freeze({
+      code: 'ADAPTER_UNAVAILABLE' as MyWorkErrorCode,
+      message: `dsh-mywork: ${SEAM_LABELS[name] ?? name} is not composed in this deployment`,
+      details: Object.freeze({ [SEAM_DETAIL]: name, reason: 'integration-seam-missing' }),
+    })
+  }
+
+  /** Answer with the seam this deployment did not compose, in the §42 vocabulary. */
+  function seam<T>(name: string, meta: OperationMeta): Result<T> {
+    return fail(seamShape(name), meta)
+  }
+
+  /** Answer with a typed refusal of this layer's own. */
+  function refuse<T>(
+    code: MyWorkErrorCode,
+    message: string,
+    details: Readonly<Record<string, unknown>>,
+    meta: OperationMeta,
+  ): Result<T> {
+    return fail(new MyWorkError(code, `dsh-mywork: ${message}`, { details: Object.freeze(details) }), meta)
+  }
+
+  /** Whether a failure came from a seam this deployment did not compose. */
+  function isSeamFailure(error: MyWorkErrorShape): boolean {
+    return typeof error.details[SEAM_DETAIL] === 'string'
+  }
+
+  /** Read one ledger row, answering `undefined` for both "absent" and "unreadable". */
+  function rowOrUndefined(operationId: string): IntegrationOperationRecord | undefined {
+    const store = deps.store()
+    if (store === undefined) return undefined
+    try {
+      return store.transaction(tx => readIntegrationOperation(tx, operationId))
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * The git port the integrator drives.
+   *
+   * A façade rather than the accessor's value: `IntegratorDeps.git` is required,
+   * and this composition is built before the store — and therefore before the git
+   * port bound to it — exists. Every method forwards verbatim, so no argument is
+   * invented and no call is reordered; a deployment that composes no git port
+   * answers every method with the typed seam failure instead of throwing.
+   */
+  const gitPort: GitPort = Object.freeze({
+    async resolveHead(cwd: string, meta: OperationMeta, options?: GitCallOptions): Promise<Result<string>> {
+      const git = deps.git()
+      if (git === undefined) return seam('git', meta)
+      return git.resolveHead(cwd, meta, options)
+    },
+    async diffHash(
+      cwd: string,
+      baseSha: string,
+      headSha: string,
+      meta: OperationMeta,
+      options?: GitCallOptions,
+    ): Promise<Result<string>> {
+      const git = deps.git()
+      if (git === undefined) return seam('git', meta)
+      return git.diffHash(cwd, baseSha, headSha, meta, options)
+    },
+    async isClean(cwd: string, meta: OperationMeta, options?: GitCallOptions): Promise<Result<boolean>> {
+      const git = deps.git()
+      if (git === undefined) return seam('git', meta)
+      return git.isClean(cwd, meta, options)
+    },
+    async commit(
+      request: GitCommitRequest,
+      meta: OperationMeta,
+      options?: GitCallOptions,
+    ): Promise<Result<string>> {
+      const git = deps.git()
+      if (git === undefined) return seam('git', meta)
+      return git.commit(request, meta, options)
+    },
+    async land(
+      request: GitLandRequest,
+      meta: OperationMeta,
+      options?: GitCallOptions,
+    ): Promise<Result<GitLandOutcome>> {
+      const git = deps.git()
+      if (git === undefined) return seam('git', meta)
+      return git.land(request, meta, options)
+    },
+    async abortLanding(cwd: string, meta: OperationMeta, options?: GitCallOptions): Promise<Result<string>> {
+      const git = deps.git()
+      if (git === undefined) return seam('git', meta)
+      return git.abortLanding(cwd, meta, options)
+    },
+  })
+
+  /** Read one attempt row through `execution`'s own reader. */
+  function attemptOf(store: MyWorkStore, attemptId: AttemptId): AttemptRecord | undefined {
+    return store.transaction(tx => readAttempt(tx, attemptId))
+  }
+
+  /**
+   * The artifact, the paths, and the target head one integration is admitted on
+   * (A6).
+   *
+   * Every field has exactly one source, and the two that have none elsewhere are
+   * named here: `targetPath` is the deployment's shared checkout, and
+   * `headSha`/`diffHash` are the review claim's own artifact. The registration is
+   * cross-checked against the attempt row — the registry and the attempt table are
+   * two components and a disagreement between them is a fact to refuse on, not one
+   * to prefer a side of.
+   */
+  const recordsPort: IntegrationRecordPort = Object.freeze({
+    async read(attemptId: AttemptId, meta: OperationMeta, options?: GitCallOptions): Promise<Result<IntegrationSubject>> {
+      const store = deps.store()
+      if (store === undefined) return seam('store', meta)
+      const queue = deps.queue()
+      if (queue === undefined) return seam('review-queue', meta)
+      const worktrees = deps.worktrees
+      if (worktrees === undefined) return seam('worktrees', meta)
+
+      let attempt: AttemptRecord | undefined
+      try {
+        attempt = attemptOf(store, attemptId)
+      } catch (error) {
+        return fail(thrownShape(error, `reading attempt "${attemptId}"`, 'CONTRACT_MISMATCH'), meta)
+      }
+      if (attempt === undefined) {
+        return refuse('TASK_CONFLICT', `attempt "${attemptId}" does not exist, so it cannot be integrated`, {
+          attemptId,
+        }, meta)
+      }
+
+      const registration = await worktrees.resolve(attemptId, meta, options)
+      if (!registration.ok) return fail(registration.error, meta)
+      if (registration.value.taskId !== attempt.taskId || registration.value.workspaceId !== attempt.workspaceId) {
+        return refuse(
+          'CONTRACT_MISMATCH',
+          `the worktree registration of attempt "${attemptId}" names task "${registration.value.taskId}" in `
+          + `workspace "${registration.value.workspaceId}", while the attempt row names task "${attempt.taskId}" in `
+          + `workspace "${attempt.workspaceId}"`,
+          {
+            attemptId,
+            registered: { taskId: registration.value.taskId, workspaceId: registration.value.workspaceId },
+            recorded: { taskId: attempt.taskId, workspaceId: attempt.workspaceId },
+          },
+          meta,
+        )
+      }
+
+      let claim: ReviewClaim | undefined
+      try {
+        claim = claimFor(queue.queueOf(attempt.taskId), attemptId)
+      } catch (error) {
+        return fail(thrownShape(error, `reading the reviews of task "${attempt.taskId}"`, 'CONTRACT_MISMATCH'), meta)
+      }
+      if (claim === undefined) {
+        return refuse(
+          'TASK_CONFLICT',
+          `attempt "${attemptId}" has no review claim, so there is no approved artifact to integrate`,
+          { attemptId, taskId: attempt.taskId, reason: 'no-review-claim' },
+          meta,
+        )
+      }
+
+      const targetHead = await gitPort.resolveHead(checkout, meta, options)
+      if (!targetHead.ok) return fail(targetHead.error, meta)
+
+      const subject: IntegrationSubject = Object.freeze({
+        taskId: attempt.taskId,
+        attemptId,
+        workspaceId: attempt.workspaceId,
+        targetPath: checkout,
+        attemptPath: registration.value.path,
+        baseSha: registration.value.baseSha,
+        headSha: claim.headSha,
+        diffHash: claim.diffHash,
+        targetHeadSha: targetHead.value,
+      })
+      return ok(subject, meta)
+    },
+
+    async reviewOf(
+      attemptId: AttemptId,
+      meta: OperationMeta,
+      _options?: GitCallOptions,
+    ): Promise<Result<Review | undefined>> {
+      const store = deps.store()
+      if (store === undefined) return seam('store', meta)
+      const queue = deps.queue()
+      if (queue === undefined) return seam('review-queue', meta)
+
+      let attempt: AttemptRecord | undefined
+      try {
+        attempt = attemptOf(store, attemptId)
+      } catch (error) {
+        return fail(thrownShape(error, `reading attempt "${attemptId}"`, 'CONTRACT_MISMATCH'), meta)
+      }
+      if (attempt === undefined) {
+        return refuse('TASK_CONFLICT', `attempt "${attemptId}" does not exist, so it has no review`, {
+          attemptId,
+        }, meta)
+      }
+      let claim: ReviewClaim | undefined
+      try {
+        claim = claimFor(queue.queueOf(attempt.taskId), attemptId)
+      } catch (error) {
+        return fail(thrownShape(error, `reading the reviews of task "${attempt.taskId}"`, 'CONTRACT_MISMATCH'), meta)
+      }
+      return ok(claim === undefined ? undefined : toReview(claim), meta)
+    },
+
+    async liveAttempts(
+      taskId: TaskId,
+      meta: OperationMeta,
+      _options?: GitCallOptions,
+    ): Promise<Result<readonly AttemptId[]>> {
+      const store = deps.store()
+      if (store === undefined) return seam('store', meta)
+      try {
+        // §17 allows one authoritative lease per task — the attempt table states
+        // it as a unique index over the unsettled rows (`schema.ts:135`) — so this
+        // is one row, read through the reader that owns the question.
+        const live = store.transaction(tx => readLiveAttempt(tx, taskId))
+        return ok(Object.freeze(live === undefined ? [] : [live.id]), meta)
+      } catch (error) {
+        return fail(thrownShape(error, `reading the live attempt of task "${taskId}"`, 'CONTRACT_MISMATCH'), meta)
+      }
+    },
+
+    async openReviews(
+      taskId: TaskId,
+      meta: OperationMeta,
+      _options?: GitCallOptions,
+    ): Promise<Result<readonly string[]>> {
+      const queue = deps.queue()
+      if (queue === undefined) return seam('review-queue', meta)
+      try {
+        const open = queue
+          .queueOf(taskId)
+          .filter(claim => !REVIEW_TERMINAL_STATES.includes(claim.state))
+          .map(claim => claim.reviewId)
+        return ok(Object.freeze(open), meta)
+      } catch (error) {
+        return fail(thrownShape(error, `reading the reviews of task "${taskId}"`, 'CONTRACT_MISMATCH'), meta)
+      }
+    },
+  })
+
+  /**
+   * Run the workspace's policy against the integrated head.
+   *
+   * The bridge, in four steps and no invention: the operation the integrator is
+   * running names the attempt (`meta.operationId` is the ledger's primary key), the
+   * checkout it hands over is the directory the gates run in, the pin is that
+   * checkout's own head at this moment, and the runner is the deployment's
+   * `AttemptGatePort`. `IntegrationGateRequest.strict` has no counterpart in
+   * `AttemptGateRequest`: the workspace's policy and each gate's `required` flag
+   * decide strictness, and forwarding the flag into a field that does not exist
+   * would be the invention this bridge exists to avoid.
+   */
+  const gatesPort: IntegrationGatePort = Object.freeze({
+    async run(
+      request: IntegrationGateRequest,
+      meta: OperationMeta,
+      options?: GitCallOptions,
+    ): Promise<Result<GateRunResult>> {
+      const store = deps.store()
+      if (store === undefined) return seam('store', meta)
+      const port = deps.gates()
+      if (port === undefined) return seam('gates', meta)
+
+      let record_: IntegrationOperationRecord | undefined
+      try {
+        record_ = store.transaction(tx => readIntegrationOperation(tx, meta.operationId))
+      } catch (error) {
+        return fail(thrownShape(error, `reading integration "${meta.operationId}"`, 'CONTRACT_MISMATCH'), meta)
+      }
+      if (record_ === undefined) {
+        return refuse(
+          'CONTRACT_MISMATCH',
+          `no integration is admitted under "${meta.operationId}", so the attempt its gates belong to cannot be named`,
+          { operationId: meta.operationId, reason: 'integration-operation-missing' },
+          meta,
+        )
+      }
+
+      const head = await gitPort.resolveHead(request.cwd, meta, options)
+      if (!head.ok) return fail(head.error, meta)
+
+      const pinned: AttemptGateRequest = Object.freeze({
+        attemptId: record_.attemptId,
+        taskId: record_.taskId,
+        workspaceId: request.workspaceId,
+        cwd: request.cwd,
+        headSha: head.value,
+      })
+      try {
+        return await port.run(pinned, meta)
+      } catch (error) {
+        return fail(thrownShape(error, `the gate run of integration "${meta.operationId}"`, 'ADAPTER_UNAVAILABLE'), meta)
+      }
+    },
+  })
+
+  /**
+   * Ensure the task carries the state the escalation names.
+   *
+   * The integrator attempts this transition itself before it calls `raise`; this
+   * is the guarantee behind that attempt. A fresh read is the whole deduplication —
+   * a task already in `needs-attention` is written nothing — and the revision that
+   * read observed guards the write, so a task that moved in between is a typed
+   * refusal rather than a lost update. A terminal task has no edge into the state
+   * and is left alone: the escalation row is still written, because the record of
+   * why is what a human needs even when the state cannot move.
+   */
+  async function ensureAttention(request: IntegrationAttentionRequest, meta: OperationMeta): Promise<AttentionMove> {
+    let task: Task
+    try {
+      task = await graph.get(request.taskId)
+    } catch {
+      return 'unavailable'
+    }
+    if (task.state === ATTENTION_STATE) return 'already'
+    if (!canTransitionTask(task.state, ATTENTION_STATE)) return 'no-edge'
+    const transitionMeta: AttentionTransitionMeta = Object.freeze({
+      operationId: `integration-attention:${meta.operationId}`,
+      correlationId: meta.correlationId,
+      reason: request.reason,
+      attemptId: request.attemptId,
+      detail: request.detail,
+    })
+    try {
+      await graph.transition({
+        id: request.taskId,
+        to: ATTENTION_STATE,
+        expectedRevision: task.revision,
+        meta: transitionMeta,
+      })
+      return 'moved'
+    } catch (error) {
+      return refusalShape(error) === undefined ? 'unavailable' : 'refused'
+    }
+  }
+
+  /** Call one writer method, answering a throw as a typed failure. */
+  async function writeThrough(
+    what: string,
+    call: () => Promise<Result<string>>,
+    meta: OperationMeta,
+  ): Promise<Result<string>> {
+    try {
+      return await call()
+    } catch (error) {
+      return fail(thrownShape(error, what, 'ADAPTER_UNAVAILABLE'), meta)
+    }
+  }
+
+  /**
+   * The escalation sink of the integrator (D3).
+   *
+   * `raise` writes two things and answers with the marker of the board row: the
+   * graph transition into `needs-attention` (deduplicated by the read above) and
+   * the deployment's own record of the escalation. `requestDecision` files the
+   * `D14` request through the same seam. Neither waits for an answer.
+   */
+  const escalationPort: IntegrationEscalationPort = Object.freeze({
+    async raise(
+      request: IntegrationAttentionRequest,
+      meta: OperationMeta,
+      _options?: GitCallOptions,
+    ): Promise<Result<string>> {
+      const move = await ensureAttention(request, meta)
+      const written = await writeThrough(
+        `recording the attention of task "${request.taskId}"`,
+        () => deps.attention.attention(request, meta),
+        meta,
+      )
+      if (deps.diagnostics === true && move !== 'already' && move !== 'moved') {
+        process.stderr.write(
+          `dsh-mywork: integration attention ${move} for task "${request.taskId}" (operation "${meta.operationId}")\n`,
+        )
+      }
+      return written
+    },
+
+    async requestDecision(
+      request: IntegrationDecisionRequest,
+      meta: OperationMeta,
+      _options?: GitCallOptions,
+    ): Promise<Result<string>> {
+      return writeThrough(
+        `filing the decision request of task "${request.taskId}"`,
+        () => deps.attention.decision(request, meta),
+        meta,
+      )
+    },
+  })
+
+  /** The integrator bound to the store and the version this deployment holds now. */
+  let bound: { readonly store: MyWorkStore; readonly version: number; readonly integrator: Integrator } | undefined
+
+  /** Resolve the integrator, binding it to the current store on first use. */
+  function integratorAt(meta: OperationMeta): Result<Integrator> {
+    const store = deps.store()
+    if (store === undefined) return seam('store', meta)
+    const version = deps.integrationSchemaVersion()
+    if (version === undefined) {
+      return seam('integration-schema-version', meta)
+    }
+    if (bound !== undefined && bound.store === store && bound.version === version) return ok(bound.integrator, meta)
+    try {
+      const integrator = createIntegrator({
+        store,
+        git: gitPort,
+        graph,
+        records: recordsPort,
+        gates: gatesPort,
+        escalation: escalationPort,
+        clock,
+        integrationSchemaVersion: version,
+      })
+      bound = Object.freeze({ store, version, integrator })
+      return ok(integrator, meta)
+    } catch (error) {
+      return fail(thrownShape(error, 'building the integrator', 'CONTRACT_MISMATCH'), meta)
+    }
+  }
+
+  /** The operation identity a command carries, or `undefined` when it carries none. */
+  function metaOf(command: unknown): OperationMeta | undefined {
+    if (typeof command !== 'object' || command === null) return undefined
+    const input = (command as { readonly meta?: unknown }).meta
+    if (typeof input !== 'object' || input === null) return undefined
+    const { operationId, correlationId } = input as { readonly operationId?: unknown; readonly correlationId?: unknown }
+    if (typeof operationId !== 'string' || operationId.trim() === '') return undefined
+    if (typeof correlationId !== 'string' || correlationId.trim() === '') return undefined
+    return Object.freeze({ operationId, correlationId })
+  }
+
+  /**
+   * Run one call of the integrator and record what it did.
+   *
+   * The call is passed through untouched, and so is its answer: `integrate` and
+   * `finalize` keep their own contract, including the throw they make for a
+   * malformed command (`integrator.ts:1238`) — this composition records that throw
+   * as `failed` and rethrows it rather than answering a `Result` the wrapped layer
+   * never produced.
+   */
+  async function call(
+    outcome: 'integrated' | 'finalized',
+    command: unknown,
+    invoke: (integrator: Integrator) => Promise<Result<IntegrationOutcome>>,
+  ): Promise<Result<IntegrationOutcome>> {
+    const at = clock.now()
+    const meta = metaOf(command)
+    const operationId = meta?.operationId ?? ''
+    const refusalMeta = meta ?? PLACEHOLDER_META
+    // The deployment's own seams are checked before anything is read or written,
+    // so a call this deployment cannot perform touches neither the repository nor
+    // the graph. A seam that disappears *between* two calls is still answered by
+    // the port that reads it, in the same vocabulary.
+    const missing = missingSeam()
+    if (missing !== undefined) {
+      const shape = seamShape(missing)
+      record({ at, operationId, outcome: 'deferred', code: shape.code, reason: shape.message })
+      if (deps.diagnostics === true) {
+        process.stderr.write(`dsh-mywork: integration deferred: ${missing}\n`)
+      }
+      return fail(shape, refusalMeta)
+    }
+    // Whether the operation was already settled *before* this call: a replay
+    // repeats a recorded outcome and moves nothing, so it produces no §16.2 event.
+    const before = operationId === '' ? undefined : rowOrUndefined(operationId)
+    const replayed = before !== undefined && isIntegrationTerminal(before.state)
+
+    const resolved = integratorAt(refusalMeta)
+    if (!resolved.ok) {
+      record({
+        at,
+        operationId,
+        outcome: 'deferred',
+        code: resolved.error.code,
+        reason: resolved.error.message,
+      })
+      return fail(resolved.error, refusalMeta)
+    }
+
+    let result: Result<IntegrationOutcome>
+    try {
+      result = await invoke(resolved.value)
+    } catch (error) {
+      const shape = thrownShape(
+        error,
+        `the ${outcome === 'integrated' ? 'integrate' : 'finalize'} call`
+        + `${operationId === '' ? '' : ` of operation "${operationId}"`}`,
+        'CONTRACT_MISMATCH',
+      )
+      record({ at, operationId, outcome: 'failed', code: shape.code, reason: shape.message })
+      throw error
+    }
+
+    const after = operationId === '' ? undefined : rowOrUndefined(operationId)
+    if (result.ok) {
+      const state = result.value.state
+      record({
+        at,
+        operationId,
+        taskId: result.value.taskId,
+        attemptId: result.value.attemptId,
+        outcome,
+        state,
+        reason: `task "${result.value.taskId}" is "${state}"`,
+        ...(state === 'done' && !replayed ? { event: INTEGRATION_EVENT_BY_STATE.finalized } : {}),
+      })
+      return result
+    }
+
+    const deferred = isSeamFailure(result.error)
+    record({
+      at,
+      operationId,
+      ...(after === undefined ? {} : { taskId: after.taskId, attemptId: after.attemptId, state: after.state }),
+      outcome: deferred ? 'deferred' : 'refused',
+      code: result.error.code,
+      reason: result.error.message,
+    })
+    return result
+  }
+
+  return Object.freeze({
+    async integrate(command: IntegrationCommand): Promise<Result<IntegrationOutcome>> {
+      return call('integrated', command, integrator => integrator.integrate(command))
+    },
+
+    async finalize(command: IntegrationFinalizeCommand): Promise<Result<IntegrationOutcome>> {
+      return call('finalized', command, integrator => integrator.finalize(command))
+    },
+
+    operation(operationId: string): IntegrationOperationRecord | undefined {
+      return typeof operationId === 'string' && operationId.trim() !== '' ? rowOrUndefined(operationId) : undefined
+    },
+
+    entries(): readonly IntegrationRecord[] {
+      return Object.freeze([...ring])
+    },
+
+    stats(): IntegrationStats {
+      return Object.freeze({
+        integrated: counters.integrated,
+        finalized: counters.finalized,
+        refused: counters.refused,
+        deferred: counters.deferred,
+        failed: counters.failed,
+        retained: ring.length,
+        evicted: counters.evicted,
+        byCode: Object.freeze(Object.fromEntries(byCode)),
+      })
+    },
+  })
+}

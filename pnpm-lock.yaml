@@ -219,6 +219,9 @@ importers:
       '@dsh-mywork/execution':
         specifier: workspace:*
         version: link:../execution
+      '@dsh-mywork/gate-runner':
+        specifier: workspace:*
+        version: link:../gate-runner
       '@dsh-mywork/lease':
         specifier: workspace:*
         version: link:../lease

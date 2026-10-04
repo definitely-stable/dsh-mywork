@@ -39,10 +39,17 @@ import {
   type AttemptGatePort,
   type AttemptRunPort,
   type ClockPort,
+  type GatePolicy,
   type TaskGraphPort,
   type WorktreePort,
 } from '@dsh-mywork/contracts'
-import { systemClock } from '@dsh-mywork/core'
+import { defineOperationMeta, systemClock } from '@dsh-mywork/core'
+import {
+  createArtifactGateSink,
+  createAttemptGatePort,
+  defineGatePolicySource,
+  type HeadReader,
+} from '@dsh-mywork/gate-runner'
 import {
   EVIDENCE_MIGRATIONS,
   createArtifactRetentionMigration,
@@ -56,10 +63,12 @@ import {
   ATTEMPT_WORKTREE_SCHEMA_NAME,
   CLAIM_SAGA_MIGRATIONS,
   DEFAULT_STALL_AFTER_MS,
+  INTEGRATION_SCHEMA_NAME,
   REVIEW_CLAIM_ALLOCATION_KEY,
   REVIEW_CLAIM_SCHEMA_NAME,
   createAttemptWorktreeMigration,
   createClaimSaga,
+  createIntegrationMigration,
   createReconciler,
   createReviewClaimMigration,
   createReviewQueue,
@@ -150,6 +159,20 @@ import {
   type AttemptLaunchRecord,
   type AttemptLaunchStats,
 } from './attempt-launch.ts'
+import {
+  createReviewLaunch,
+  type ReviewEvidencePort,
+  type ReviewLaunch,
+  type ReviewLaunchRecord,
+  type ReviewLaunchStats,
+} from './review-launch.ts'
+import {
+  createIntegrationComposition,
+  type IntegrationAttentionWriter,
+  type IntegrationComposition,
+  type IntegrationRecord,
+  type IntegrationStats,
+} from './integration.ts'
 import { createTeamStateStore, type TeamStateStore } from './team-state.ts'
 import {
   TEAM_STATE_ALLOCATION_KEY,
@@ -181,6 +204,23 @@ export const MYWORK_DATABASE_MIGRATIONS = canonicalMigrations([
   PLAN_MUTATION_MIGRATIONS,
   CLAIM_SAGA_MIGRATIONS,
 ])
+
+/**
+ * Allocation key of the integration ledger (`E-28`).
+ *
+ * Spelled here because the package that owns the migration exports its schema
+ * name and factory but no allocation key — the same reason `attempt-worktree`
+ * spells its own.
+ */
+const INTEGRATION_ALLOCATION_KEY = 'integration-operation'
+
+/**
+ * Correlation the review path's own operations carry (`E-19`…`E-24`).
+ *
+ * One value for the whole path, so a correlation id read off a review operation
+ * leads back to the step that requested it rather than to the attempt's.
+ */
+const REVIEW_CORRELATION_ID = 'review-path'
 
 /**
  * Schema that exists as a factory and therefore needs a number from the
@@ -229,6 +269,17 @@ const ALLOCATED_MIGRATIONS: readonly {
     key: 'attempt-worktree',
     journalName: ATTEMPT_WORKTREE_SCHEMA_NAME,
     create: (version: number) => createAttemptWorktreeMigration(version),
+  }),
+  // The table that makes one integration per task durable (§19, `E-25`…`E-28`).
+  // It is allocated here for the same reason as `attempt-worktree`: this root is
+  // what composes the integrator, and `createIntegrator` asserts the schema's
+  // version at construction. The key is spelled here because the package that
+  // owns the migration exports its schema name and factory but no allocation
+  // key; `adoptedAllocations` reads the name back, not the key.
+  Object.freeze({
+    key: INTEGRATION_ALLOCATION_KEY,
+    journalName: INTEGRATION_SCHEMA_NAME,
+    create: (version: number) => createIntegrationMigration(version),
   }),
 ])
 
@@ -434,6 +485,55 @@ export interface MyWorkApplicationOptions {
    * as "verification was not run" rather than as a green light (`worker.ts:273-285`).
    */
   readonly attemptGates?: AttemptGatePort
+  /**
+   * The gate sets of every workspace, declared by the deployment (`R-68`, `E-16`).
+   *
+   * Step 6 left `attemptGates` injectable and nothing built it, so a deployment
+   * had no way to make gates run at all. Given policies, this root composes the
+   * runner itself — {@link MyWorkApplicationOptions.attemptGates} still wins when
+   * both are supplied, because an injected port is a deliberate choice and a
+   * policy list is a declaration.
+   *
+   * A workspace with no policy is refused, never defaulted (`GATE_UNCONFIGURED`):
+   * the absence of a gate set is not a green light.
+   */
+  readonly gatePolicies?: readonly GatePolicy[]
+  /**
+   * Reader of the worktree's actual head, used by the composed gate port.
+   *
+   * **Deliberately not defaulted, and not mounted by the row.** The pin an
+   * attempt's gates carry is its registration's `headSha ?? baseSha`
+   * (`worker.ts:395`), and nothing writes a head: `settleAttemptWorktree` has no
+   * caller, so the pin is the *base* commit. A live reader would therefore report
+   * a moved checkout for every attempt that committed and turn its gates into
+   * `GATE_HEAD_MOVED` refusals — every such attempt would settle `failed`. The
+   * defect is recorded as `R-73`; until it is fixed a deployment that injects a
+   * reader is asking for exactly that refusal, which is why the switch is
+   * explicit rather than a default.
+   */
+  readonly gateHeadReader?: HeadReader
+  /**
+   * The carrier an integration escalates through when it cannot finish (`E-29`).
+   *
+   * Injected, never invented here: the project's own rule is that a fabric the
+   * deployment did not provide must not have one made up for it
+   * ({@link MyWorkApplicationOptions.attemptContext}). Absent means this root
+   * composes no integrator at all, and {@link MyWorkApplicationSurface.integration}
+   * names `'attention'` as the missing seam rather than running integrations that
+   * cannot report a conflict.
+   */
+  readonly integrationAttention?: IntegrationAttentionWriter
+  /**
+   * The evidence package a review is admitted on (`E-22`).
+   *
+   * The second seam of the review path, and injected for the same reason as the
+   * carrier above: the refs a review needs — the diff, the worker's report, the
+   * context snapshot — are produced by whoever ran the attempt and are not
+   * reachable from the attempt's durable row (`R-74`), so a root that invented
+   * them would be fabricating evidence. Absent means no review can be requested,
+   * and {@link MyWorkApplicationSurface.reviewPath} names `'evidence'`.
+   */
+  readonly reviewEvidence?: ReviewEvidencePort
 }
 
 /**
@@ -470,6 +570,42 @@ export interface MyWorkAttemptsSurface {
   entries(): readonly AttemptLaunchRecord[]
   /** A frozen snapshot of the launch counters. */
   stats(): AttemptLaunchStats
+}
+
+/**
+ * What the integrator was composed from, and what it has done.
+ *
+ * The same shape as {@link MyWorkAttemptsSurface} and for the same reason: the
+ * integrator is the only path to `done`, so a deployment must be able to read
+ * whether it exists at all — and, when it does not, which seam it is missing.
+ */
+export interface MyWorkIntegrationSurface {
+  /** True when the deployment named the carrier an escalation is written through. */
+  readonly composed: boolean
+  /** The seams this deployment did not provide, in the order the integrator reads them. */
+  readonly missing: readonly string[]
+  /** The retained integration records, oldest first. */
+  entries(): readonly IntegrationRecord[]
+  /** A frozen snapshot of the integration counters. */
+  stats(): IntegrationStats
+}
+
+/**
+ * What the review path was composed from, and what it has done (`E-19`…`E-24`).
+ *
+ * Same shape and same reason as the two surfaces above: without an evidence
+ * package no review can be admitted, and the step's acceptance turns on the
+ * deployment being able to see whether the path exists at all.
+ */
+export interface MyWorkReviewPathSurface {
+  /** True when the deployment named the evidence seam the path reads. */
+  readonly composed: boolean
+  /** The seams this deployment did not provide, in the order the path reads them. */
+  readonly missing: readonly string[]
+  /** The retained review-path records, oldest first. */
+  entries(): readonly ReviewLaunchRecord[]
+  /** A frozen snapshot of the review path's counters. */
+  stats(): ReviewLaunchStats
 }
 
 /**
@@ -632,6 +768,19 @@ export interface MyWorkApplication {
    */
   readonly attempts: MyWorkAttemptsSurface
   /**
+   * Step 7: the integrator, and the seams it was composed from.
+   *
+   * The only path to `done` (`core/src/task.ts:59`), so a deployment reads here
+   * whether it has one: `composed` is false and `missing` names the seam when it
+   * does not.
+   */
+  readonly integration: MyWorkIntegrationSurface
+  /**
+   * Step 7: the production review path — a settled attempt becomes a queued
+   * review, and a ruling becomes an approval or a rejection.
+   */
+  readonly reviewPath: MyWorkReviewPathSurface
+  /**
    * The §50 stall detector of this deployment: what it has run, found, and
    * escalated.
    *
@@ -719,6 +868,52 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     evicted: 0,
     byCode: Object.freeze({}),
   })
+  // Step 7: an integrator without a carrier must not run — a conflict it cannot
+  // report is exactly the silent loss `E-29` exists to prevent. The isolation is
+  // the second seam for the same reason: the landing needs a checkout and the
+  // registrations the attempt was cut through. The gates are the third, and they
+  // are read at the moment of landing rather than at composition: an integrator
+  // whose gate port is absent answers `deferred` with `integrationSeam: 'gates'`
+  // on every call, so a surface that called itself composed would be promising a
+  // landing it cannot verify.
+  const integrationMissingSeams: readonly string[] = Object.freeze([
+    ...(options.integrationAttention === undefined ? ['attention'] : []),
+    ...(options.attemptIsolation === undefined ? ['isolation'] : []),
+    ...(options.attemptGates !== undefined || options.gatePolicies !== undefined ? [] : ['gates']),
+  ])
+  /** The counters of a deployment that composed no integrator at all. */
+  const EMPTY_INTEGRATION_STATS: IntegrationStats = Object.freeze({
+    integrated: 0,
+    finalized: 0,
+    refused: 0,
+    deferred: 0,
+    failed: 0,
+    retained: 0,
+    evicted: 0,
+    byCode: Object.freeze({}),
+  })
+  // Step 7: without an evidence package the queue refuses admission, so a path
+  // composed without one would walk the task to `awaiting-review` and leave it
+  // there — a state whose only exits are `reviewing` and the failure states. The
+  // isolation is the second seam: `approveReview` re-reads the reviewed head
+  // through the queue's git port, and a queue composed without one cannot tell a
+  // current approval from a stale one, so `rule` would answer `failed` while the
+  // surface reported a composed path.
+  const reviewPathMissingSeams: readonly string[] = Object.freeze([
+    ...(options.reviewEvidence === undefined ? ['evidence'] : []),
+    ...(options.attemptIsolation === undefined ? ['isolation'] : []),
+  ])
+  /** The counters of a deployment that composed no review path at all. */
+  const EMPTY_REVIEW_LAUNCH_STATS: ReviewLaunchStats = Object.freeze({
+    requested: 0,
+    ruled: 0,
+    deferred: 0,
+    refused: 0,
+    failed: 0,
+    records: 0,
+    evicted: 0,
+    byCode: Object.freeze({}),
+  })
 
   let started = false
   /**
@@ -740,6 +935,10 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   let planner: Planner | undefined
   let saga: ClaimSaga | undefined
   let reviewQueue: ReviewQueue | undefined
+  /** Step 7: the production review path, composed where the deployment named its seam. */
+  let reviewLaunch: ReviewLaunch | undefined
+  /** Step 7: the integrator, composed only where the deployment named a carrier. */
+  let integration: IntegrationComposition | undefined
   let teamState: TeamStateStore | undefined
   let instanceBindings: InstanceBindingStore | undefined
   let scheduler: Scheduler | undefined
@@ -1174,11 +1373,34 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
       const entry = admissionRouting.entries().at(-1)
       if (entry === undefined || entry.outcome !== 'routed') return
       if (entry.attemptId === undefined || entry.operationId === undefined) return
+      // Bound before the continuation: the narrowing above does not survive into a
+      // callback, and the continuation must name the same attempt the launch ran.
+      const launchedAttemptId = entry.attemptId
       runtime.trackWork(
         attemptLaunch.launch({
           admission,
-          attemptId: entry.attemptId,
+          attemptId: launchedAttemptId,
           operationId: entry.operationId,
+        }).then(record => {
+          // Step 7: the settle is where this root's part ends and the review
+          // path's begins. The launch is still not awaited by the tick — the
+          // continuation is part of the same tracked work, so the lifecycle waits
+          // for it at shutdown exactly as it waits for the launch.
+          if (reviewLaunch === undefined) return undefined
+          if (record.outcome !== 'launched') return undefined
+          const settledAttemptId = record.attemptId ?? launchedAttemptId
+          // The operation identity is derived from the pair the review is about,
+          // so a repeat of this continuation is the same operation rather than a
+          // second review request.
+          return reviewLaunch.afterSettle({
+            taskId: admission.taskId,
+            attemptId: settledAttemptId,
+            workspaceId: admission.workspaceId,
+            meta: defineOperationMeta({
+              operationId: `review-request:${admission.taskId}:${settledAttemptId}`,
+              correlationId: REVIEW_CORRELATION_ID,
+            }),
+          })
         }),
       )
     },
@@ -1262,6 +1484,8 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     planner = undefined
     saga = undefined
     reviewQueue = undefined
+    reviewLaunch = undefined
+    integration = undefined
     teamState = undefined
     instanceBindings = undefined
     scheduler = undefined
@@ -1400,6 +1624,28 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
       entries: (): readonly AttemptLaunchRecord[] => attemptLaunch?.entries() ?? Object.freeze([]),
       stats: (): AttemptLaunchStats => attemptLaunch?.stats() ?? EMPTY_ATTEMPT_LAUNCH_STATS,
     }),
+    integration: Object.freeze({
+      // A getter, not a value: the subsystem is composed in `openStores`, long
+      // after this literal is built, so a `composed` captured here would answer
+      // `false` for the whole life of the application. It is derived from the
+      // missing-seam list rather than from the object alone, so the two can never
+      // disagree — `composed` is exactly "nothing is missing", the invariant
+      // `attempts` has always had.
+      get composed() {
+        return integration !== undefined && integrationMissingSeams.length === 0
+      },
+      missing: Object.freeze(integrationMissingSeams),
+      entries: (): readonly IntegrationRecord[] => integration?.entries() ?? Object.freeze([]),
+      stats: (): IntegrationStats => integration?.stats() ?? EMPTY_INTEGRATION_STATS,
+    }),
+    reviewPath: Object.freeze({
+      get composed() {
+        return reviewLaunch !== undefined && reviewPathMissingSeams.length === 0
+      },
+      missing: Object.freeze(reviewPathMissingSeams),
+      entries: (): readonly ReviewLaunchRecord[] => reviewLaunch?.entries() ?? Object.freeze([]),
+      stats: (): ReviewLaunchStats => reviewLaunch?.stats() ?? EMPTY_REVIEW_LAUNCH_STATS,
+    }),
     get stallDetection(): StallDetectionSnapshot {
       // A snapshot, not the record itself: a caller must not be able to move a
       // counter, and a pass that is running must not be observed half-counted.
@@ -1517,6 +1763,20 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
               const seamRun = options.attemptRun
               const seamIsolation = options.attemptIsolation
               const seamContext = options.attemptContext
+              // Step 7 / R-68: a deployment that declares gate policies gets a
+              // runner, and nothing else does. The port is built here, where the
+              // artifact store it records every log into and the clock it stamps
+              // them with both exist — and only when the deployment did not
+              // inject a port of its own, which stays the stronger statement.
+              const composedGates: AttemptGatePort | undefined = options.attemptGates
+                ?? (options.gatePolicies === undefined
+                  ? undefined
+                  : createAttemptGatePort({
+                      policies: defineGatePolicySource(options.gatePolicies),
+                      clock,
+                      artifacts: createArtifactGateSink(artifacts),
+                      ...(options.gateHeadReader === undefined ? {} : { readHead: options.gateHeadReader }),
+                    }))
               if (seamRun !== undefined && seamIsolation !== undefined && seamContext !== undefined) {
                 worker = createWorker({
                   store: controller,
@@ -1524,7 +1784,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                   worktrees: seamIsolation.worktrees,
                   context: seamContext,
                   runtime: seamRun,
-                  ...(options.attemptGates === undefined ? {} : { gates: options.attemptGates }),
+                  ...(composedGates === undefined ? {} : { gates: composedGates }),
                   evidence: artifacts,
                   clock,
                 })
@@ -1537,7 +1797,53 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                 graph,
                 clock,
                 migration: reviewMigration,
+                // Step 7: the queue re-reads the reviewed head when an approval is
+                // granted (`approveReview`), and a queue without a git port cannot
+                // tell a current approval from a stale one. The port comes from the
+                // same isolation seam the saga cuts worktrees with, so a deployment
+                // that isolates attempts is exactly the one that can approve them.
+                ...(seamIsolation === undefined ? {} : { git: seamIsolation.git }),
               })
+              // Step 7: the production review path. Composed per leadership beside
+              // the queue it rules on, and only where the deployment named the
+              // evidence seam: a review requested on a package this root invented
+              // would be evidence of nothing.
+              reviewLaunch = options.reviewEvidence === undefined
+                ? undefined
+                : createReviewLaunch({
+                    store: () => controller,
+                    graph,
+                    queue: () => reviewQueue,
+                    evidence: () => options.reviewEvidence,
+                    clock,
+                    ...(diagnostics ? { diagnostics: true } : {}),
+                  })
+              // Step 7: the integrator, composed where the deployment named the
+              // carrier it escalates through. It is rebuilt per leadership like
+              // every other subsystem, and it is the **only** path to `done`
+              // (`core/src/task.ts:59`). Without a carrier nothing is composed:
+              // an integration that cannot report a conflict must not run, so its
+              // absence is reported rather than repaired.
+              integration = options.integrationAttention === undefined || seamIsolation === undefined
+                ? undefined
+                : createIntegrationComposition({
+                    store: () => controller,
+                    graph,
+                    queue: () => reviewQueue,
+                    git: () => seamIsolation.git,
+                    gates: () => composedGates,
+                    attention: options.integrationAttention,
+                    clock,
+                    // The number the allocator handed this schema in this database,
+                    // read back rather than typed: the migration list above is what
+                    // applies it, and allocation is idempotent per key.
+                    integrationSchemaVersion: () => book.allocate({ key: INTEGRATION_ALLOCATION_KEY }),
+                    // The common checkout the attempt's branch lands in, and the
+                    // registrations its worktree was cut through (`E-26`).
+                    checkout: seamIsolation.repository,
+                    worktrees: seamIsolation.worktrees,
+                    ...(diagnostics ? { diagnostics: true } : {}),
+                  })
               // The team state the scheduler projection reads workspaces and
               // identities from. Its tables were created by the allocated
               // `team-state` migration when this database opened, so the store

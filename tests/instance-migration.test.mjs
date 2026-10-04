@@ -340,18 +340,20 @@ test('an already-deployed database gains the table by migration instead of being
     )
 
     // The database as it exists before this slice: everything the deployment runs
-    // today, minus the migrations this build adds. Two have been added since the
-    // instance binding — the binding itself, and the attempt-worktree schema that
-    // step 6 allocated — so both are withheld from the deployed set and both are
-    // expected to appear, by migration, in the upgrade below.
+    // today, minus the migrations this build adds. Three have been added since the
+    // instance binding — the binding itself, the attempt-worktree schema that
+    // step 6 allocated, and the integration-operation schema step 7 allocated —
+    // so all three are withheld from the deployed set and all three are expected
+    // to appear, by migration, in the upgrade below.
     const without = new Set([
       controller.INSTANCE_BINDING_SCHEMA_NAME,
       controller.ATTEMPT_WORKTREE_SCHEMA_NAME,
+      controller.INTEGRATION_SCHEMA_NAME,
     ])
     const deployed = storage.canonicalMigrations([
       full.filter(migration => !without.has(migration.name)),
     ])
-    assert.equal(deployed.length, full.length - 2)
+    assert.equal(deployed.length, full.length - 3)
     assert.deepEqual(
       deployed.slice(controller.MYWORK_DATABASE_MIGRATIONS.length).map(migration => migration.name),
       ['background-job', 'artifact-retention', 'review-claim', 'team-state'],
@@ -391,12 +393,19 @@ test('an already-deployed database gains the table by migration instead of being
         true,
         'and the attempt-worktree schema step 6 allocated was applied by the same upgrade',
       )
+      assert.equal(
+        after.read(reader => reader.get(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'integration_operation'`,
+        )) !== undefined,
+        true,
+        'and the integration-operation schema step 7 allocated was applied by the same upgrade',
+      )
       const journal = after.migrations.filter(row => row.name === controller.INSTANCE_BINDING_SCHEMA_NAME)
       assert.equal(journal.length, 1, 'exactly one binding migration is recorded')
       assert.equal(journal[0].version, bindingVersion, 'at the number the allocator handed out, under the schema name')
       assert.equal(after.migrations.length, full.length, 'and the upgrade added rows, not a rebuilt journal')
       assert.deepEqual(
-        after.migrations.slice(0, -2).map(row => `${row.name}@${row.version}`),
+        after.migrations.slice(0, -3).map(row => `${row.name}@${row.version}`),
         deployedJournal,
         'every migration the deployment had recorded survives the upgrade unchanged',
       )

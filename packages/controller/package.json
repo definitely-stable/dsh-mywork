@@ -39,6 +39,7 @@
     "@dsh-mywork/core": "workspace:*",
     "@dsh-mywork/evidence": "workspace:*",
     "@dsh-mywork/execution": "workspace:*",
+    "@dsh-mywork/gate-runner": "workspace:*",
     "@dsh-mywork/lease": "workspace:*",
     "@dsh-mywork/planner": "workspace:*",
     "@dsh-mywork/scheduler": "workspace:*",

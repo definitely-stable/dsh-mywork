@@ -181,12 +181,12 @@ await step('the state database carries the canonical schema', async () => {
   const versions = migrations.map(migration => migration.version)
   assert.equal(
     migrations.length,
-    controller.MYWORK_DATABASE_MIGRATIONS.length + 6,
-    'the root carries the canonical base plus background, retention, review, team-state, instance-binding, and attempt-worktree migrations',
+    controller.MYWORK_DATABASE_MIGRATIONS.length + 7,
+    'the root carries the canonical base plus background, retention, review, team-state, instance-binding, attempt-worktree and integration-operation migrations',
   )
   assert.deepEqual(
-    migrations.slice(-6).map(migration => migration.name),
-    ['background-job', 'artifact-retention', 'review-claim', 'team-state', 'instance-binding', 'attempt-worktree'],
+    migrations.slice(-7).map(migration => migration.name),
+    ['background-job', 'artifact-retention', 'review-claim', 'team-state', 'instance-binding', 'attempt-worktree', 'integration-operation'],
   )
 
   const store = await storage.openStore({ path: stateDatabase, migrations })
