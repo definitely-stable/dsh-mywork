@@ -22,8 +22,35 @@ export type SqlValue = null | number | bigint | string | Uint8Array
 /** One result row. */
 export type SqlRow = Record<string, SqlValue>
 
+/**
+ * Statement surface that can only read.
+ *
+ * `get` and `all` are the whole surface — `run` and `exec` are absent — so "a
+ * holder of this surface cannot write" is a property of the type rather than a
+ * promise the holder has to keep. Reading needs no transaction to be correct:
+ * each statement is its own implicit read transaction, and on WAL (the journal
+ * this build refuses to run without) it neither blocks a writer nor waits for
+ * one. A caller that needs one consistent snapshot of several statements takes
+ * {@link SqlExecutor} inside a transaction instead, and pays for the lock.
+ */
+export interface SqlReader {
+  /**
+   * Run one statement and read the first row.
+   * @param sql - one statement.
+   * @param params - values bound to its placeholders.
+   * @returns the row, or `undefined` when the statement matched nothing.
+   */
+  get(sql: string, ...params: SqlValue[]): SqlRow | undefined
+  /**
+   * Run one statement and read every row.
+   * @param sql - one statement.
+   * @param params - values bound to its placeholders.
+   */
+  all(sql: string, ...params: SqlValue[]): SqlRow[]
+}
+
 /** Statement surface shared by the connection and an open transaction. */
-export interface SqlExecutor {
+export interface SqlExecutor extends SqlReader {
   /** Run one or more statements without binding. */
   exec(sql: string): void
   /**
@@ -31,13 +58,6 @@ export interface SqlExecutor {
    * @returns the number of changed rows.
    */
   run(sql: string, ...params: SqlValue[]): number
-  /**
-   * Run one statement and read the first row.
-   * @returns the row, or `undefined` when the statement matched nothing.
-   */
-  get(sql: string, ...params: SqlValue[]): SqlRow | undefined
-  /** Run one statement and read every row. */
-  all(sql: string, ...params: SqlValue[]): SqlRow[]
 }
 
 /** An open connection with the store's pragmas applied. */

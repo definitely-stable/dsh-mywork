@@ -45,7 +45,7 @@ import {
   type ControllerState,
 } from '@dsh-mywork/core'
 import { mountModelCatalog } from './model-catalog.ts'
-import { mountDshRuntime } from './dsh-session.ts'
+import { mountDshRuntime, resolveDshAgentLiveness } from './dsh-session.ts'
 import { createMyWorkApplication } from './app.ts'
 
 /** The composition root and the database schema it owns, as this package's surface. */
@@ -84,6 +84,68 @@ export {
   createReviewSchedulerSource,
   type ReviewSchedulerSource,
 } from './review-scheduler-source.ts'
+
+/** The durable authority of the declared teams and the scheduler sources over it. */
+export {
+  createTeamStateStore,
+  type TeamStateStore,
+  type TeamStateStoreOptions,
+} from './team-state.ts'
+
+/** The allocated migration that creates the team-state tables (F-63). */
+export {
+  TEAM_STATE_ALLOCATION_KEY,
+  TEAM_STATE_SCHEMA_NAME,
+  TEAM_AGENT_FIELDS,
+  TEAM_AGENT_TABLE,
+  TEAM_WORKSPACE_FIELDS,
+  TEAM_WORKSPACE_TABLE,
+  createTeamStateMigration,
+} from './team-state-schema.ts'
+
+/** The workspace and agent projections over the durable team state. */
+export {
+  createAgentSchedulerSource,
+  createInstanceSchedulerSource,
+  createWorkspaceSchedulerSource,
+  type InstanceSchedulerSource,
+  type InstanceSourceDeps,
+  type InstanceSourceDiagnostics,
+} from './scheduler-sources.ts'
+
+/** The durable session↔identity binding and the producer vocabulary of §15 states. */
+export {
+  INSTANCE_BINDING_RECORD_FIELDS,
+  INSTANCE_ID_PREFIX,
+  RESOURCE_STATE_PRODUCERS,
+  createInstanceBindingStore,
+  instanceIdOf,
+  type CloseInstanceBinding,
+  type InstanceBindingRecord,
+  type InstanceBindingStore,
+  type InstanceBindingStoreOptions,
+  type OpenInstanceBinding,
+  type ReconcileInstanceBindings,
+  type ResourceStateProducer,
+  type TransitionInstanceBinding,
+} from './instance-binding.ts'
+
+/** The allocated migration that creates the instance-binding table (F-63). */
+export {
+  INSTANCE_BINDING_ALLOCATION_KEY,
+  INSTANCE_BINDING_FIELDS,
+  INSTANCE_BINDING_SCHEMA_NAME,
+  INSTANCE_BINDING_TABLE,
+  createInstanceBindingMigration,
+} from './instance-binding-schema.ts'
+
+/** Liveness of the platform's live agents, as the instances projection reads it. */
+export {
+  createAgentLivenessPort,
+  type AgentLivenessPort,
+  type AgentLivenessSource,
+  type LiveAgentRef,
+} from './agent-liveness.ts'
 
 /** The deployment modes, the client layer, and the one graceful shutdown (E-44). */
 export {
@@ -158,6 +220,43 @@ export {
   type DshLlmRegistry,
 } from './model-catalog.ts'
 
+/** The §16.1 arming of the scheduler and the §16.2 event inventory. */
+export {
+  createSchedulerArming,
+  type SchedulerArming,
+  type SchedulerArmingDeps,
+  type SchedulerArmingSnapshot,
+  type SchedulerDisarmReason,
+  type SchedulerSafetySnapshot,
+} from './scheduler-arming.ts'
+export {
+  ADMISSION_JOURNAL_CAPACITY,
+  createAdmissionJournal,
+  type AdmissionJournal,
+  type AdmissionJournalEntry,
+  type AdmissionJournalStats,
+} from './admission-journal.ts'
+/** The §9 routing of a scheduler decision and the ADR020 gate it passes (step 4). */
+export {
+  ADMISSION_ROUTING_CAPACITY,
+  ADMISSION_ROUTING_CODES,
+  DEFAULT_ATTEMPT_LEASE_MS,
+  createAdmissionRouting,
+  schedulerClaimOperationId,
+  type AdmissionRouteEntry,
+  type AdmissionRouteOutcome,
+  type AdmissionRouting,
+  type AdmissionRoutingDeps,
+  type AdmissionRoutingStats,
+  type SchedulerClaimPort,
+} from './admission-routing.ts'
+export {
+  SCHEDULER_EVENT_PRODUCERS,
+  producedSchedulerEvents,
+  unproducedSchedulerEvents,
+  type SchedulerEventProducer,
+} from './scheduler-events.ts'
+
 /** The §22/§39 session and agent-runtime binding, re-exported as its public surface. */
 export {
   DSH_AGENT_RUNTIME_ADAPTER_ID,
@@ -174,12 +273,14 @@ export {
   DshSessionAdapter,
   DshSessionRefusal,
   mountDshRuntime,
+  resolveDshAgentLiveness,
   type DshAgent,
   type DshAgentRegistry,
   type DshCommandExecution,
   type DshCommandRuntime,
   type DshFollowFrame,
   type DshFollowSnapshot,
+  type DshLiveAgent,
   type DshModelSelection,
   type DshSessionAddress,
   type DshSessionApi,
@@ -270,6 +371,12 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   const clock = resolveClock(ctx)
   const service = new MyWorkControllerService(ctx, resolved, clock)
   const adapters = new MyWorkAdaptersService(ctx)
+  // The platform registry is resolved before the application is built, because
+  // the `instances` source decides at composition time whether this deployment
+  // can answer the liveness question at all. An absent registry leaves the
+  // source uncomposed — `missingSources()` then names it — instead of composing
+  // one that would observe every bound session as dead.
+  const agentLiveness = resolveDshAgentLiveness(ctx)
   const app = createMyWorkApplication({
     clock,
     adapters,
@@ -279,6 +386,7 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     // (headless) profile mounts the same application with `mode: 'resident'`
     // from its own entry point and owns its own stop (§5.1, MW-028 E-44).
     mode: 'embedded',
+    ...(agentLiveness === undefined ? {} : { agentLiveness }),
   })
   // One effect, one owner: the snapshot service settles first, then the
   // application takes the subsystems, the stores, and the registrations down.
@@ -292,19 +400,24 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     },
     'mywork controller shutdown',
   )
-  await app.start()
-  // §29/§36: the DSH LLM registry becomes a port the policy can negotiate. A
-  // profile without it still mounts the controller — the binding reports the
-  // absence instead of failing the row.
+  // §29/§36: the DSH LLM registry becomes a port the policy can negotiate, and it
+  // is registered **before** the application starts: §16.1 observes the catalog
+  // before arming the scheduler, so a registry mounted afterwards would leave the
+  // first observation empty — a tick would then decide against a catalog that
+  // looks like "no provider is registered". A profile without the LLM service
+  // still mounts the controller: the binding reports the absence instead of
+  // failing the row.
   mountModelCatalog(ctx, adapters)
+  await app.start()
   // §22/§39: the DSH session controller becomes the session and agent-runtime
   // ports, so one attempt runs in one real, scoped DSH session. Same rule as
   // above: an absent platform surface is reported, not repaired.
   mountDshRuntime(ctx, adapters)
-  // No catalog refresh happens on the plugin mount path: listModels() may touch
-  // a provider, and controller availability must not depend on provider latency.
-  // The scheduler is still unarmed; its future owner must complete catalog.refresh()
-  // before start(), then refresh again on catalog/config change events.
+  // No catalog refresh happens here: `app.start()` already completed one before
+  // arming the scheduler, and `listModels()` may touch a provider, so controller
+  // availability must not depend on provider latency beyond that one observation.
+  // A later catalog/config change re-observes at the next activation; the signal
+  // that exists today is a row reload, not an event the row subscribes to.
 }
 
 /**

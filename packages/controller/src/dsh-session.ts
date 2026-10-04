@@ -65,6 +65,8 @@ import {
   type SessionRefusalReason,
 } from '@dsh-mywork/contracts'
 
+import { createAgentLivenessPort, type AgentLivenessPort } from './agent-liveness.ts'
+
 /** Cordis service name of the DSH session controller. */
 export const DSH_SESSION_SERVICE = 'sessionController'
 
@@ -235,10 +237,32 @@ export interface DshAgent {
   readonly session: { readonly id: string }
 }
 
+/**
+ * One live agent as the platform's *public* face reports it.
+ *
+ * The runtime face this binding drives (`{@link DshAgent}`) augments the same
+ * live object with `session` and `status`; the public half carries the id and
+ * nothing else. A liveness question is answered by the public half, so that is
+ * the half this module declares.
+ */
+export interface DshLiveAgent {
+  /** Session-backed agent identity (the platform's public `Agent.id`). */
+  readonly id: string
+}
+
 /** The part of the DSH agent registry this binding uses. */
 export interface DshAgentRegistry {
   /** The live agent serving one session, or undefined when no agent is attached. */
   get(sessionId: string): DshAgent | undefined
+  /**
+   * Every live agent, when this registry can enumerate them.
+   *
+   * Optional on purpose: a registry that cannot list must be able to say so,
+   * and a caller that asks it to reconcile against a roster gets `undefined`
+   * (unknown) instead of `[]` (nothing is live) — the difference between the
+   * two is the difference between leaving live work alone and closing it.
+   */
+  list?(): readonly DshLiveAgent[]
 }
 
 /** One settled command, as the DSH command runtime reports it. */
@@ -783,9 +807,34 @@ function isSessionController(value: unknown): value is DshSessionController {
     && typeof candidate.follow === 'function'
 }
 
-/** Whether a value carries the agent-registry method this binding calls. */
+/**
+ * Whether a value carries the agent-registry methods this binding calls.
+ *
+ * `get` is the half every caller needs, so it is required; `list` is the
+ * enumeration only a reconcile pass needs, so it is accepted when present and
+ * never invented when absent (an absent enumeration is "unknown", not "none").
+ */
 function isAgentRegistry(value: unknown): value is DshAgentRegistry {
-  return value !== null && typeof value === 'object' && typeof (value as DshAgentRegistry).get === 'function'
+  if (value === null || typeof value !== 'object') return false
+  const candidate = value as DshAgentRegistry
+  if (typeof candidate.get !== 'function') return false
+  return candidate.list === undefined || typeof candidate.list === 'function'
+}
+
+/**
+ * Build the liveness port over the profile's agent registry.
+ *
+ * A profile that mounts no agent registry gets `undefined` rather than a port
+ * that answers "nothing is live": the second answer would make the `instances`
+ * source observe zero instances while the work is running, which is the
+ * false-zero this slice exists to remove. `undefined` makes the source refuse
+ * instead, and a refusal is visible.
+ * @param ctx - the controller's plugin context.
+ * @returns the port, or `undefined` when this profile mounts no usable registry.
+ */
+export function resolveDshAgentLiveness(ctx: Context): AgentLivenessPort | undefined {
+  const agents: unknown = ctx.get(DSH_AGENTS_SERVICE)
+  return isAgentRegistry(agents) ? createAgentLivenessPort(agents) : undefined
 }
 
 /** Whether a value carries the command-runtime method this binding calls. */

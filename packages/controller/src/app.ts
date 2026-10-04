@@ -42,18 +42,28 @@ import {
   createArtifactRetentionMigration,
   createArtifactStore,
   createAuditLog,
+  readAttemptActivity,
   type ArtifactStore,
   type AuditLog,
 } from '@dsh-mywork/evidence'
 import {
   CLAIM_SAGA_MIGRATIONS,
+  DEFAULT_STALL_AFTER_MS,
   REVIEW_CLAIM_ALLOCATION_KEY,
   REVIEW_CLAIM_SCHEMA_NAME,
   createClaimSaga,
+  createReconciler,
   createReviewClaimMigration,
   createReviewQueue,
+  createStallEscalator,
+  detectStalls,
+  liveStallAttempts,
+  stallEscalationRequest,
   type ClaimSaga,
+  type RecoveryOutcome,
   type ReviewQueue,
+  type StallEscalationOutcome,
+  type StallEscalator,
 } from '@dsh-mywork/execution'
 import {
   LEASE_MIGRATIONS,
@@ -74,6 +84,7 @@ import {
   createScheduler,
   type Scheduler,
   type SchedulerAdmitPort,
+  type SchedulerSafetyPort,
 } from '@dsh-mywork/scheduler'
 import {
   MYWORK_MIGRATIONS,
@@ -90,6 +101,7 @@ import {
 } from '@dsh-mywork/storage'
 import { createBudgetMeter, type BudgetMeter, type TokenMeterPort } from './budget-meter.ts'
 import { createCatalogObservation, type CatalogObservation } from './catalog-observation.ts'
+import type { AgentLivenessPort } from './agent-liveness.ts'
 import {
   createClientSessions,
   resolveMyWorkDeployment,
@@ -99,11 +111,33 @@ import {
   type MyWorkShutdownEntry,
 } from './deployment.ts'
 import { ControllerRuntimeError } from './errors.ts'
-import {
-  createSchedulerStateProjection,
-  type SchedulerStateProjectionSources,
-} from './scheduler-state.ts'
+import { createSchedulerStateProjection, type SchedulerStateProjectionSources } from './scheduler-state.ts'
 import { createReviewSchedulerSource } from './review-scheduler-source.ts'
+import {
+  createAgentSchedulerSource,
+  createInstanceSchedulerSource,
+  createWorkspaceSchedulerSource,
+  type InstanceSchedulerSource,
+} from './scheduler-sources.ts'
+import { createInstanceBindingStore, type InstanceBindingStore } from './instance-binding.ts'
+import {
+  INSTANCE_BINDING_ALLOCATION_KEY,
+  INSTANCE_BINDING_SCHEMA_NAME,
+  createInstanceBindingMigration,
+} from './instance-binding-schema.ts'
+import { createAdmissionJournal, type AdmissionJournal } from './admission-journal.ts'
+import {
+  DEFAULT_ATTEMPT_LEASE_MS,
+  createAdmissionRouting,
+  type AdmissionRouting,
+} from './admission-routing.ts'
+import { createSchedulerArming, type SchedulerArming } from './scheduler-arming.ts'
+import { createTeamStateStore, type TeamStateStore } from './team-state.ts'
+import {
+  TEAM_STATE_ALLOCATION_KEY,
+  TEAM_STATE_SCHEMA_NAME,
+  createTeamStateMigration,
+} from './team-state-schema.ts'
 import type { ControllerHeartbeat } from './heartbeat.ts'
 import { createMigrationAllocator, type AllocationAdoption, type MigrationAllocator } from './migration-allocator.ts'
 import {
@@ -150,6 +184,22 @@ const ALLOCATED_MIGRATIONS: readonly {
     key: REVIEW_CLAIM_ALLOCATION_KEY,
     journalName: REVIEW_CLAIM_SCHEMA_NAME,
     create: (version: number) => createReviewClaimMigration({ version }),
+  }),
+  // The durable team state the scheduler projection reads workspaces and agents
+  // from. It follows `review_claim` because both are handed out by the same
+  // allocator book, one number per schema, in this order.
+  Object.freeze({
+    key: TEAM_STATE_ALLOCATION_KEY,
+    journalName: TEAM_STATE_SCHEMA_NAME,
+    create: (version: number) => createTeamStateMigration(version),
+  }),
+  // The durable binding between a live DSH session and the identity it was
+  // mounted from. It follows `team-state` for the same reason: one number per
+  // schema, handed out by the same allocator book, in this order.
+  Object.freeze({
+    key: INSTANCE_BINDING_ALLOCATION_KEY,
+    journalName: INSTANCE_BINDING_SCHEMA_NAME,
+    create: (version: number) => createInstanceBindingMigration(version),
   }),
 ])
 
@@ -259,17 +309,100 @@ export interface MyWorkApplicationOptions {
    */
   readonly tokenMeter?: TokenMeterPort
   /**
-   * Authoritative runtime sources for the scheduler projection.
+   * Authoritative runtime sources for the scheduler projection, overriding the
+   * ones this root composes itself.
    *
-   * Omitted sources are not treated as empty: the projection refuses read()
-   * until their owning runtime slices are composed. This keeps an unarmed
-   * controller constructible without turning missing state into false zeroes.
+   * `reviews`, `workspaces`, and `agents` are already wired from the stores this
+   * root opens while it leads: each of those resolves lazily, so a store that is
+   * not composed fails read() closed instead of reading as an empty collection.
+   * A caller that owns a source of its own passes it here instead of the
+   * composed one. `instances` is wired from the durable binding table and the
+   * {@link MyWorkApplicationOptions.agentLiveness} port, and is left unset only
+   * when this deployment has no platform registry to check liveness against.
    */
   readonly schedulerStateSources?: Partial<SchedulerStateProjectionSources>
+  /**
+   * How long the lease of one admitted attempt stays valid, in milliseconds
+   * (step 4; `evidence/runtime-composition-admission.md` §7).
+   *
+   * A scheduled decision carries no lease window of its own, so the value has to
+   * come from the deployment rather than from a guess at the seam. Defaults to
+   * {@link DEFAULT_ATTEMPT_LEASE_MS} (15 minutes).
+   *
+   * It is a **durable statement, not a reaper**: `attempt.lease_expires_at` is
+   * written by the §9 saga and no component compares it with a clock today, so an
+   * attempt whose saga is never settled keeps the task's slot until a newer saga
+   * wins the graph claim or the recovery group (MW-031) closes it.
+   */
+  readonly attemptLeaseMs?: number
+  /**
+   * How long a live attempt may stay silent before the §50 detector asks a human
+   * (step 5; `evidence/runtime-composition-recovery.md` §4.2).
+   *
+   * "Silent" is measured from the newest audit milestone of the attempt, and from
+   * its creation when it never wrote one: the detector runs on a periodic tick
+   * over durable state, so the newest thing that can be read about an attempt *is*
+   * its activity, and an attempt that writes no milestone is treated as idle
+   * rather than assumed healthy (`§14.3` names that as the fail-closed choice).
+   *
+   * Defaults to {@link DEFAULT_STALL_AFTER_MS} (30 minutes). The value is
+   * validated at composition: it has to be a positive whole number of
+   * milliseconds, because a zero or negative window would escalate every live
+   * attempt on the first tick, and a fraction of a millisecond is not a duration
+   * the durable stamps can express.
+   */
+  readonly stallAfterMs?: number
+  /**
+   * Liveness of the platform's live sessions, as the `instances` source reads it.
+   *
+   * The binding table says which identity a session was mounted from; only the
+   * platform can say whether that session is still alive. This root does not
+   * carry the DSH context, so the row that does resolves the port
+   * (`resolveDshAgentLiveness`) and passes it here.
+   *
+   * Absent means "this deployment cannot answer the liveness question", and the
+   * `instances` source is then **not composed** rather than composed over a port
+   * that would report every bound session as dead — the false-zero that would
+   * let a tick admit work against capacity that is already in use.
+   */
+  readonly agentLiveness?: AgentLivenessPort
 }
 
 /**
- * The application the controller row mounts.
+ * What the §50 stall detector has done so far (§38 observability).
+ *
+ * Every number is a lifetime total of this application object and every one of
+ * them is a *count of outcomes*, never a judgement: the detector itself decides
+ * nothing, the escalator writes nothing but a `needs-attention` transition, and a
+ * run of the detector that found nothing is still a run. A counter that did not
+ * move is therefore readable as evidence — but only together with `runs`.
+ *
+ * `unavailable` and `failures` are deliberately apart. A deployment without a
+ * mounted `taskgraph` answers `unavailable` on every finding, and that is a fact
+ * about the deployment rather than a fault in it; `failures` counts only a throw
+ * this composition did not expect — a store that cannot be read, a saga that is
+ * not composed — and `lastError` carries its message for the operator.
+ */
+export interface StallDetectionSnapshot {
+  /** Detection passes that ran, one per safety tick that reached this root. */
+  readonly runs: number
+  /** Findings the pure detector raised across those passes. */
+  readonly findings: number
+  /** Findings that became a durable `needs-attention` transition. */
+  readonly escalated: number
+  /** Findings whose task was already in `needs-attention`: the dedup, observed. */
+  readonly already: number
+  /** Findings the task graph refused with a code of its own. */
+  readonly refused: number
+  /** Findings the escalation could not place at all: no `taskgraph` adapter is mounted. */
+  readonly unavailable: number
+  /** Passes that threw unexpectedly; a typed refusal is `refused`, a missing graph is `unavailable`. */
+  readonly failures: number
+  /** Message of the last unexpected throw; absent while none happened. */
+  readonly lastError?: string
+}
+
+/**
  *
  * Every getter that reads the database is `undefined` until {@link MyWorkApplication.start}
  * has run — and stays `undefined` on a passive controller, which never opens
@@ -299,8 +432,45 @@ export interface MyWorkApplication {
   readonly saga: ClaimSaga | undefined
   /** Durable review queue over controller.sqlite. */
   readonly reviewQueue: ReviewQueue | undefined
-  /** The §16 scheduler runtime; constructed here, armed by its owner. */
+  /**
+   * The §16 scheduler runtime; constructed here, armed by its owner (§16.1).
+   *
+   * `undefined` until this controller is active, exactly like the stores: a
+   * passive controller has nothing to decide.
+   */
   readonly scheduler: Scheduler | undefined
+  /**
+   * The §16.1 arming of {@link MyWorkApplication.scheduler}: the startup
+   * reconcile, the catalog observation that must precede it, and the typed
+   * reason it did not happen.
+   *
+   * It exists only while this controller is active, and it outlives neither
+   * `stop()` nor a failed `start()`: both disarm through it.
+   */
+  readonly schedulerArming: SchedulerArming | undefined
+  /**
+   * Durable session↔identity bindings over `controller.sqlite`.
+   *
+   * `undefined` until this controller leads and opened the database, exactly
+   * like the stores above: a closed database must not read as a team with no
+   * instances. The row that starts a run binds through this store; the safety
+   * reconcile closes through it (§16.2).
+   */
+  readonly instanceBindings: InstanceBindingStore | undefined
+  /**
+   * The `instances` projection source this root composes, or `undefined` when
+   * this deployment cannot answer the liveness question (`agentLiveness` was
+   * not passed).
+   *
+   * It is the source that carries {@link InstanceSchedulerSource.diagnostics} —
+   * the count of live sessions MyWork did not start. A caller that passes its
+   * own source through `schedulerStateSources.instances` replaces it in the
+   * projection, and reads its diagnostics from its own object.
+   *
+   * A composed source still refuses `read()` while this controller does not
+   * lead, because the binding store it reads does not exist yet.
+   */
+  readonly instances: InstanceSchedulerSource | undefined
   /** Last-observed model catalog; refresh performs I/O, read is snapshot-only. */
   readonly catalog: CatalogObservation
   /**
@@ -324,8 +494,42 @@ export interface MyWorkApplication {
   readonly shutdownTrace: readonly MyWorkShutdownEntry[]
   /** Subsystems brought up, in the dependency order the shutdown reverses. */
   readonly services: readonly MyWorkSubsystem[]
-  /** Admissions a tick decided, in order; the sink until the claim path owns it. */
+  /**
+   * The last admissions a tick decided, in order; bounded observability.
+   *
+   * The surface keeps its array shape because that is what callers already read,
+   * but it is no longer unbounded: it is the retained tail of
+   * {@link MyWorkApplication.admissionJournal}. It records the **decision**; what
+   * the decision became — a routed §9 claim, a deferral, or a typed refusal — is
+   * what {@link MyWorkApplication.admissionRouting} records. And a decision is a
+   * proposal, not an obligation: the next tick re-derives it from state, so a
+   * dropped one is recomputed rather than lost.
+   */
   readonly admissions: readonly unknown[]
+  /** The bounded journal behind {@link MyWorkApplication.admissions}. */
+  readonly admissionJournal: AdmissionJournal
+  /**
+   * Where each decision went: the §9 claim saga, the ADR020 gate, or a typed
+   * refusal (step 4).
+   *
+   * Routing happens at the sink rather than at `start()` because the gate can
+   * close *while* the controller runs — a lost lease or a failed heartbeat closes
+   * admission (`lease/src/lifecycle.ts`), and nothing else stops a decision from
+   * becoming work.
+   */
+  readonly admissionRouting: AdmissionRouting
+  /**
+   * The §50 stall detector of this deployment: what it has run, found, and
+   * escalated.
+   *
+   * It is a snapshot rather than a live object because the detector has no
+   * handle to hold: the §16.2 safety tick of the scheduler owns the period, and
+   * this surface only reports what those ticks did. It exists from composition
+   * time — before `start()`, and on a passive controller — because a zeroed
+   * snapshot ("nothing ran") is itself the answer to "is stuck work being
+   * noticed here?".
+   */
+  readonly stallDetection: StallDetectionSnapshot
   /** Bring everything up; idempotent. */
   start(): Promise<void>
   /** Take everything down; idempotent and safe to call twice. */
@@ -359,6 +563,18 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   const processId = options.processId ?? process.pid
   const leaseMs = options.leaseMs ?? 15_000
   const diagnostics = options.diagnostics ?? false
+  // §4.2: the one threshold of the detector, validated where every other option
+  // is read. A window that is not a positive whole number of milliseconds is a
+  // programming error, not a runtime condition: it would either escalate every
+  // live attempt at once or mean nothing against the durable millisecond stamps.
+  const stallAfterMs = options.stallAfterMs ?? DEFAULT_STALL_AFTER_MS
+  if (!Number.isSafeInteger(stallAfterMs) || stallAfterMs <= 0) {
+    throw new ControllerRuntimeError(
+      'invalid-input',
+      `dsh-mywork: stallAfterMs must be a positive whole number of milliseconds, received ${String(options.stallAfterMs)}`,
+      { details: { stallAfterMs: options.stallAfterMs } },
+    )
+  }
   // Built once, at composition time: the bridge is stateless, so binding it here
   // costs nothing and lets a caller tell "no meter was mounted" from "a meter is
   // mounted and the reading is zero".
@@ -375,7 +591,10 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   let planner: Planner | undefined
   let saga: ClaimSaga | undefined
   let reviewQueue: ReviewQueue | undefined
+  let teamState: TeamStateStore | undefined
+  let instanceBindings: InstanceBindingStore | undefined
   let scheduler: Scheduler | undefined
+  let arming: SchedulerArming | undefined
   let planStore: PlanStore | undefined
   let handles: readonly AdapterRegistrationHandle<unknown>[] = []
   let startupTrace: readonly ControllerStartupEntry[] = []
@@ -391,7 +610,15 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   let storesHandedOver = false
   let teardown: Promise<void> | undefined
   const up = new Map<MyWorkSubsystemName, MyWorkSubsystem>()
-  const admissions: unknown[] = []
+  /**
+   * The bounded journal of the decisions a tick made (§16.2).
+   *
+   * The scheduler hands every admission to {@link SchedulerAdmitPort}. A decision
+   * is a proposal, not an obligation: the next tick re-derives it from state, so
+   * this root records a bounded tail of them rather than a queue — and what each
+   * decision became is recorded by {@link admissionRouting} below.
+   */
+  const admissionJournal = createAdmissionJournal({ clock })
 
   /**
    * The task graph, resolved through the registry on every call.
@@ -421,19 +648,83 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   })
 
   /**
+   * The §9 routing of a decision, and the gate it passes (step 4).
+   *
+   * Every dependency is a thunk except the graph, because at this point in the
+   * composition the controller store is not open yet: the saga does not exist
+   * until `start()` opens it, and the gate does not exist until the runtime is
+   * created. Resolving both per decision is also the behaviour that matters — a
+   * controller that lost its lease between two ticks must not send work, and a
+   * snapshot captured at composition time could not see that.
+   *
+   * The lease window is the one deployment value this seam cannot read from the
+   * decision, so it is an explicit option with a named default rather than a
+   * number invented here (see {@link MyWorkApplicationOptions.attemptLeaseMs}).
+   */
+  const admissionRouting = createAdmissionRouting({
+    claims: () => saga,
+    graph,
+    admitting: () => runtime?.admitting ?? false,
+    epoch: () => runtime?.info().epoch,
+    leaseMs: options.attemptLeaseMs ?? DEFAULT_ATTEMPT_LEASE_MS,
+    clock,
+    ...(diagnostics ? { diagnostics: true } : {}),
+  })
+
+  /**
    * The state a tick decides against.
    *
    * This is a real projection boundary rather than a literal empty observation.
    * Task readiness is re-read from its owning TaskGraph port, while model
-   * availability comes only from the last completed CatalogObservation. The
-   * remaining runtime sources fail closed until their slices compose them. The
-   * scheduler stays unarmed here, so an incomplete deployment is observable
-   * without producing a background failure loop.
+   * availability comes only from the last completed CatalogObservation. Reviews,
+   * workspaces, durable identities, and now instances come from the stores their
+   * owning slices compose — and those stores exist only while this controller
+   * leads, so every one of those sources resolves lazily and a store that is not
+   * composed fails closed instead of reading as an empty collection.
+   *
+   * `instances` is now wired: the durable `runtime_binding` table says which
+   * identity a live session was mounted from, and the platform registry says
+   * whether that session is still alive. Which live session belongs to which
+   * durable identity is therefore read, never guessed (PR #5,
+   * `evidence/runtime-review-automation-invariant.md`).
+   *
+   * It is composed **only when this deployment can answer the liveness
+   * question** — `agentLiveness` is passed by the row that owns the DSH context.
+   * A deployment without that registry would otherwise observe zero instances
+   * while the work is running, which is the false-zero this projection exists to
+   * prevent; instead the source is left uncomposed, and `missingSources()` keeps
+   * naming `instances` so the incompleteness is stated rather than papered over.
+   *
+   * Closing the binding of a session that disappeared is the safety reconcile's
+   * job (§16.2), and it is an explicit `InstanceBindingStore.reconcile()` call —
+   * a read never writes. This root hands that call to the scheduler's own safety
+   * path (`scheduler-arming.ts`) instead of running a loop of its own next to it:
+   * one timer, one owner, one place where a refusal is counted.
    */
   const reviewSource = createReviewSchedulerSource(() => reviewQueue)
+  const workspaceSource = createWorkspaceSchedulerSource(() => teamState)
+  const agentSource = createAgentSchedulerSource(() => teamState)
+  const composedInstanceSource: InstanceSchedulerSource | undefined = options.agentLiveness === undefined
+    ? undefined
+    : createInstanceSchedulerSource({
+        bindings: () => instanceBindings,
+        team: () => teamState,
+        liveness: () => options.agentLiveness,
+      })
+  // A caller that owns an `instances` source of its own passes it through
+  // `schedulerStateSources`; this root's composed one is the fallback, and it
+  // exists only when the liveness question has an answer here.
+  const instanceSource = options.schedulerStateSources?.instances ?? composedInstanceSource
   const schedulerSources: Partial<SchedulerStateProjectionSources> = Object.freeze({
     ...options.schedulerStateSources,
     reviews: options.schedulerStateSources?.reviews ?? reviewSource,
+    workspaces: options.schedulerStateSources?.workspaces ?? workspaceSource,
+    agents: options.schedulerStateSources?.agents ?? agentSource,
+    // `exactOptionalPropertyTypes` is on, so an absent source is an absent key
+    // rather than a key holding `undefined`: the projection reads composition
+    // from `sources[name] === undefined`, and both spellings agree there, but
+    // only this one keeps the object's declared type honest.
+    ...(instanceSource === undefined ? {} : { instances: instanceSource }),
   })
   const state = createSchedulerStateProjection({
     graph,
@@ -442,19 +733,230 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   })
 
   /**
+   * The one §50 escalator of this composition (§10.4).
+   *
+   * It is created here, at composition time, rather than inside the
+   * `phase === 'active'` block, because **two** callers need the same object and
+   * the earlier of them runs before that block: the §49 reaper escalates the
+   * tasks whose lease it revoked while the activation is still reconciling, and
+   * the detector escalates its findings on the first safety tick that follows.
+   * Two escalators would be two dedup books over one graph; one object is what
+   * makes "the task's own state is the dedup" true.
+   *
+   * It holds no state of its own — everything it writes goes through the task
+   * graph, which is resolved per call — so creating it before this controller
+   * leads costs nothing, and a passive controller never calls it.
+   */
+  const stallEscalator: StallEscalator = createStallEscalator({ graph, clock })
+
+  /**
+   * The §50 counters behind {@link MyWorkApplication.stallDetection}.
+   *
+   * Held in one mutable record rather than in the returned snapshot because the
+   * snapshot has to be a frozen value: a caller that read it mid-pass would
+   * otherwise watch `findings` grow while `escalated` had not moved yet.
+   */
+  const stall = {
+    runs: 0,
+    findings: 0,
+    escalated: 0,
+    already: 0,
+    refused: 0,
+    unavailable: 0,
+    failures: 0,
+    lastError: undefined as string | undefined,
+  }
+
+  /**
+   * Fold the outcomes of one escalation run into the counters.
+   *
+   * One outcome, one counter: the escalator answers with what the graph said, so
+   * a refusal the graph named with a code is `refused`, a graph that could not be
+   * read at all is `unavailable` (a deployment without a mounted `taskgraph`
+   * answers that way, and it is a fact about the deployment, not a fault), and
+   * `escalated` is the transition that was actually written.
+   *
+   * The diagnostic line is written **on the transition**, not on the pass: a
+   * detector that reported every tick would be a log that grows with the clock,
+   * and the operator question is "what changed", not "what was checked".
+   */
+  function countEscalations(outcomes: readonly StallEscalationOutcome[]): void {
+    const moved: string[] = []
+    for (const outcome of outcomes) {
+      if (outcome.outcome === 'escalated') {
+        stall.escalated += 1
+        moved.push(outcome.taskId)
+      } else if (outcome.outcome === 'already') {
+        stall.already += 1
+      } else if (outcome.outcome === 'refused') {
+        stall.refused += 1
+      } else {
+        stall.unavailable += 1
+      }
+    }
+    if (!diagnostics || moved.length === 0) return
+    // A family of its own: not the startup reconcile's line and not the arming's,
+    // so neither of those pins has to be re-read when this one appears.
+    process.stderr.write(
+      `dsh-mywork: stall escalated ${String(moved.length)} task(s) to needs-attention: ${moved.join(', ')}\n`,
+    )
+  }
+
+  /**
+   * One §50 stall-detection pass, run by the safety tick after the §16.2
+   * reconciliation of that same tick (§4.4).
+   *
+   * The pass is a reader. It takes one clock reading, the live attempts of the
+   * saga, and the newest audit milestone of each attempt, and turns them into
+   * findings; everything durable happens in the escalator. Nothing is allowed to
+   * escape this function — its caller is a periodic timer, and a pass that threw
+   * would be a timer that stops being periodic (R-62) — so an unexpected throw
+   * becomes `failures` and `lastError` instead.
+   *
+   * It runs whenever the stores are open — composed by the activation, dropped by
+   * the shutdown — and it is deliberately **not** gated on
+   * {@link MyWorkApplication.admitting}: that gate is closed by an ADR020 hold as
+   * well as by a lost lease, and a controller that is paused is still the one
+   * watching this state. What keeps a superseded controller from writing a second
+   * effect is the graph's own revision guard and the task's own state, not a flag
+   * read here. A pass without the stores is counted as a failure rather than
+   * reported as "no stalled work", because an unanswerable question is not a
+   * negative answer.
+   *
+   * The scope is the whole controller rather than one workspace: this root leads
+   * an installation, and a pass narrowed to a workspace would leave the attempts
+   * of every other workspace unrepaired.
+   */
+  async function detectStallPass(): Promise<void> {
+    stall.runs += 1
+    try {
+      const openSaga = saga
+      const store = controller
+      if (openSaga === undefined || store === undefined) {
+        stall.failures += 1
+        stall.lastError = 'the claim saga and the controller store are only composed while this controller leads'
+        return
+      }
+      const attempts = liveStallAttempts(openSaga.liveAttempts())
+      // `MAX(occurred_at)` per attempt, asked of the table's owner: this runs on
+      // every safety tick, and reading the whole log to reduce it here would make
+      // a health check cost the size of the journal.
+      const activity = store.read(reader => readAttemptActivity(reader))
+      const findings = detectStalls({ now: clock.now(), attempts, activity, stallAfterMs })
+      stall.findings += findings.length
+      if (findings.length === 0) return
+      countEscalations(await stallEscalator.escalate(findings.map(stallEscalationRequest)))
+    } catch (error) {
+      stall.failures += 1
+      stall.lastError = error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  /**
+   * The §49 recovery pass, run exactly once per activation (§4.1).
+   *
+   * It is the one place an expired attempt lease is taken away. The lease of an
+   * attempt is a durable statement that nobody renews, so an activation — the
+   * moment at which no runtime is bound to those attempts yet — is the only
+   * moment at which revoking one cannot kill healthy work; a periodic reaper
+   * would. Today's attempts are also the reason the pass reads the clock rather
+   * than a timer: what makes an attempt reclaimable is the stamp the saga wrote,
+   * not the age of this process.
+   *
+   * The pass never starts work. What it revokes is escalated to
+   * `needs-attention` and a human decides what happens next; the counts it hands
+   * back are what the lifecycle publishes, and nothing else about it leaves this
+   * function — `entries` and `attention` stay in the layer that produced them
+   * (§6).
+   */
+  async function recoverUnfinishedWork(): Promise<RecoveryOutcome> {
+    const openSaga = saga
+    if (openSaga === undefined) {
+      // The hook runs inside the activation that opened the store, so a missing
+      // saga is not a state this composition can be in: refusing loudly here is
+      // better than reporting "nothing to recover" for a pass that never looked.
+      throw new ControllerRuntimeError(
+        'not-active',
+        'dsh-mywork: the recovery pass needs the claim saga of the activation that is reconciling',
+      )
+    }
+    const reconciler = createReconciler({
+      saga: openSaga,
+      clock,
+      decidedBy: instanceId,
+      // The epoch is read per pass rather than captured: a controller that lost
+      // its lease between the acquisition and this hook must not authorize a
+      // settlement, and `undefined` is a legitimate answer here — the pass then
+      // reports `skipped`/`epoch-unavailable` and touches nothing.
+      epoch: () => runtime?.info().epoch,
+      // "Unknown is not dead". Without a liveness port this deployment cannot say
+      // whether an agent exists, so the key is left out entirely and the pass
+      // reports `skipped`/`liveness-unknown` instead of revoking on a guess. With
+      // one, the platform registry is asked about the agent the attempt was
+      // granted to, and an id it does not know answers `false` — "gone" — which
+      // revokes the attempt and asks a human, rather than leaving a task's slot
+      // held on an assumption.
+      ...(options.agentLiveness === undefined
+        ? {}
+        : { liveness: (agentId: string) => options.agentLiveness?.isLive(agentId) }),
+    })
+    const outcome = await reconciler.reconcile()
+    if (outcome.attention.length > 0) {
+      // The same escalator the detector uses (§10.4): one writer of the
+      // `needs-attention` transition, and one dedup — the task's own state.
+      await stallEscalator.escalate(outcome.attention)
+    }
+    return outcome
+  }
+
+  /**
+   * The join between the scheduler and the arming that owns its safety port.
+   *
+   * The scheduler takes its safety port at construction, and the arming takes the
+   * scheduler at construction, so one of the two has to be reached lazily. The
+   * forwarder resolves the arming per safety tick instead: neither object holds
+   * the other at construction time, and a tick that somehow arrives before
+   * `arm()` reconciles nothing rather than failing.
+   *
+   * The order inside one tick is the design (§4.4): the §16.2 compensation of the
+   * arming first — it closes the bindings of sessions that disappeared, which is
+   * state the detector's own read must see — and the §50 pass second. One timer,
+   * one owner, one place where a refusal is counted, which is also why the
+   * detector has no timer of its own (R-62 names that as the price).
+   */
+  const safetyForward: SchedulerSafetyPort = {
+    reconcile: async () => {
+      await arming?.safety.reconcile()
+      await detectStallPass()
+    },
+  }
+
+  /**
    * The sink for admissions.
    *
-   * A decision is recorded rather than dropped: handing it to the §9 saga needs
-   * an `OperationMeta` the scheduler does not carry, and that routing is the
-   * claim path's own card. Recording keeps the decision observable in the
-   * meantime, and the scheduler is not armed by this root (see `start`).
+   * Two records, in this order and for two different questions: the journal
+   * answers "what did the tick decide", the routing answers "what became of it".
+   * The decision is written first so it stays observable even if the claim path
+   * is slow, and the routing never throws for anything a configured deployment
+   * can produce — a refusal is an outcome, not a failed tick (`runTick` counts a
+   * thrown sink as a failed tick and sends no further admission of that plan).
    */
+  const journalAdmit: SchedulerAdmitPort = admissionJournal.admit
+  /**
+   * The routing port, taken once so the sink below reads like the journal one.
+   *
+   * `AdmissionRouting.admit` is a `SchedulerAdmitPort` (the same shape the journal
+   * publishes), so the decision is handed to the port object rather than to the
+   * router itself.
+   */
+  const routingAdmit: SchedulerAdmitPort = admissionRouting.admit
   const admit: SchedulerAdmitPort = {
-    admit: (admission) => {
-      admissions.push(admission)
+    admit: async (admission, plan) => {
+      journalAdmit.admit(admission, plan)
       if (diagnostics) {
         process.stderr.write(`dsh-mywork: scheduler admitted ${JSON.stringify(admission)}\n`)
       }
+      await routingAdmit.admit(admission, plan)
     },
   }
 
@@ -536,7 +1038,10 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     planner = undefined
     saga = undefined
     reviewQueue = undefined
+    teamState = undefined
+    instanceBindings = undefined
     scheduler = undefined
+    arming = undefined
     planStore = undefined
     storesHandedOver = false
     openHold = undefined
@@ -615,6 +1120,13 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     get scheduler() {
       return scheduler
     },
+    get schedulerArming() {
+      return arming
+    },
+    get instanceBindings(): InstanceBindingStore | undefined {
+      return instanceBindings
+    },
+    instances: composedInstanceSource,
     catalog,
     get budgetMeter() {
       return budgetMeter
@@ -644,7 +1156,23 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
       }))
     },
     get admissions() {
-      return Object.freeze([...admissions])
+      return Object.freeze(admissionJournal.entries().map(entry => entry.admission))
+    },
+    admissionJournal,
+    admissionRouting,
+    get stallDetection(): StallDetectionSnapshot {
+      // A snapshot, not the record itself: a caller must not be able to move a
+      // counter, and a pass that is running must not be observed half-counted.
+      return Object.freeze({
+        runs: stall.runs,
+        findings: stall.findings,
+        escalated: stall.escalated,
+        already: stall.already,
+        refused: stall.refused,
+        unavailable: stall.unavailable,
+        failures: stall.failures,
+        ...(stall.lastError === undefined ? {} : { lastError: stall.lastError }),
+      })
     },
 
     async start(): Promise<void> {
@@ -709,6 +1237,21 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                 clock,
                 migration: reviewMigration,
               })
+              // The team state the scheduler projection reads workspaces and
+              // identities from. Its tables were created by the allocated
+              // `team-state` migration when this database opened, so the store
+              // works over the same handle the rest of this root composes over;
+              // it is rebuilt on every open and dropped again in
+              // `clearComposition`, because a closed database must never read as
+              // declared-but-empty team state.
+              teamState = createTeamStateStore(controller)
+              // The durable binding between a live session and the identity it
+              // was mounted from. Its table was created by the allocated
+              // `instance-binding` migration when this database opened, so the
+              // store works over the same handle as the rest of this root; it is
+              // rebuilt on every open and dropped again in `clearComposition`,
+              // because a closed database must never read as "no instances run".
+              instanceBindings = createInstanceBindingStore(controller, { clock })
               up.set('evidence', subsystem('evidence', () => undefined))
               return controller
             },
@@ -718,11 +1261,12 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
             },
           },
           // §16.1: the state is reconciled before the first admission, never
-          // after. What this step can repair today is the lease row the
-          // acquisition already superseded; the incomplete operations of the
-          // plan, the claim saga, and the attempts are reported here and settled
-          // by the recovery group (MW-031), which owns the §49 scenarios.
-          reconcile: (stores: ControllerStores<MyWorkStore>, leadership) => {
+          // after. The line reports what the pass *found* — the staged plan
+          // operations, the open sagas, and the stale controller lease the
+          // acquisition already superseded — and the report below states what the
+          // pass *did*, which is the definition the lifecycle reads
+          // (`lease/src/lifecycle.ts:56-61`).
+          reconcile: async (stores: ControllerStores<MyWorkStore>, leadership) => {
             const pendingOperations = plans().pending().length
             const openClaims = saga?.openIntents().length ?? 0
             if (diagnostics) {
@@ -731,9 +1275,10 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                 + `${String(openClaims)} open claim(s), ${String(leadership.staleLeasesReclaimed)} stale lease(s)\n`,
               )
             }
+            const recovery = await recoverUnfinishedWork()
             return Object.freeze({
-              operations: pendingOperations + openClaims,
-              leases: leadership.staleLeasesReclaimed,
+              operations: recovery.operations,
+              leases: leadership.staleLeasesReclaimed + recovery.leases,
             })
           },
           // ADR020: a staged plan mutation that has not settled keeps the gate
@@ -752,9 +1297,10 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
             handles = []
           },
           // Shutdown step two: the scheduler's own stop waits for the tick that is
-          // running and for every tick already queued behind it.
+          // running and for every tick already queued behind it. Disarming through
+          // the arming that owns it is what records that it happened.
           settle: async () => {
-            await scheduler?.stop()
+            await arming?.disarm('stopped')
           },
           // Shutdown step three, before the runtime releases the lease: the
           // subsystems stop in reverse dependency order.
@@ -776,14 +1322,31 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
 
         const info = await runtime.activate()
         if (info.phase === 'active') {
-          scheduler = createScheduler({ state, admit, clock })
+          scheduler = createScheduler({ state, admit, clock, safety: safetyForward })
           up.set('planner', subsystem('planner', () => undefined))
           up.set('execution', subsystem('execution', () => undefined))
-          // Constructed and reachable, not armed: arming a timer that decides over
-          // an empty observation would be noise. Its owner starts it.
+          // §16.1: the catalog is observed, then the safety timer is armed — the
+          // startup reconcile reads the world once before the first decision, and
+          // the timer covers the events nobody delivered (§16.2). Arming is
+          // conditional and never fatal: a deployment whose observation is
+          // incomplete is not armed at all (a timer that could only fail is the
+          // failure it would produce), and every other refusal is bounded by the
+          // runtime's own consecutive-failure limit rather than turned into an
+          // `app.start()` that cannot complete.
           const schedulerRuntime = scheduler
-          up.set('scheduler', subsystem('scheduler', () => schedulerRuntime.stop()))
+          const armingRuntime = createSchedulerArming({
+            scheduler: schedulerRuntime,
+            state,
+            catalog,
+            bindings: () => instanceBindings,
+            liveness: () => options.agentLiveness,
+            clock,
+            ...(diagnostics ? { diagnostics: true } : {}),
+          })
+          arming = armingRuntime
+          up.set('scheduler', subsystem('scheduler', () => armingRuntime.disarm('stopped')))
           publish()
+          await armingRuntime.arm()
         }
       } catch (error) {
         // A start that failed halfway must not leave a lease, a store handle, or

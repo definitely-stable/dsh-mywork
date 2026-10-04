@@ -181,12 +181,12 @@ await step('the state database carries the canonical schema', async () => {
   const versions = migrations.map(migration => migration.version)
   assert.equal(
     migrations.length,
-    controller.MYWORK_DATABASE_MIGRATIONS.length + 3,
-    'the root carries the canonical base plus background, retention, and review migrations',
+    controller.MYWORK_DATABASE_MIGRATIONS.length + 5,
+    'the root carries the canonical base plus background, retention, review, team-state, and instance-binding migrations',
   )
   assert.deepEqual(
-    migrations.slice(-3).map(migration => migration.name),
-    ['background-job', 'artifact-retention', 'review-claim'],
+    migrations.slice(-5).map(migration => migration.name),
+    ['background-job', 'artifact-retention', 'review-claim', 'team-state', 'instance-binding'],
   )
 
   const store = await storage.openStore({ path: stateDatabase, migrations })
@@ -220,18 +220,59 @@ await step('diagnostics config writes one line each for mount, reconciliation, a
     await fiber.await()
     await fiber.dispose()
   })
-  // Three lines, not two: §16.1 reconciles the state before the first admission
-  // and never after, and that step reports what it found (`packages/controller/src/app.ts`,
-  // the `reconcile` port). It runs inside the mount, so it sits between the mount
-  // line and the stop line, and the set is pinned here so a fourth line — or a
-  // silent loss of the reconciliation report — fails the smoke instead of passing.
-  assert.equal(lines.length, 3, `expected exactly three diagnostic lines, received ${JSON.stringify(lines)}`)
-  assert.match(lines[0], /^dsh-mywork: controller mounted service=myworkController version=\d+\.\d+\.\d+ contexts=control\n$/)
+  // One line per lifecycle event, named rather than counted. The controller owns
+  // three of them: the mount, the §16.1 startup reconcile (which reports what it
+  // found before the first admission and never after), and the stop — and the
+  // §16.1 arming reports its own outcome on that shared channel, so the row's
+  // stream is shared and a bare total is not a property of any one subsystem.
+  // Pinning the total therefore failed on the first line a new subsystem added,
+  // without saying which line appeared or which one was lost; the gate now pins
+  // the families the controller owns, their order, and the presence of the
+  // scheduler's own report. A family that disappears still fails, and the failure
+  // names the family. Other subsystems state their lines in their own tests.
+  const familyOf = line => {
+    if (/^dsh-mywork: controller mounted /.test(line)) return 'mount'
+    if (/^dsh-mywork: reconciled /.test(line)) return 'reconcile'
+    if (/^dsh-mywork: controller stopped /.test(line)) return 'stop'
+    if (/^dsh-mywork: scheduler (not armed|armed|disarmed) /.test(line)) return 'scheduler'
+    return 'other'
+  }
+  const families = lines.map(familyOf)
+  const countOf = family => families.filter(entry => entry === family).length
+  const context = JSON.stringify(lines)
+  assert.equal(countOf('mount'), 1, `the mount reports itself exactly once, received ${context}`)
+  assert.equal(countOf('reconcile'), 1, `the startup reconcile reports itself exactly once, received ${context}`)
+  assert.equal(countOf('stop'), 1, `the stop reports itself exactly once, received ${context}`)
+  // The arming states two different things on this channel, and the difference is
+  // the point: the line that says what the arming *did* (armed, or why not), and
+  // the line the shutdown writes when it takes the timer down. Counting the
+  // family as a whole passed a row whose `arm()` had been deleted outright — the
+  // disarm line satisfied it — so the two are counted apart.
+  const armingReports = lines.filter(line => /^dsh-mywork: scheduler (not armed|armed) /.test(line))
+  const disarmReports = lines.filter(line => /^dsh-mywork: scheduler disarmed /.test(line))
+  assert.equal(
+    armingReports.length,
+    1,
+    `the arming states its own outcome exactly once, received ${context}`,
+  )
+  assert.equal(
+    disarmReports.length,
+    1,
+    `the stop states the disarm exactly once, received ${context}`,
+  )
+  const mountAt = families.indexOf('mount')
+  const reconcileAt = families.indexOf('reconcile')
+  const stopAt = families.indexOf('stop')
+  assert.ok(
+    mountAt < reconcileAt && reconcileAt < stopAt,
+    `the reconcile report sits between the mount and the stop lines, received ${context}`,
+  )
+  assert.match(lines[mountAt], /^dsh-mywork: controller mounted service=myworkController version=\d+\.\d+\.\d+ contexts=control\n$/)
   assert.match(
-    lines[1],
+    lines[reconcileAt],
     /^dsh-mywork: reconciled .+: \d+ staged operation\(s\), \d+ open claim\(s\), \d+ stale lease\(s\)\n$/,
   )
-  assert.match(lines[2], /^dsh-mywork: controller stopped service=myworkController version=\d+\.\d+\.\d+ uptimeMs=\d+\n$/)
+  assert.match(lines[stopAt], /^dsh-mywork: controller stopped service=myworkController version=\d+\.\d+\.\d+ uptimeMs=\d+\n$/)
 })
 
 await step('configuration resolution accepts defaults and rejects malformed rows', () => {

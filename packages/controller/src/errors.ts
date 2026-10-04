@@ -18,6 +18,17 @@ export type ControllerRuntimeErrorCode =
   | 'not-active'
   /** One authoritative runtime state source is not composed, so a truthful snapshot cannot be read. */
   | 'state-unavailable'
+  /**
+   * A durable binding and the durable state it names contradict each other, so
+   * the row cannot be turned into an observation.
+   *
+   * `state-unavailable` cannot carry this: there the source is missing, here the
+   * source answered and the answer cannot be resolved. Substituting a pool, a
+   * role, or an `idle` state for the missing half would let a tick admit work
+   * against an instance nobody declared, which is the one thing the `instances`
+   * slice exists to prevent.
+   */
+  | 'instance-unbound'
   /** A durable admission hold still stands, so admission may not be resumed yet. */
   | 'hold-still-open'
   /** Shutdown already began; new work may no longer be registered or admitted. */
@@ -28,6 +39,7 @@ export const CONTROLLER_RUNTIME_ERROR_CODES: readonly ControllerRuntimeErrorCode
   'invalid-input',
   'not-active',
   'state-unavailable',
+  'instance-unbound',
   'hold-still-open',
   'shutting-down',
 ])

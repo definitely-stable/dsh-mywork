@@ -89,20 +89,20 @@ test('the database is at the canonical version, journalled, and closed by stop()
   const allocated = app.migrations.allocated()
   assert.deepEqual(
     allocated.map(allocation => allocation.key),
-    ['background_job', 'artifact-retention', 'review_claim'],
+    ['background_job', 'artifact-retention', 'review_claim', 'team-state', 'instance-binding'],
   )
-  assert.equal(new Set(allocated.map(allocation => allocation.version)).size, 3)
+  assert.equal(new Set(allocated.map(allocation => allocation.version)).size, 5)
   assert.equal(
     store.schemaVersion,
     store.migrations.at(-1).version,
     'the schema stamp is the last canonical migration, not a separately maintained literal',
   )
   assert.deepEqual(
-    store.migrations.slice(-3).map(migration => migration.name),
-    ['background-job', 'artifact-retention', 'review-claim'],
+    store.migrations.slice(-5).map(migration => migration.name),
+    ['background-job', 'artifact-retention', 'review-claim', 'team-state', 'instance-binding'],
   )
   assert.deepEqual(
-    store.migrations.slice(-3).map(migration => migration.version),
+    store.migrations.slice(-5).map(migration => migration.version),
     allocated.map(allocation => allocation.version),
     'the allocator book and controller migration journal use the same versions',
   )
@@ -123,6 +123,11 @@ test('the database is at the canonical version, journalled, and closed by stop()
     store.transaction(tx => tx.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'review_claim'")),
     undefined,
     'the review migration must create the durable review queue table',
+  )
+  assert.notEqual(
+    store.transaction(tx => tx.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runtime_binding'")),
+    undefined,
+    'the instance-binding migration must create the durable session↔identity table',
   )
   assert.notEqual(app.reviewQueue, undefined, 'the review queue is composed over the same controller database')
   assert.deepEqual(app.reviewQueue.liveReviews(), [], 'a fresh review queue is durably empty')

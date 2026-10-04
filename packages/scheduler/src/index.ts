@@ -34,6 +34,7 @@ export {
   type SchedulerObservation,
   type SchedulerObservedReview,
   type SchedulerObservedTask,
+  type SchedulerSafetyPort,
   type SchedulerSnapshot,
   type SchedulerStatePort,
 } from './service.ts'

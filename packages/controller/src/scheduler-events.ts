@@ -1,0 +1,165 @@
+/**
+ * Inventory of the producers behind the nine §16.2 scheduler events (§6, §10.3).
+ *
+ * §16.2 closes the list of events that can ask for a tick
+ * (`packages/contracts/src/scheduler.ts:119-150`) and the service rejects a
+ * tenth one as a programming error (`packages/scheduler/src/service.ts:511-527`,
+ * the `requireKick` refusal at `:520`).
+ * This module records, per event, **who would perform the transition** that
+ * produces it — and it records the truth of this deployment: no production
+ * caller performs any of the nine, so every verdict is `{ kind: 'none', why }`
+ * and {@link producedSchedulerEvents} is empty.
+ *
+ * That emptiness is a measured fact, not a placeholder, and it is why the armed
+ * scheduler is timer-only: the evented path of the service exists but is
+ * unreachable from production, and the ticks that do run are §16.1's startup
+ * reconcile and §16.2's safety reconcile. Each `why` names the path that exists
+ * and the `file:line` anchor that carries it, or states that no path exists at
+ * all; the test beside this module re-derives every anchor from the file it
+ * names, so a verdict cannot rot into a stale claim.
+ *
+ * The record is **total by construction**:
+ * `Readonly<Record<SchedulerEventType, SchedulerEventProducer>>` fails
+ * compilation when the contract gains a tenth event, so an event can never be
+ * silently absent here. Only a new verdict may be added — never a producer that
+ * does not exist.
+ *
+ * **Map for future producers, not existing producers.** The platform already
+ * emits events MyWork could subscribe to (anchors recorded in §6 of
+ * `.work/plan-v0.3/evidence/runtime-composition-arming.md`, verified there
+ * against the DSH checkout — not re-verified from this module): `agent/status`
+ * (`core/agent-loop/src/agent.ts:150`), `agent/error` (`:248`),
+ * `session/disposed` (`core/session/src/index.ts:1174`), `hmr/reload`
+ * (`boot/hmr/src/index.ts:578`), `settings/document-updated`
+ * (`settings/settings/src/index.ts:317,337`), `app-boot/config-reload`
+ * (`boot/app-boot/src/index.ts:300`), `plugin-manager/changed`
+ * (`boot/plugin-manager/src/index.ts:788`) — and nothing in this repository
+ * subscribes to any of them: there is no `ctx.on(` and no `ctx.emit(` anywhere in
+ * `packages/**`. A second carrier is wired no further: the durable outbox is
+ * written (`packages/planner/src/service.ts:429`) and readable
+ * (`packages/storage/src/outbox.ts:100`, `packages/storage/src/store.ts:192`),
+ * but no production reader drains it. Neither surface is connected in this step,
+ * and neither may be read as a producer that already exists.
+ * @module
+ */
+
+import { SCHEDULER_EVENT_TYPES, type SchedulerEventType } from '@dsh-mywork/contracts'
+
+/**
+ * What performs the transition behind one event.
+ *
+ * `producer` names the owner and the `file:line` that performs it; `none` states
+ * why no such call exists. The union has no third arm on purpose: "not checked
+ * yet" is not a verdict this inventory is allowed to record.
+ */
+export type SchedulerEventProducer =
+  | { readonly kind: 'producer'; readonly owner: string; readonly at: string }
+  | { readonly kind: 'none'; readonly why: string }
+
+/**
+ * Freeze every verdict, then the record, so a reader cannot rewrite the
+ * inventory it reads.
+ *
+ * The parameter type is what makes the record total: a caller that omits an
+ * event, or adds one the contract does not list, is a compile error rather than
+ * a runtime hole.
+ * @param producers - the complete record of verdicts.
+ * @returns the same record, with each verdict frozen as well.
+ */
+function frozenInventory(
+  producers: Record<SchedulerEventType, SchedulerEventProducer>,
+): Readonly<Record<SchedulerEventType, SchedulerEventProducer>> {
+  for (const producer of Object.values(producers)) Object.freeze(producer)
+  return Object.freeze(producers)
+}
+
+/**
+ * Every §16.2 event, with the producer that performs its transition — or the
+ * exact reason none exists. Empty of producers today: see the module doc.
+ */
+export const SCHEDULER_EVENT_PRODUCERS: Readonly<Record<SchedulerEventType, SchedulerEventProducer>> =
+  frozenInventory({
+    'task.created': {
+      kind: 'none',
+      why:
+        'PRODUCER-UNREACHABLE: the capture path exists — `packages/planner/src/service.ts:576` mutates the plan through '
+        + '`packages/beads-adapter/src/adapter.ts:910` — but no production caller reaches it: '
+        + '`Planner.stage/submit/apply` run only in tests, and `TaskGraphPort.createTask` does not exist.',
+    },
+    'task.ready': {
+      kind: 'none',
+      why:
+        'PRODUCER-UNREACHABLE: readiness is derived by the Beads backend, not written by MyWork — '
+        + '`packages/beads-adapter/src/mapping.ts:130` maps `open` to `ready` — and every write goes through '
+        + '`packages/beads-adapter/src/adapter.ts:584`; no caller anywhere in `packages/**` targets `ready`.',
+    },
+    'dependency.closed': {
+      kind: 'none',
+      why:
+        'PRODUCER-UNREACHABLE: a dependency closes when its blocker reaches `done`, which is '
+        + '`packages/execution/src/integrator.ts:1104` through the helper at `packages/execution/src/integrator.ts:632`; '
+        + '`createIntegrator` is constructed only by tests, so the production path never runs it.',
+    },
+    'review.requested': {
+      kind: 'none',
+      why:
+        'NO-PRODUCER: the transition machine exists — `packages/core/src/task.ts:378` is the `awaiting-review` branch — '
+        + 'but `transitionTask` has no caller anywhere in `packages/**`, and `ReviewQueue.requestReview` '
+        + '(`packages/execution/src/review-queue.ts:1642`) only refuses unless the task is already `awaiting-review` '
+        + '(`packages/execution/src/review-queue.ts:1675`), a state nothing writes.',
+    },
+    'review.rejected': {
+      kind: 'none',
+      why:
+        'PRODUCER-UNREACHABLE: `ReviewQueue.rejectReview` (`packages/execution/src/review-queue.ts:2093`) is the path '
+        + 'that would reject; the controller composes the queue, but the method is called only from tests.',
+    },
+    'agent.idle': {
+      kind: 'none',
+      why:
+        'PRODUCER-UNREACHABLE: the path is `InstanceBindingStore.transition({ resource: "idle", ... })` at '
+        + '`packages/controller/src/instance-binding.ts:413`, reached from `Worker.settle` '
+        + '(`packages/execution/src/worker.ts:583`) built at `packages/execution/src/worker.ts:494`; '
+        + '`bind`/`transition`/`close`/`reconcile` appear only in tests, and `createWorker` is called only by tests.',
+    },
+    'agent.failed': {
+      kind: 'none',
+      why:
+        'PRODUCER-UNREACHABLE: `Worker.refuse` settles the attempt as `failed` at '
+        + '`packages/execution/src/worker.ts:628`, which calls `saga.settle` '
+        + '(`packages/execution/src/service.ts:960`); the same `createWorker` is the only constructor, and only tests '
+        + 'call it.',
+    },
+    'config.changed': {
+      kind: 'none',
+      why:
+        'PRODUCER-UNREACHABLE: the only in-repository mutator of the state a tick reads is `CatalogObservation.refresh()` '
+        + '(`packages/controller/src/catalog-observation.ts:134`), consumed at '
+        + '`packages/controller/src/scheduler-state.ts:131`; `refresh()` has no production caller — tests are its only '
+        + 'callers.',
+    },
+    'workspace.enabled': {
+      kind: 'none',
+      why:
+        'NO-PRODUCER: there is no such path at all. `TeamStateStore` is read-only '
+        + '(`packages/controller/src/team-state.ts:124`): it exposes `workspaces()` and `agents()` and no writer; the '
+        + 'stored row is read (`packages/controller/src/team-state.ts:562`) but nothing inserts it — the module states '
+        + '"This slice composes the read; it does not compose the writer" (`packages/controller/src/team-state.ts:69`).',
+    },
+  })
+
+/**
+ * Events whose verdict names a producer that performs the transition, in §16.2
+ * order. Empty today: {@link SCHEDULER_EVENT_PRODUCERS} is the evidence.
+ */
+export function producedSchedulerEvents(): readonly SchedulerEventType[] {
+  return Object.freeze(SCHEDULER_EVENT_TYPES.filter(event => SCHEDULER_EVENT_PRODUCERS[event].kind === 'producer'))
+}
+
+/**
+ * Events with no producer, in §16.2 order. Today all nine of them, which is why
+ * the armed scheduler is timer-only.
+ */
+export function unproducedSchedulerEvents(): readonly SchedulerEventType[] {
+  return Object.freeze(SCHEDULER_EVENT_TYPES.filter(event => SCHEDULER_EVENT_PRODUCERS[event].kind === 'none'))
+}

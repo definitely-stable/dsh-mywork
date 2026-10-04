@@ -98,6 +98,7 @@ export {
   type OpenSqliteOptions,
   type SqlExecutor,
   type SqliteConnection,
+  type SqlReader,
   type SqlRow,
   type SqlValue,
 } from './sql.ts'

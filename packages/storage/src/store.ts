@@ -21,7 +21,7 @@ import {
 } from './migrations.ts'
 import { createOutboxReader, createOutboxWriter, type OutboxReader, type OutboxWriter } from './outbox.ts'
 import { isThenable } from './payload.ts'
-import { openSqlite, withTransaction, type SqlExecutor, type SqliteConnection } from './sql.ts'
+import { openSqlite, withTransaction, type SqlExecutor, type SqliteConnection, type SqlReader } from './sql.ts'
 
 /** Milliseconds a writer waits for the database lock before reporting it busy. */
 export const DEFAULT_BUSY_TIMEOUT_MS = 5_000
@@ -56,6 +56,31 @@ export interface MyWorkStore {
    * transaction, `invalid-input` for an async body, `store-closed` after close.
    */
   transaction<T>(fn: (tx: MyWorkTransaction) => T): T
+  /**
+   * Read the database **without opening a transaction** (R-56).
+   *
+   * The body is handed a read-only statement surface over this store's own
+   * connection: no `BEGIN` is issued, so a read takes no write lock, and on the
+   * WAL journal every store of this build opens with — {@link openStore} refuses
+   * a database that will not switch — it neither blocks a writer nor waits for
+   * one. The surface cannot write: `run` and `exec` are not on it, the object is
+   * frozen, so a JavaScript caller without a compiler cannot reach them either.
+   * It is the same connection, not a second one: one owner, one lifecycle,
+   * `close()` closes it, and reading inside an open {@link MyWorkStore.transaction}
+   * is allowed — that read runs on the transaction's connection and therefore
+   * sees the transaction's own uncommitted rows.
+   *
+   * The price of taking no transaction is consistency *across* statements: each
+   * statement is its own implicit read transaction, so a body that runs several
+   * of them may observe a write committed between two of them. A caller that
+   * needs one snapshot of several tables must read them in one statement, or take
+   * {@link MyWorkStore.transaction} and pay for the lock.
+   *
+   * @param body - body to run; its return value is returned unchanged.
+   * @returns whatever `body` returned.
+   * @throws {StorageError} `store-closed` after {@link MyWorkStore.close}.
+   */
+  read<T>(body: (reader: SqlReader) => T): T
   /** Close the database. The store is unusable afterwards. */
   close(): void
 }
@@ -130,6 +155,15 @@ class SqliteStore implements MyWorkStore {
   private readonly clock: StorageClock
   private readonly outboxReader: OutboxReader
   private readonly inboxReader: InboxReader
+  /**
+   * The read-only surface {@link SqliteStore.read} hands out.
+   *
+   * Built once, from the connection's own `get`/`all` (which are plain functions
+   * closing over the database, so extracting them is safe), and frozen: a caller
+   * gets two statements and no way to reach `run`, `exec`, or `close` — not even
+   * from JavaScript, where the type is not enforced.
+   */
+  private readonly readSurface: SqlReader
   private open = true
   private active = false
 
@@ -138,6 +172,7 @@ class SqliteStore implements MyWorkStore {
     this.clock = clock
     this.outboxReader = createOutboxReader(connection)
     this.inboxReader = createInboxReader(connection)
+    this.readSurface = Object.freeze({ get: connection.get, all: connection.all })
   }
 
   get path(): string {
@@ -195,6 +230,11 @@ class SqliteStore implements MyWorkStore {
     } finally {
       this.active = false
     }
+  }
+
+  read<T>(body: (reader: SqlReader) => T): T {
+    this.assertOpen()
+    return body(this.readSurface)
   }
 
   close(): void {

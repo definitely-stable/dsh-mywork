@@ -193,6 +193,18 @@ export interface ClaimSaga {
   openIntents(workspaceId?: WorkspaceId): readonly ClaimIntent[]
   /** The step journal of one saga, for the operator's recovery banner (§5.2). */
   stepsOf(operationId: string): readonly ClaimStep[]
+  /**
+   * Late refusals since this saga was composed: a metric, never an audit entry (§50).
+   *
+   * The count grows in exactly one place — the `STALE_FENCE` guard of the
+   * ownership check — where a caller whose fence is no longer the task's current
+   * token is refused **before** any `record(...)` runs. An unauthorized caller is
+   * therefore observable without being allowed to append to the append-only
+   * journal. There is no rate limit and no reset window: the value accumulates for
+   * the life of the saga, which is the named remainder of the recovery design
+   * (§14 item 4).
+   */
+  refusals(): { readonly staleFence: number; readonly since: number }
 }
 
 /** Failure codes a port raises from a guard, before it can have written anything. */
@@ -364,6 +376,19 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
   }
   const now = (): EpochMs => deps.clock.now()
 
+  /**
+   * Late refusals since this saga was composed (§50, E-49).
+   *
+   * A number in this closure and nothing else: the refusal it counts is answered
+   * before any `record(...)` call, so the append-only journal stays writable only
+   * by authorized callers. No window and no reset timer are declared — the count
+   * lives as long as the saga, and the missing flush channel is a named remainder
+   * of the recovery design (§14 item 4), not an oversight.
+   */
+  let staleFenceRefusals = 0
+  /** The saga's own clock reading at composition, reported by {@link ClaimSaga.refusals}. */
+  const refusalsSince: EpochMs = now()
+
   /** Write the evidence, the audit row, and the outbox event of one settled fact. */
   function record(
     tx: MyWorkTransaction,
@@ -520,6 +545,10 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
     meta: OperationMeta,
   ): Result<number> {
     if (expectedFence !== taskFence) {
+      // The single late-refusal point (§50, E-49): counted here, and returned
+      // before any `record(...)` runs, so a caller that lost its fence becomes
+      // visible in the counter and leaves no row anywhere.
+      staleFenceRefusals += 1
       return fail(
         new MyWorkError('STALE_FENCE', `dsh-mywork: fence ${expectedFence} is not the current fence ${taskFence} of task "${attempt.taskId}"`, {
           details: { expected: expectedFence, actual: taskFence, attemptId: attempt.id, taskId: attempt.taskId },
@@ -1454,6 +1483,10 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
 
     stepsOf(operationId: string): readonly ClaimStep[] {
       return store.transaction(tx => readSteps(tx, operationId))
+    },
+
+    refusals(): { readonly staleFence: number; readonly since: number } {
+      return Object.freeze({ staleFence: staleFenceRefusals, since: refusalsSince })
     },
   }
 

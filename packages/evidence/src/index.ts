@@ -54,7 +54,7 @@ export {
   type ArtifactRetentionWindow,
   type MarkArtifactForDeletionInput,
 } from './artifacts.ts'
-export { appendAuditEntry, readAuditLog, type AuditAppendResult, type AuditQuery } from './audit.ts'
+export { appendAuditEntry, readAttemptActivity, readAuditLog, type AttemptActivity, type AuditAppendResult, type AuditQuery } from './audit.ts'
 export {
   createArtifactStore,
   createAuditLog,

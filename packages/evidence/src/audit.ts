@@ -21,7 +21,7 @@ import {
   type AuditEventType,
   type WorkspaceId,
 } from '@dsh-mywork/contracts'
-import type { SqlExecutor, SqlRow } from '@dsh-mywork/storage'
+import type { SqlExecutor, SqlReader, SqlRow } from '@dsh-mywork/storage'
 import { EvidenceError } from './errors.ts'
 import { readId, validateAuditEntry } from './metadata.ts'
 
@@ -189,5 +189,48 @@ export function readAuditLog(executor: SqlExecutor, query: AuditQuery = {}): rea
   return Object.freeze(
     executor.all(`SELECT ${AUDIT_COLUMNS} FROM audit_events${where} ORDER BY position${limit}`, ...params)
       .map(row => rowToRecord(row)),
+  )
+}
+
+/** Latest audit activity of one attempt, for the stall detector (§50). */
+export interface AttemptActivity {
+  /** Attempt the row belongs to. */
+  readonly attemptId: string
+  /** `occurred_at` of that attempt's newest audit row, in epoch milliseconds. */
+  readonly lastEventAt: number
+}
+
+/**
+ * Read the newest audit activity of every attempt that has one.
+ *
+ * The stall detector needs one number per attempt and nothing else: reading the
+ * whole log on every check to reduce it in memory would make a periodic check
+ * cost the size of the log. `MAX(occurred_at)` is exactly the question, so the
+ * table's own owner answers it.
+ * @param executor - connection or open transaction.
+ * @param workspaceId - restrict the answer to one workspace (§52).
+ * @returns one entry per attempt that has at least one audit row.
+ * @throws {EvidenceError} `invalid-input` when the workspace id is malformed.
+ */
+export function readAttemptActivity(
+  executor: SqlReader,
+  workspaceId?: WorkspaceId,
+): readonly AttemptActivity[] {
+  const params: string[] = []
+  let where = ' WHERE attempt_id IS NOT NULL'
+  if (workspaceId !== undefined) {
+    where += ' AND workspace_id = ?'
+    params.push(readId({ workspaceId }, 'workspaceId', 'attempt activity query'))
+  }
+  return Object.freeze(
+    executor
+      .all(
+        `SELECT attempt_id, MAX(occurred_at) AS last_event_at FROM audit_events${where} GROUP BY attempt_id`,
+        ...params,
+      )
+      .map(row => Object.freeze({
+        attemptId: readId({ attemptId: String(row['attempt_id']) }, 'attemptId', 'attempt activity row'),
+        lastEventAt: Number(row['last_event_at']),
+      })),
   )
 }

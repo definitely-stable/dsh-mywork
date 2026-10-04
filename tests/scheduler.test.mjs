@@ -1090,6 +1090,239 @@ test('the policy and the limits resolve loudly, and a tick refuses a malformed o
   assert.throws(() => runtime.createScheduler({ state: {}, admit: {}, clock: fakeClock() }), TypeError)
 })
 
+// --- §16.2 safety port and the consecutive-failure limit --------------------
+
+test('a safety tick reconciles before it reads state, on the startup path and on the timer path', async () => {
+  const order = []
+  const clock = fakeClock()
+  const scheduler = runtime.createScheduler({
+    state: {
+      read() {
+        order.push('read')
+        return observation()
+      },
+    },
+    admit: { admit() {} },
+    clock,
+    policy: { reconcileIntervalMs: 1_000 },
+    safety: { reconcile() { order.push('safety') } },
+  })
+
+  const startup = await scheduler.start()
+  assert.equal(startup.kick.source, 'startup')
+  assert.deepEqual(order, ['safety', 'read'], 'closing the dead rows first is what makes the projection true')
+  assert.equal(scheduler.snapshot().safetyRuns, 1, 'the startup tick is a safety tick')
+  assert.equal(scheduler.snapshot().ticks, 1)
+
+  await clock.advance(1_000)
+  await waitFor(() => scheduler.snapshot().ticks === 2)
+  assert.deepEqual(order, ['safety', 'read', 'safety', 'read'], 'the timer path reconciles first too')
+  assert.equal(scheduler.snapshot().safetyRuns, 2)
+  assert.equal(scheduler.snapshot().safetyFailures, 0)
+
+  await scheduler.stop()
+  await scheduler.reconcile()
+  assert.deepEqual(order.slice(-2), ['safety', 'read'], 'a manual reconcile is a safety tick as well')
+  assert.equal(scheduler.snapshot().safetyRuns, 3)
+})
+
+test('an event kick never reconciles: it reacts to a known change, not to a missed event', async () => {
+  const order = []
+  const scheduler = runtime.createScheduler({
+    state: {
+      read() {
+        order.push('read')
+        return observation()
+      },
+    },
+    admit: { admit() {} },
+    clock: fakeClock(),
+    safety: { reconcile() { order.push('safety') } },
+  })
+
+  for (const event of contracts.SCHEDULER_EVENT_TYPES) {
+    await scheduler.kick({ source: 'event', event })
+  }
+  assert.deepEqual(order, contracts.SCHEDULER_EVENT_TYPES.map(() => 'read'), 'every event tick reads state and nothing else')
+  assert.equal(scheduler.snapshot().safetyRuns, 0, 'no event tick calls the safety port')
+
+  await scheduler.reconcile()
+  assert.equal(scheduler.snapshot().safetyRuns, 1, 'only the safety path calls it')
+  assert.deepEqual(order.slice(-2), ['safety', 'read'])
+})
+
+test('a failing safety reconcile is counted and recorded, and the tick still decides', async () => {
+  const admitted = []
+  const scheduler = runtime.createScheduler({
+    state: { read: () => observation({ workers: [ready('T-1')], agents: [worker()] }) },
+    admit: { admit: admission => admitted.push(admission) },
+    clock: fakeClock(),
+    safety: { reconcile() { throw new Error('dsh-mywork: the binding store is closed') } },
+  })
+
+  const plan = await scheduler.reconcile()
+  assert.deepEqual(plan.admissions.map(admission => admission.taskId), ['T-1'], 'the tick decides on the state it read')
+  assert.equal(admitted.length, 1)
+  const snapshot = scheduler.snapshot()
+  assert.equal(snapshot.ticks, 1)
+  assert.equal(snapshot.safetyRuns, 1)
+  assert.equal(snapshot.safetyFailures, 1)
+  assert.match(snapshot.lastSafetyError, /binding store is closed/)
+  assert.equal(snapshot.consecutiveFailures, 0, 'a failing reconcile is not a failing tick')
+  assert.equal(snapshot.lastError, undefined, 'the reconcile error does not become the tick error')
+
+  // The same for a port whose reconcile rejects instead of throwing.
+  const asyncScheduler = runtime.createScheduler({
+    state: { read: () => observation() },
+    admit: { admit() {} },
+    clock: fakeClock(),
+    safety: { async reconcile() { throw new Error('dsh-mywork: SECURITY_DENIED') } },
+  })
+  const asyncPlan = await asyncScheduler.reconcile()
+  assert.equal(asyncPlan.admissions.length, 0)
+  assert.equal(asyncScheduler.snapshot().safetyFailures, 1)
+  assert.match(asyncScheduler.snapshot().lastSafetyError, /SECURITY_DENIED/)
+})
+
+test('consecutive failed ticks count up, and one successful tick resets the series', async () => {
+  let failing = true
+  const scheduler = runtime.createScheduler({
+    state: {
+      read() {
+        if (failing) throw new Error('dsh-mywork: the state port is unavailable')
+        return observation()
+      },
+    },
+    admit: { admit() {} },
+    clock: fakeClock(),
+    failureLimit: 9,
+  })
+
+  await assert.rejects(() => scheduler.kick({ source: 'event', event: 'task.ready' }), /state port is unavailable/)
+  assert.equal(scheduler.snapshot().consecutiveFailures, 1)
+  assert.match(scheduler.snapshot().lastError, /state port is unavailable/)
+  await assert.rejects(() => scheduler.reconcile(), /state port is unavailable/)
+  assert.equal(scheduler.snapshot().consecutiveFailures, 2, 'the runtime counts the failures that happened in a row')
+  assert.equal(scheduler.snapshot().ticks, 0, 'a failed tick decides nothing')
+
+  failing = false
+  await scheduler.reconcile()
+  assert.equal(scheduler.snapshot().consecutiveFailures, 0, 'a successful tick resets the series')
+  assert.equal(scheduler.snapshot().ticks, 1)
+  assert.equal(scheduler.snapshot().running, false, 'a manual reconcile arms no timer')
+
+  // A failing admission leg is a failed tick too, not a special case.
+  const admitting = runtime.createScheduler({
+    state: { read: () => observation({ workers: [ready('T-1')], agents: [worker()] }) },
+    admit: { admit() { throw new Error('dsh-mywork: the claim saga is down') } },
+    clock: fakeClock(),
+  })
+  await assert.rejects(() => admitting.reconcile(), /claim saga is down/)
+  assert.equal(admitting.snapshot().consecutiveFailures, 1)
+  assert.equal(admitting.snapshot().admissions, 0)
+})
+
+test('the timer retires itself at failureLimit consecutive failures, and the service still runs a manual tick', async () => {
+  const clock = fakeClock()
+  let failing = true
+  const scheduler = runtime.createScheduler({
+    state: {
+      read() {
+        if (failing) throw new Error('dsh-mywork: the task graph adapter is not mounted')
+        return observation()
+      },
+    },
+    admit: { admit() {} },
+    clock,
+    failureLimit: 2,
+    policy: { reconcileIntervalMs: 1_000 },
+  })
+
+  await assert.rejects(() => scheduler.start(), /task graph adapter is not mounted/)
+  assert.equal(scheduler.snapshot().running, true, 'a failed startup tick does not disarm the timer (У1)')
+  assert.equal(scheduler.snapshot().consecutiveFailures, 1, 'the startup tick is the first of the series')
+  assert.match(scheduler.snapshot().lastError, /task graph adapter is not mounted/)
+
+  await clock.advance(1_000)
+  await waitFor(() => scheduler.snapshot().running === false)
+  await drain()
+  assert.equal(scheduler.snapshot().consecutiveFailures, 2, 'the second consecutive failure reaches the limit')
+  assert.equal(scheduler.snapshot().ticks, 0)
+  assert.equal(scheduler.snapshot().running, false, 'the timer stops itself at the limit')
+
+  // The timer stopped, not the service.
+  failing = false
+  const plan = await scheduler.reconcile()
+  assert.equal(plan.kick.source, 'reconcile')
+  assert.equal(scheduler.snapshot().ticks, 1, 'a manual reconcile after the retirement still runs a tick')
+  assert.equal(scheduler.snapshot().consecutiveFailures, 0, 'and a successful tick resets the series')
+
+  await clock.advance(10_000)
+  await drain()
+  assert.equal(scheduler.snapshot().ticks, 1, 'the retired timer schedules nothing more')
+  assert.equal(scheduler.snapshot().running, false)
+})
+
+test('the default failure limit is five consecutive failed ticks', async () => {
+  const clock = fakeClock()
+  const scheduler = runtime.createScheduler({
+    state: { read() { throw new Error('dsh-mywork: no state adapter is mounted') } },
+    admit: { admit() {} },
+    clock,
+    policy: { reconcileIntervalMs: 1_000 },
+  })
+
+  await assert.rejects(() => scheduler.start(), /no state adapter is mounted/)
+  assert.equal(scheduler.snapshot().consecutiveFailures, 1)
+  assert.equal(scheduler.snapshot().running, true)
+
+  for (let index = 0; index < 3; index += 1) {
+    await clock.advance(1_000)
+    await waitFor(() => scheduler.snapshot().consecutiveFailures === index + 2)
+    assert.equal(scheduler.snapshot().running, true, `${index + 2} failures in a row are still under the default limit`)
+  }
+
+  await clock.advance(1_000)
+  await waitFor(() => scheduler.snapshot().running === false)
+  assert.equal(scheduler.snapshot().consecutiveFailures, 5, 'the fifth consecutive failure retires the timer')
+  assert.match(scheduler.snapshot().lastError, /no state adapter is mounted/)
+  await clock.advance(60_000)
+  await drain()
+  assert.equal(scheduler.snapshot().consecutiveFailures, 5, 'a retired timer schedules nothing more')
+})
+
+test('a malformed safety port or failure limit is refused when the scheduler is created', async () => {
+  const deps = {
+    state: { read: () => observation() },
+    admit: { admit() {} },
+    clock: fakeClock(),
+  }
+  assert.throws(() => runtime.createScheduler({ ...deps, safety: {} }), TypeError, 'a safety port without reconcile()')
+  assert.throws(() => runtime.createScheduler({ ...deps, safety: { reconcile: 'no' } }), TypeError, 'reconcile() must be callable')
+  assert.throws(() => runtime.createScheduler({ ...deps, safety: null }), TypeError, 'null is not a safety port')
+  assert.throws(() => runtime.createScheduler({ ...deps, failureLimit: 0 }), TypeError, 'zero is not a failure limit')
+  assert.throws(() => runtime.createScheduler({ ...deps, failureLimit: -1 }), TypeError)
+  assert.throws(() => runtime.createScheduler({ ...deps, failureLimit: 2.5 }), TypeError, 'a limit must be an integer')
+  assert.throws(() => runtime.createScheduler({ ...deps, failureLimit: Number.NaN }), TypeError)
+
+  const scheduler = runtime.createScheduler({ ...deps, safety: { reconcile() {} }, failureLimit: 1 })
+  const snapshot = scheduler.snapshot()
+  for (const field of ['safetyRuns', 'safetyFailures', 'consecutiveFailures']) {
+    assert.ok(Object.hasOwn(snapshot, field), `${field} is in every snapshot`)
+  }
+  assert.equal(Object.hasOwn(snapshot, 'lastSafetyError'), false, 'the error field appears only once there is one')
+  assert.equal(snapshot.safetyRuns, 0)
+  assert.equal(snapshot.safetyFailures, 0)
+  assert.equal(snapshot.consecutiveFailures, 0)
+  assert.equal(snapshot.lastSafetyError, undefined)
+  assert.equal(snapshot.running, false)
+  assert.equal(snapshot.ticks, 0)
+
+  await scheduler.reconcile()
+  assert.equal(scheduler.snapshot().safetyRuns, 1, 'a limit of one is a limit, not a disabled port')
+  assert.equal(scheduler.snapshot().lastSafetyError, undefined)
+})
+
 // --- helpers ---------------------------------------------------------------
 
 /** A catalog observation with no work in it. */

@@ -600,7 +600,7 @@ test('the panel states and needs-attention catalogue are closed and exhaustive',
   assert.notEqual(contracts.BOARD_PANEL_STATES.indexOf('empty'), -1)
   assert.notEqual(contracts.BOARD_PANEL_STATES.indexOf('unavailable'), -1)
 
-  assert.equal(contracts.NEEDS_ATTENTION_REASONS.length, 7)
+  assert.equal(contracts.NEEDS_ATTENTION_REASONS.length, 8)
   assert.deepEqual([...contracts.NEEDS_ATTENTION_REASONS], [
     'reconciliation-divergence',
     'adapter-unavailable-with-live-attempt',
@@ -609,6 +609,10 @@ test('the panel states and needs-attention catalogue are closed and exhaustive',
     'retry-budget-exhausted',
     'dependency-unresolvable-after-void',
     'lease-lost-without-successor',
+    // Appended by step 5 (§50): a live attempt went silent past the threshold. The
+    // seven reasons above keep their order, because a stored card names one of them
+    // by value and a reordering would re-interpret what a card already says.
+    'attempt-stalled',
   ])
   for (const reason of contracts.NEEDS_ATTENTION_REASONS) {
     assert.equal(typeof reason, 'string')

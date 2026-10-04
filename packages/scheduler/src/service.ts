@@ -9,6 +9,13 @@
  * - §16.2 event-driven kick — `kick()` runs one tick per event, and the timer
  *   runs the same tick without one, which is what recovers a missed event: the
  *   decision reads state, never the event payload.
+ * - §16.2 safety reconcile — the ticks the safety path starts call the injected
+ *   {@link SchedulerSafetyPort} *before* they read state, so the rows a missed
+ *   event left behind are closed before the projection is read. A failing
+ *   reconcile is counted, never thrown. The timer retires itself after
+ *   `failureLimit` consecutive failed ticks — the startup tick is the first of
+ *   the series (§4.4-У1) — while `kick()` and `reconcile()` keep running ticks:
+ *   the timer stops, not the service.
  * - §16.3 aging — the runtime keeps its own queue reading per unit of work, so
  *   "how long has this waited" survives across ticks even when the state port
  *   does not track it.
@@ -46,6 +53,12 @@ import {
   type WorkspaceId,
 } from '@dsh-mywork/contracts'
 import { planSchedulerTick, resolveSchedulerLimits, resolveSchedulerPolicy } from '@dsh-mywork/core'
+
+/**
+ * Consecutive failed ticks the safety timer tolerates before it retires itself
+ * (§4.4-У1). Five intervals of the default policy is roughly five minutes.
+ */
+const DEFAULT_SCHEDULER_FAILURE_LIMIT = 5
 
 /** One ready task as the state port reports it. */
 export interface SchedulerObservedTask {
@@ -128,6 +141,19 @@ export interface SchedulerAdmitPort {
   admit(admission: SchedulerAdmission, plan: SchedulerPlan): void | Promise<void>
 }
 
+/**
+ * The compensating reconcile of the safety path (§16.2, §5).
+ *
+ * A safety tick calls it *before* reading state, because the projection reads
+ * the very rows the reconcile closes: closing a dead binding first is what makes
+ * this tick's observation true. The port is the scheduler's seam onto
+ * `InstanceBindingStore.reconcile`; the runtime reconciles nothing itself.
+ */
+export interface SchedulerSafetyPort {
+  /** Close what a missed event should have closed. */
+  reconcile(): void | Promise<void>
+}
+
 /** What {@link createScheduler} needs. */
 export interface SchedulerDeps {
   /** Source of the state every tick reads. */
@@ -136,6 +162,17 @@ export interface SchedulerDeps {
   readonly admit: SchedulerAdmitPort
   /** Time source: the only clock the runtime reads. */
   readonly clock: ClockPort
+  /**
+   * Safety reconcile; absent means a tick only reads state, exactly as it did
+   * before the port existed.
+   */
+  readonly safety?: SchedulerSafetyPort
+  /**
+   * Consecutive failed ticks the safety timer tolerates before it retires
+   * itself; absent means 5. A manual `kick()` or `reconcile()` still runs a tick
+   * once the timer has retired.
+   */
+  readonly failureLimit?: number
   /** Policy; absent fields take {@link DEFAULT_SCHEDULER_POLICY}. */
   readonly policy?: Partial<SchedulerPolicy>
   /** §15 limits; overridden by the limits the observation states. */
@@ -152,10 +189,21 @@ export interface SchedulerSnapshot {
   readonly admissions: number
   /** Units of work the runtime holds a queue reading for. */
   readonly queued: number
+  /** Times a safety tick called {@link SchedulerSafetyPort.reconcile}. */
+  readonly safetyRuns: number
+  /** Those calls that failed; a failing call never fails the tick. */
+  readonly safetyFailures: number
+  /** Ticks that failed in a row right now; a successful tick resets it to zero. */
+  readonly consecutiveFailures: number
   /** Plan of the last completed tick. */
   readonly lastPlan?: SchedulerPlan
   /** Message of the last failure; the error itself was rethrown to the caller. */
   readonly lastError?: string
+  /**
+   * Message of the last failed safety reconcile. Sticky like
+   * {@link SchedulerSnapshot.lastError}: a later success does not clear it.
+   */
+  readonly lastSafetyError?: string
 }
 
 /** The scheduler runtime of one controller epoch (§16.1). */
@@ -186,7 +234,8 @@ export interface Scheduler {
  * state it decides against is read through {@link SchedulerDeps.state} on every
  * tick, so a caller that writes a task and then kicks gets the new state without
  * telling the scheduler anything else.
- * @param deps - state port, admission port, clock, policy, and limits.
+ * @param deps - state port, admission port, clock, optional safety port and
+ * failure limit, policy, and limits.
  * @throws {TypeError} when a dependency or a stated policy field is malformed.
  */
 export function createScheduler(deps: SchedulerDeps): Scheduler {
@@ -198,6 +247,8 @@ class SchedulerService implements Scheduler {
   private readonly state: SchedulerStatePort
   private readonly admit: SchedulerAdmitPort
   private readonly clock: ClockPort
+  private readonly safety: SchedulerSafetyPort | undefined
+  private readonly failureLimit: number
   private readonly policy: SchedulerPolicy
   private readonly limits: Partial<SchedulerLimits> | undefined
 
@@ -213,9 +264,14 @@ class SchedulerService implements Scheduler {
   private admissions = 0
   private lastPlan: SchedulerPlan | undefined
   private lastError: string | undefined
+  private safetyRuns = 0
+  private safetyFailures = 0
+  private consecutiveFailures = 0
+  private lastSafetyError: string | undefined
 
   /**
-   * @param deps - state port, admission port, clock, policy, and limits.
+   * @param deps - state port, admission port, clock, policy, limits, and the
+   * optional safety port and failure limit.
    * @throws {TypeError} when a dependency or a stated policy field is malformed.
    */
   constructor(deps: SchedulerDeps) {
@@ -225,9 +281,17 @@ class SchedulerService implements Scheduler {
     if (typeof deps.clock?.now !== 'function' || typeof deps.clock.sleep !== 'function') {
       throw new TypeError('dsh-mywork: a scheduler needs a clock with now() and sleep()')
     }
+    if (deps.safety !== undefined && typeof deps.safety?.reconcile !== 'function') {
+      throw new TypeError('dsh-mywork: a scheduler safety port needs reconcile()')
+    }
+    if (deps.failureLimit !== undefined && (!Number.isSafeInteger(deps.failureLimit) || deps.failureLimit < 1)) {
+      throw new TypeError('dsh-mywork: a scheduler failure limit must be a positive integer')
+    }
     this.state = deps.state
     this.admit = deps.admit
     this.clock = deps.clock
+    this.safety = deps.safety
+    this.failureLimit = deps.failureLimit ?? DEFAULT_SCHEDULER_FAILURE_LIMIT
     this.policy = resolveSchedulerPolicy(deps.policy)
     this.limits = deps.limits
   }
@@ -240,11 +304,11 @@ class SchedulerService implements Scheduler {
     const startup = this.enqueue(() => this.runTick({ source: 'startup' }))
     this.startup = startup
     // The safety timer runs whatever the startup reconcile answered: a failure
-    // there is reported to the caller, not turned into a scheduler that never
-    // reconciles again.
+    // there is reported to the caller and counted as the first of the series
+    // (§4.4-У1), not turned into a scheduler that never reconciles again.
     this.loopDone = startup.then(
-      () => this.reconcileLoop(controller.signal),
-      () => this.reconcileLoop(controller.signal),
+      () => this.reconcileLoop(controller),
+      () => this.reconcileLoop(controller),
     )
     return startup
   }
@@ -280,8 +344,12 @@ class SchedulerService implements Scheduler {
       ticks: this.ticks,
       admissions: this.admissions,
       queued: this.queue.size,
+      safetyRuns: this.safetyRuns,
+      safetyFailures: this.safetyFailures,
+      consecutiveFailures: this.consecutiveFailures,
       ...(this.lastPlan === undefined ? {} : { lastPlan: this.lastPlan }),
       ...(this.lastError === undefined ? {} : { lastError: this.lastError }),
+      ...(this.lastSafetyError === undefined ? {} : { lastSafetyError: this.lastSafetyError }),
     })
   }
 
@@ -295,9 +363,25 @@ class SchedulerService implements Scheduler {
     return next
   }
 
-  /** The §16.2 safety path: sleep one interval, then reconcile, until stopped. */
-  private async reconcileLoop(signal: AbortSignal): Promise<void> {
+  /**
+   * The §16.2 safety path: sleep one interval, then reconcile, until stopped.
+   *
+   * The loop gives up on itself once `failureLimit` ticks failed in a row. That
+   * is the difference the arming decision cannot make by guessing (§4.4-У1): a
+   * state adapter that mounts a tick later recovers, one that is not there at
+   * all costs at most `failureLimit` failed ticks and then a timer that stops.
+   * Retiring stops the *timer*, never the service: {@link Scheduler.kick} and
+   * {@link Scheduler.reconcile} still run ticks, and `start()` may arm a new one.
+   */
+  private async reconcileLoop(controller: AbortController): Promise<void> {
+    const signal = controller.signal
     while (!signal.aborted) {
+      // Checked before the sleep, so a series already at its limit — the startup
+      // tick can be the one that reaches it — schedules nothing at all.
+      if (this.consecutiveFailures >= this.failureLimit) {
+        this.retire(controller)
+        return
+      }
       try {
         await this.clock.sleep(this.policy.reconcileIntervalMs, signal)
       } catch {
@@ -307,16 +391,25 @@ class SchedulerService implements Scheduler {
       try {
         await this.enqueue(() => this.runTick({ source: 'reconcile' }))
       } catch {
-        // The failure is recorded in the snapshot by `runTick`; the timer keeps
-        // reconciling, because a safety path that stops on the first failure is
-        // the failure it exists to cover.
+        // The failure is recorded in the snapshot by `runTick`; one failure does
+        // not end the series, only `failureLimit` of them in a row do, and the
+        // top of the next iteration decides that.
       }
     }
   }
 
-  /** Read the state, decide, and hand the admissions to the claim path. */
+  /** Disarm the timer this loop owns; the tick path itself is left alone. */
+  private retire(controller: AbortController): void {
+    if (this.abort !== controller) return
+    this.abort = undefined
+    this.startup = undefined
+    this.loopDone = undefined
+  }
+
+  /** Run the compensation of the safety path, read the state, decide, admit. */
   private async runTick(kick: SchedulerKick): Promise<SchedulerPlan> {
     try {
+      await this.runSafety(kick)
       const observation = requireObservation(await this.state.read())
       const nowMs = this.clock.now()
       const plan = planSchedulerTick(this.tickInput(observation, nowMs, kick))
@@ -326,10 +419,37 @@ class SchedulerService implements Scheduler {
         await this.admit.admit(admission, plan)
         this.admissions += 1
       }
+      this.consecutiveFailures = 0
       return plan
     } catch (error) {
+      this.consecutiveFailures += 1
       this.lastError = error instanceof Error ? error.message : String(error)
       throw error
+    }
+  }
+
+  /**
+   * Reconcile on the ticks §16.2 asks for, and only on those.
+   *
+   * A safety tick compensates an event that was never delivered, so it runs the
+   * reconcile first and reads state second: closing a dead binding is what makes
+   * this tick's projection true. An event tick reacts to a known change and
+   * reconciles nothing.
+   *
+   * A failing reconcile never fails the tick. The state the tick is about to read
+   * is still a true reading of state, so the failure is counted into
+   * `safetyFailures` and its message into `lastSafetyError`, and the decision
+   * proceeds — a broken binding store must not become a broken scheduler.
+   */
+  private async runSafety(kick: SchedulerKick): Promise<void> {
+    const safety = this.safety
+    if (kick.source === 'event' || safety === undefined) return
+    this.safetyRuns += 1
+    try {
+      await safety.reconcile()
+    } catch (error) {
+      this.safetyFailures += 1
+      this.lastSafetyError = error instanceof Error ? error.message : String(error)
     }
   }
 

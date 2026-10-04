@@ -69,6 +69,29 @@ export {
   type ClaimExecutor,
 } from './store.ts'
 export { createClaimSaga, type ClaimSaga, type ClaimSagaDeps } from './service.ts'
+export {
+  createReconciler,
+  type ClaimReconciler,
+  type RecoveryAttention,
+  type RecoveryEntry,
+  type RecoveryOutcome,
+  type ReconcilerDeps,
+} from './reconcile.ts'
+export {
+  DEFAULT_STALL_AFTER_MS,
+  STALL_REASON,
+  createStallEscalator,
+  detectStalls,
+  liveStallAttempts,
+  stallEscalationRequest,
+  type StallAttemptObservation,
+  type StallEscalationOutcome,
+  type StallEscalationRequest,
+  type StallEscalator,
+  type StallEscalatorDeps,
+  type StallFinding,
+  type StallInput,
+} from './stall.ts'
 export { buildAttemptPrompt, contextSnapshotArtifactId, createWorker, workerReportArtifactId, CONTEXT_SNAPSHOT_ARTIFACT_PREFIX, WORKER_REPORT_ARTIFACT_PREFIX, WORKER_REPORT_SCHEMA, type AttemptContextPort, type AttemptContextRequest, type AttemptRunReport, type Worker, type WorkerAdmission, type WorkerDeps, type WorkerResumeRequest, type WorkerRunOptions } from './worker.ts'
 export { assertGatesSatisfied, readGateResults, REVIEW_ADMISSION_REFUSAL, type GateAdmission, type GateAdmissionOptions } from './gates-admission.ts'
 export { INTEGRATION_OPERATION_DDL, INTEGRATION_OPERATION_INDEX_DDL, INTEGRATION_SCHEMA_NAME, INTEGRATION_STATES, INTEGRATION_TERMINAL_STATES, advanceIntegrationOperation, createIntegrationMigration, insertIntegrationOperation, isIntegrationTerminal, readIntegrationOperation, type IntegrationOperationPatch, type IntegrationOperationRecord, type IntegrationState } from './integration-schema.ts'
