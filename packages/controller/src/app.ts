@@ -35,7 +35,13 @@ import {
   type AdapterRegistrationHandle,
   type MyWorkAdapters,
 } from '@dsh-mywork/adapter-sdk'
-import { type ClockPort, type TaskGraphPort } from '@dsh-mywork/contracts'
+import {
+  type AttemptGatePort,
+  type AttemptRunPort,
+  type ClockPort,
+  type TaskGraphPort,
+  type WorktreePort,
+} from '@dsh-mywork/contracts'
 import { systemClock } from '@dsh-mywork/core'
 import {
   EVIDENCE_MIGRATIONS,
@@ -47,23 +53,29 @@ import {
   type AuditLog,
 } from '@dsh-mywork/evidence'
 import {
+  ATTEMPT_WORKTREE_SCHEMA_NAME,
   CLAIM_SAGA_MIGRATIONS,
   DEFAULT_STALL_AFTER_MS,
   REVIEW_CLAIM_ALLOCATION_KEY,
   REVIEW_CLAIM_SCHEMA_NAME,
+  createAttemptWorktreeMigration,
   createClaimSaga,
   createReconciler,
   createReviewClaimMigration,
   createReviewQueue,
   createStallEscalator,
+  createWorker,
   detectStalls,
   liveStallAttempts,
   stallEscalationRequest,
+  type AttemptContextPort,
   type ClaimSaga,
+  type ClaimSagaDeps,
   type RecoveryOutcome,
   type ReviewQueue,
   type StallEscalationOutcome,
   type StallEscalator,
+  type Worker,
 } from '@dsh-mywork/execution'
 import {
   LEASE_MIGRATIONS,
@@ -132,6 +144,12 @@ import {
   type AdmissionRouting,
 } from './admission-routing.ts'
 import { createSchedulerArming, type SchedulerArming } from './scheduler-arming.ts'
+import {
+  createAttemptLaunch,
+  type AttemptLaunch,
+  type AttemptLaunchRecord,
+  type AttemptLaunchStats,
+} from './attempt-launch.ts'
 import { createTeamStateStore, type TeamStateStore } from './team-state.ts'
 import {
   TEAM_STATE_ALLOCATION_KEY,
@@ -200,6 +218,17 @@ const ALLOCATED_MIGRATIONS: readonly {
     key: INSTANCE_BINDING_ALLOCATION_KEY,
     journalName: INSTANCE_BINDING_SCHEMA_NAME,
     create: (version: number) => createInstanceBindingMigration(version),
+  }),
+  // The table that pins the base commit of one attempt's checkout (§19). It is
+  // allocated here because the §9 saga is what writes it — and a saga composed
+  // with isolation asserts the schema at construction, so a database without this
+  // migration cannot run a single isolated attempt. The key is spelled here
+  // because the package that owns the migration exports its name and factory but
+  // no allocation key; `adoptedAllocations` reads the name back, not the key.
+  Object.freeze({
+    key: 'attempt-worktree',
+    journalName: ATTEMPT_WORKTREE_SCHEMA_NAME,
+    create: (version: number) => createAttemptWorktreeMigration(version),
   }),
 ])
 
@@ -366,6 +395,81 @@ export interface MyWorkApplicationOptions {
    * let a tick admit work against capacity that is already in use.
    */
   readonly agentLiveness?: AgentLivenessPort
+  /**
+   * The runtime of one attempt (step 6; `evidence/runtime-composition-worker.md`).
+   *
+   * This is the paid seam: an `AttemptRunPort` starts the session of one attempt
+   * and admits its prompt. It is **injected, never built here** — this root does
+   * not carry the DSH context — and the row that does builds the live port behind
+   * the deployment's own switch, default off (`index.ts`, `attemptRuntime`).
+   *
+   * Absent means this deployment does not run attempts at all: a decision still
+   * becomes a claim and a durable attempt, exactly as step 4 left it, and nothing
+   * touches a port.
+   */
+  readonly attemptRun?: AttemptRunPort
+  /**
+   * Worktree isolation of one attempt (§19), and the same triple the §9 saga
+   * needs to pin the base commit **before** the attempt exists.
+   *
+   * It is one option rather than three because the three are one decision: a
+   * saga that isolated some attempts and not others would be the failure §19
+   * exists to prevent (`service.ts`, `resolveIsolation`), and a worker whose
+   * attempt holds no `attempt_worktree` row has no base commit to cut from.
+   */
+  readonly attemptIsolation?: AttemptIsolation
+  /**
+   * The frozen-context fabric of one attempt (§21.7).
+   *
+   * Required with {@link MyWorkApplicationOptions.attemptRun}: a snapshot is the
+   * only thing that may reach a prompt (§21.1), and a deployment that has no
+   * fabric must not have one invented for it, so this root composes no default.
+   */
+  readonly attemptContext?: AttemptContextPort
+  /**
+   * The gates the attempt must show before it may be reviewed (`E-13`…`E-18`).
+   *
+   * Optional, and its absence is **not** a pass: without `gate-result` records the
+   * review queue refuses admission, so a deployment that injects no runner reads
+   * as "verification was not run" rather than as a green light (`worker.ts:273-285`).
+   */
+  readonly attemptGates?: AttemptGatePort
+}
+
+/**
+ * The worktree isolation of one attempt, as the deployment configures it.
+ *
+ * `git` is taken structurally from the saga's own dependency rather than named
+ * from the worktree adapter's package: this root may not import that package
+ * (`tests/boundaries.test.mjs` allows the controller bundle `cordis` and `node:*`
+ * only), and the shape is the one the saga already requires.
+ */
+export interface AttemptIsolation {
+  /** The port that creates and removes the attempt's checkout. */
+  readonly worktrees: WorktreePort
+  /** Shared checkout every worktree is cut from. */
+  readonly repository: string
+  /** Git reader of that checkout, used to pin the base commit. */
+  readonly git: NonNullable<ClaimSagaDeps['git']>
+}
+
+/**
+ * What the attempt launch has done so far (step 6, §38 observability).
+ *
+ * `composed` and `missing` state whether this deployment can run an attempt at
+ * all: a launch needs the runtime, the isolation, and the context fabric, and a
+ * root that has only some of them performs no launch. Naming the missing seams
+ * is the difference between "nothing to do" and "nothing can be done".
+ */
+export interface MyWorkAttemptsSurface {
+  /** True when every seam a launch needs is composed. */
+  readonly composed: boolean
+  /** The seams this deployment did not provide, in the order the launch reads them. */
+  readonly missing: readonly string[]
+  /** The retained launch records, oldest first. */
+  entries(): readonly AttemptLaunchRecord[]
+  /** A frozen snapshot of the launch counters. */
+  stats(): AttemptLaunchStats
 }
 
 /**
@@ -519,6 +623,15 @@ export interface MyWorkApplication {
    */
   readonly admissionRouting: AdmissionRouting
   /**
+   * The step-6 launch of one attempt: whether this deployment can run one, and
+   * what the launches it performed became.
+   *
+   * `composed` is false when the deployment did not provide every seam a launch
+   * needs, and `missing` names them — a controller that stopped at the claim says
+   * so here instead of reporting an empty history that reads like "nothing to do".
+   */
+  readonly attempts: MyWorkAttemptsSurface
+  /**
    * The §50 stall detector of this deployment: what it has run, found, and
    * escalated.
    *
@@ -581,7 +694,43 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   const budgetMeter = options.tokenMeter === undefined ? undefined : createBudgetMeter(options.tokenMeter)
   const catalog = createCatalogObservation(adapters)
 
+  // Step 6: the seams one attempt launch needs, and which of them this deployment
+  // provided. The launch is composed only when all three are present, because a
+  // partial pipeline has no honest behaviour: an attempt needs somewhere to run
+  // (the runtime), a checkout to run in — §19 isolation, which is also where its
+  // base commit is pinned before the attempt exists — and a frozen context to run
+  // under (§21.7, the only thing that may reach a prompt). Composing two of the
+  // three would mean inventing the third or failing every attempt at the same
+  // step; naming the missing ones is what this root does instead.
+  const missingAttemptSeams: readonly string[] = Object.freeze([
+    ...(options.attemptRun === undefined ? ['run'] : []),
+    ...(options.attemptIsolation === undefined ? ['isolation'] : []),
+    ...(options.attemptContext === undefined ? ['context'] : []),
+  ])
+  const attemptsComposed = missingAttemptSeams.length === 0
+  /** The counters of a deployment that composed no launch at all. */
+  const EMPTY_ATTEMPT_LAUNCH_STATS: AttemptLaunchStats = Object.freeze({
+    launched: 0,
+    reused: 0,
+    deferred: 0,
+    refused: 0,
+    failed: 0,
+    retained: 0,
+    evicted: 0,
+    byCode: Object.freeze({}),
+  })
+
   let started = false
+  /**
+   * The chain every lifecycle transition is serialized through (R-59).
+   *
+   * `start()` and `stop()` each append their turn and wait for the one before it,
+   * so a start that arrives while a failed start is unwinding waits instead of
+   * composing over the state being taken apart. It resolves rather than rejects:
+   * a failed step is reported to its own caller, and the next transition still
+   * has to happen.
+   */
+  let lifecycleChain: Promise<void> = Promise.resolve()
   let controller: MyWorkStore | undefined
   let registry: MyWorkStore | undefined
   let allocator: MigrationAllocator | undefined
@@ -596,6 +745,16 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   let scheduler: Scheduler | undefined
   let arming: SchedulerArming | undefined
   let planStore: PlanStore | undefined
+  /**
+   * The attempt pipeline of this root (step 6).
+   *
+   * Built where the stores open and dropped where they close, like every other
+   * composition of this root: a worker is meaningless without the store its saga
+   * settles through, and a launch that survived a shutdown would start attempts
+   * against a closed database. The launch *surface* is not dropped: the records
+   * it kept are evidence of what this deployment did.
+   */
+  let worker: Worker | undefined
   let handles: readonly AdapterRegistrationHandle<unknown>[] = []
   let startupTrace: readonly ControllerStartupEntry[] = []
   let shutdownTrace: readonly MyWorkShutdownEntry[] = []
@@ -670,6 +829,42 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     clock,
     ...(diagnostics ? { diagnostics: true } : {}),
   })
+
+  /**
+   * The step-6 launch of one attempt, or nothing when this deployment has no
+   * runtime to run one.
+   *
+   * Built at composition time and stable across a stop: the records it kept are
+   * evidence of what this deployment did, and a restart must not erase them —
+   * which is why the worker is a resolver rather than a captured instance.
+   */
+  const attemptLaunch: AttemptLaunch | undefined = attemptsComposed
+    ? createAttemptLaunch({
+        worker: () => worker,
+        store: () => controller,
+        graph,
+        agents: async () => {
+          const source = options.schedulerStateSources?.agents
+          if (source !== undefined) {
+            // The source the scheduler itself read the decision from wins: a
+            // preset resolved elsewhere could compose a session the admission
+            // never named. A source that refuses to answer is "no identity", not
+            // a guess.
+            try {
+              return await source.read()
+            } catch {
+              return undefined
+            }
+          }
+          return teamState?.agents()
+        },
+        admitting: () => runtime?.admitting ?? false,
+        bindings: () => instanceBindings,
+        leaseMs: options.attemptLeaseMs ?? DEFAULT_ATTEMPT_LEASE_MS,
+        clock,
+        ...(diagnostics ? { diagnostics: true } : {}),
+      })
+    : undefined
 
   /**
    * The state a tick decides against.
@@ -950,13 +1145,42 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
    * router itself.
    */
   const routingAdmit: SchedulerAdmitPort = admissionRouting.admit
+  /**
+   * The sink, extended by step 6 with the launch of the attempt the decision became.
+   *
+   * The launch is **not awaited**: a tick must not wait minutes for an attempt,
+   * and the decision it acted on is already durable. It is registered as tracked
+   * work instead, so the lifecycle waits for it at shutdown rather than leaving a
+   * session behind. A decision that the routing did not route to an attempt
+   * (a deferral, a refusal, a review) ends here exactly as it did before.
+   */
   const admit: SchedulerAdmitPort = {
     admit: async (admission, plan) => {
       journalAdmit.admit(admission, plan)
       if (diagnostics) {
         process.stderr.write(`dsh-mywork: scheduler admitted ${JSON.stringify(admission)}\n`)
       }
+      if (attemptLaunch !== undefined) {
+        // Step 6: ask before the claim whether this deployment can run the
+        // attempt at all. A decision it cannot execute is not claimed, so the
+        // task's only lease slot is not held by work that never starts, and §50
+        // does not escalate an attempt nobody ever ran (design falsification,
+        // finding A4).
+        const verdict = await attemptLaunch.precheck(admission)
+        if (!verdict.ok) return
+      }
       await routingAdmit.admit(admission, plan)
+      if (attemptLaunch === undefined || runtime === undefined) return
+      const entry = admissionRouting.entries().at(-1)
+      if (entry === undefined || entry.outcome !== 'routed') return
+      if (entry.attemptId === undefined || entry.operationId === undefined) return
+      runtime.trackWork(
+        attemptLaunch.launch({
+          admission,
+          attemptId: entry.attemptId,
+          operationId: entry.operationId,
+        }),
+      )
     },
   }
 
@@ -1043,6 +1267,10 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     scheduler = undefined
     arming = undefined
     planStore = undefined
+    // The worker drives the store this call is forgetting; the launch surface
+    // itself is not forgotten, because the records it kept are evidence of what
+    // this deployment already did.
+    worker = undefined
     storesHandedOver = false
     openHold = undefined
   }
@@ -1071,6 +1299,12 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
       closeQuietly(registry)
     }
     clearComposition()
+    // The flag and the composition must agree: after any unwind this controller is
+    // not running, whatever a start that finished just before this teardown said.
+    // Without this, a successful start followed by a concurrent stop left `started`
+    // true over an empty composition, and the next `start()` answered "started"
+    // without composing anything (F12 of the step's review).
+    started = false
   }
 
   /**
@@ -1160,6 +1394,12 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     },
     admissionJournal,
     admissionRouting,
+    attempts: Object.freeze({
+      composed: attemptsComposed,
+      missing: missingAttemptSeams,
+      entries: (): readonly AttemptLaunchRecord[] => attemptLaunch?.entries() ?? Object.freeze([]),
+      stats: (): AttemptLaunchStats => attemptLaunch?.stats() ?? EMPTY_ATTEMPT_LAUNCH_STATS,
+    }),
     get stallDetection(): StallDetectionSnapshot {
       // A snapshot, not the record itself: a caller must not be able to move a
       // counter, and a pass that is running must not be observed half-counted.
@@ -1176,7 +1416,32 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     },
 
     async start(): Promise<void> {
-      if (started) return
+      if (started) {
+        // A start is already in flight, or this controller is already up. Waiting
+        // for the turn tells the caller which of the two it is: a start that failed
+        // leaves the flag false, and answering "started" then would be a lie (F2 of
+        // the step's review).
+        await lifecycleChain
+        if (started) return
+        throw new ControllerRuntimeError(
+          'not-active',
+          'dsh-mywork: the start already in flight did not complete, so this controller is not running',
+        )
+      }
+      started = true
+      // R-59: one lifecycle transition at a time. A start that begins while a
+      // failed start is still unwinding would compose over the very handles that
+      // unwind is closing — and the `clearComposition()` at its end would then
+      // wipe the fresh composition instead of the old one. The chain makes the
+      // second caller wait for its turn rather than race it.
+      const turn = lifecycleChain
+      let releaseTurn: () => void = () => undefined
+      lifecycleChain = new Promise<void>(resolve => {
+        releaseTurn = resolve
+      })
+      await turn
+      // Re-asserted after the wait: the step we waited for may have been a failing
+      // start, whose unwind clears the flag on its way out.
       started = true
       try {
         // The state directory is the one thing the layout does not create: a fresh
@@ -1227,7 +1492,43 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
               artifacts = createArtifactStore(controller, clock)
               audit = createAuditLog(controller)
               planner = createPlanner({ store: controller, graph, clock })
-              saga = createClaimSaga({ store: controller, graph, clock })
+              saga = createClaimSaga({
+                store: controller,
+                graph,
+                clock,
+                // §19: when the deployment names an isolation, the saga pins the
+                // base commit and cuts the attempt's checkout **inside** the claim,
+                // so a launch reads the attempt's worktree rather than inventing a
+                // base. Absent means the saga runs exactly as it did before
+                // isolation existed, and the launch refuses with `NO_WORKTREE`.
+                ...(options.attemptIsolation === undefined
+                  ? {}
+                  : {
+                      worktrees: options.attemptIsolation.worktrees,
+                      repository: options.attemptIsolation.repository,
+                      git: options.attemptIsolation.git,
+                    }),
+              })
+              // Step 6: the pipeline that executes one attempt, composed where the
+              // store it settles through exists. Every port was resolved at
+              // composition time and re-bound here — the worker itself holds the
+              // open database, so it is created per leadership and dropped in
+              // `clearComposition` like the stores it drives.
+              const seamRun = options.attemptRun
+              const seamIsolation = options.attemptIsolation
+              const seamContext = options.attemptContext
+              if (seamRun !== undefined && seamIsolation !== undefined && seamContext !== undefined) {
+                worker = createWorker({
+                  store: controller,
+                  saga,
+                  worktrees: seamIsolation.worktrees,
+                  context: seamContext,
+                  runtime: seamRun,
+                  ...(options.attemptGates === undefined ? {} : { gates: options.attemptGates }),
+                  evidence: artifacts,
+                  clock,
+                })
+              }
               const reviewMigration = createReviewClaimMigration({
                 version: book.allocate({ key: REVIEW_CLAIM_ALLOCATION_KEY }),
               })
@@ -1353,24 +1654,42 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
         // a half-composed subsystem behind: the next attempt is a fresh one. The
         // traces are captured first, because they are the evidence of how far the
         // activation got before it failed.
-        started = false
         captureTraces()
         try {
           await shutdownOnce()
         } catch {
           // The activation failure is the one to report; a shutdown that failed
           // on top of it has already been recorded in the shutdown trace.
+        } finally {
+          // Cleared only once the unwind has finished (R-59): clearing the flag
+          // first is what let a concurrent start compose while this call was
+          // still taking the old composition apart.
+          started = false
         }
         throw error
       } finally {
         captureTraces()
+        releaseTurn()
       }
     },
 
     async stop(): Promise<void> {
       if (!started && teardown === undefined) return
       started = false
-      await shutdownOnce()
+      // The same chain as `start()` (R-59): a stop that arrived while a start was
+      // still unwinding has to wait for it, or it would close a composition the
+      // start is about to finish building.
+      const turn = lifecycleChain
+      let releaseTurn: () => void = () => undefined
+      lifecycleChain = new Promise<void>(resolve => {
+        releaseTurn = resolve
+      })
+      try {
+        await turn
+        await shutdownOnce()
+      } finally {
+        releaseTurn()
+      }
     },
 
     trackWork(work: Promise<unknown>): void {

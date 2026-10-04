@@ -6,17 +6,20 @@
  * tenth one as a programming error (`packages/scheduler/src/service.ts:511-527`,
  * the `requireKick` refusal at `:520`).
  * This module records, per event, **who would perform the transition** that
- * produces it — and it records the truth of this deployment: no production
- * caller performs any of the nine, so every verdict is `{ kind: 'none', why }`
- * and {@link producedSchedulerEvents} is empty.
+ * produces it — and it records the truth of this deployment. Since step 6 two of
+ * the nine have a producer: the attempt launch runs an admitted attempt and, on
+ * its way out, either records the run's session as an idle instance (`agent.idle`)
+ * or settles the attempt as failed (`agent.failed`). The other seven are still
+ * `{ kind: 'none', why }`, and {@link producedSchedulerEvents} names exactly the
+ * two.
  *
- * That emptiness is a measured fact, not a placeholder, and it is why the armed
- * scheduler is timer-only: the evented path of the service exists but is
- * unreachable from production, and the ticks that do run are §16.1's startup
- * reconcile and §16.2's safety reconcile. Each `why` names the path that exists
- * and the `file:line` anchor that carries it, or states that no path exists at
- * all; the test beside this module re-derives every anchor from the file it
- * names, so a verdict cannot rot into a stale claim.
+ * A producer verdict names the **transition**, not a delivery: nothing in
+ * `packages/**` calls `.kick(...)`, so the events are still not handed to the
+ * service, and the ticks that do run are §16.1's startup reconcile and §16.2's
+ * safety reconcile. Each `why` names the path that exists and the `file:line`
+ * anchor that carries it, or states that no path exists at all; the test beside
+ * this module re-derives every anchor from the file it names, so a verdict cannot
+ * rot into a stale claim.
  *
  * The record is **total by construction**:
  * `Readonly<Record<SchedulerEventType, SchedulerEventProducer>>` fails
@@ -75,7 +78,7 @@ function frozenInventory(
 
 /**
  * Every §16.2 event, with the producer that performs its transition — or the
- * exact reason none exists. Empty of producers today: see the module doc.
+ * exact reason none exists. Two producers today: see the module doc.
  */
 export const SCHEDULER_EVENT_PRODUCERS: Readonly<Record<SchedulerEventType, SchedulerEventProducer>> =
   frozenInventory({
@@ -115,20 +118,22 @@ export const SCHEDULER_EVENT_PRODUCERS: Readonly<Record<SchedulerEventType, Sche
         + 'that would reject; the controller composes the queue, but the method is called only from tests.',
     },
     'agent.idle': {
-      kind: 'none',
-      why:
-        'PRODUCER-UNREACHABLE: the path is `InstanceBindingStore.transition({ resource: "idle", ... })` at '
-        + '`packages/controller/src/instance-binding.ts:413`, reached from `Worker.settle` '
-        + '(`packages/execution/src/worker.ts:583`) built at `packages/execution/src/worker.ts:494`; '
-        + '`bind`/`transition`/`close`/`reconcile` appear only in tests, and `createWorker` is called only by tests.',
+      kind: 'producer',
+      owner:
+        'the attempt launch path (`attempt-launch.ts` → `Worker.runAttempt` → `saga.settle`): a completed run '
+        + 'binds the session the runtime reported as an idle instance — the transition is the `bind` with '
+        + "`resource: 'idle'` in `packages/controller/src/attempt-launch.ts`, and the correspondence it is "
+        + 'recorded through is what the anchor here names',
+      at: 'packages/controller/src/attempt-launch.ts:90',
     },
     'agent.failed': {
-      kind: 'none',
-      why:
-        'PRODUCER-UNREACHABLE: `Worker.refuse` settles the attempt as `failed` at '
-        + '`packages/execution/src/worker.ts:628`, which calls `saga.settle` '
-        + '(`packages/execution/src/service.ts:960`); the same `createWorker` is the only constructor, and only tests '
-        + 'call it.',
+      kind: 'producer',
+      owner:
+        'the attempt launch path (`attempt-launch.ts` → `Worker.runAttempt` → `Worker.refuse`, the refusal at '
+        + '`packages/execution/src/worker.ts:628` settling through `saga.settle`, declared at '
+        + '`packages/execution/src/service.ts:989`): a run that fails settles the attempt as `failed`, and the '
+        + 'launch records the event that settlement produces',
+      at: 'packages/controller/src/attempt-launch.ts:91',
     },
     'config.changed': {
       kind: 'none',
@@ -150,7 +155,8 @@ export const SCHEDULER_EVENT_PRODUCERS: Readonly<Record<SchedulerEventType, Sche
 
 /**
  * Events whose verdict names a producer that performs the transition, in §16.2
- * order. Empty today: {@link SCHEDULER_EVENT_PRODUCERS} is the evidence.
+ * order. Today `agent.idle` and `agent.failed`: {@link SCHEDULER_EVENT_PRODUCERS}
+ * is the evidence.
  */
 export function producedSchedulerEvents(): readonly SchedulerEventType[] {
   return Object.freeze(SCHEDULER_EVENT_TYPES.filter(event => SCHEDULER_EVENT_PRODUCERS[event].kind === 'producer'))

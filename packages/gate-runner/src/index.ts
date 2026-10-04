@@ -10,6 +10,7 @@
  * @module
  */
 
+export * from './artifact-sink.ts'
 export * from './errors.ts'
 export * from './runner.ts'
 export * from './policy.ts'

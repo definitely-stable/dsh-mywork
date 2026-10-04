@@ -27,6 +27,8 @@ import {
   MYWORK_ADAPTERS_SERVICE,
   MYWORK_CLOCK_SERVICE,
   MYWORK_CONTROLLER_SERVICE,
+  type AgentRuntimePort,
+  type AttemptRunPort,
   type ClockPort,
   type ControllerInfo,
   type MyWorkController,
@@ -45,7 +47,12 @@ import {
   type ControllerState,
 } from '@dsh-mywork/core'
 import { mountModelCatalog } from './model-catalog.ts'
-import { mountDshRuntime, resolveDshAgentLiveness } from './dsh-session.ts'
+import {
+  DSH_AGENT_RUNTIME_KIND,
+  mountDshRuntime,
+  resolveDshAgentLiveness,
+} from './dsh-session.ts'
+import { createAttemptRunPort } from './attempt-run.ts'
 import { createMyWorkApplication } from './app.ts'
 
 /** The composition root and the database schema it owns, as this package's surface. */
@@ -256,6 +263,41 @@ export {
   unproducedSchedulerEvents,
   type SchedulerEventProducer,
 } from './scheduler-events.ts'
+/** The step-6 launch of one attempt (admission → worktree → context → session → settle). */
+export {
+  ATTEMPT_LAUNCH_CAPACITY,
+  ATTEMPT_LAUNCH_CORRELATION_ID,
+  LAUNCH_EVENT_BY_OUTCOME,
+  buildAttemptInstructions,
+  createAttemptLaunch,
+  frozenRevisionsOf,
+  type AttemptLaunch,
+  type AttemptLaunchDeps,
+  type AttemptLaunchOutcome,
+  type AttemptLaunchPrecheck,
+  type AttemptLaunchRecord,
+  type AttemptLaunchRequest,
+  type AttemptLaunchStats,
+} from './attempt-launch.ts'
+/** The production attempt runtime: one `AttemptRunPort` over the platform's agent runtime. */
+export {
+  ATTEMPT_RUN_POLL_MS,
+  createAttemptRunPort,
+  type AttemptRunPortOptions,
+} from './attempt-run.ts'
+/** The production frozen-context port of one attempt (§21.7). */
+export {
+  CONTEXT_DECISION_PIN_LIMIT,
+  createAttemptContextPort,
+  type AttemptContextOptions,
+} from './attempt-context.ts'
+/**
+ * The attempt-worktree schema, re-exported because this root is what allocates
+ * its number: the migration belongs to `@dsh-mywork/execution` (§19), and a
+ * consumer that needs its name — a test proving an already-deployed database
+ * gains the table by migration, for one — must not spell the literal itself.
+ */
+export { ATTEMPT_WORKTREE_SCHEMA_NAME } from '@dsh-mywork/execution'
 
 /** The §22/§39 session and agent-runtime binding, re-exported as its public surface. */
 export {
@@ -352,6 +394,71 @@ export const BOUNDED_CONTEXTS: readonly string[] = Object.freeze(['control'])
 export interface Config {
   /** Write one lifecycle line per mount and stop to stderr. Default false. */
   diagnostics?: boolean
+  /**
+   * Whether this deployment runs the live attempt runtime (step 6).
+   *
+   * `'off'` — the default — composes no runtime, so a decision still stops at the
+   * §9 claim and no session can be created: a deployment cannot start paying for
+   * attempts by accident, and the reviewed risk of a live worker without a budget
+   * producer is closed by the switch rather than by a convention.
+   *
+   * `'live'` builds the attempt runtime over the platform's `agent-runtime` port.
+   * It is deliberately **not enough to run an attempt**: the isolation and the
+   * context fabric are the deployment's own seams, and
+   * `MyWorkApplication.attempts.missing` names the ones it did not provide.
+   */
+  attemptRuntime?: 'off' | 'live'
+}
+
+/**
+ * Whether the row asked for the live attempt runtime.
+ *
+ * Separate from `apply`, and exported, so the decision is testable on its own: a
+ * switch no test can turn on is a switch nobody knows works.
+ * @param config - the row configuration.
+ * @returns true when the deployment asked for `'live'`.
+ * @throws {TypeError} when the value is neither `'off'` nor `'live'` — a typo in a
+ *   profile must not silently read as "off".
+ */
+export function attemptRuntimeEnabled(config?: Config): boolean {
+  const mode = config?.attemptRuntime ?? 'off'
+  if (mode !== 'off' && mode !== 'live') {
+    throw new TypeError(
+      `dsh-mywork: attemptRuntime must be "off" or "live", received ${JSON.stringify(config?.attemptRuntime)}`,
+    )
+  }
+  return mode === 'live'
+}
+
+/**
+ * The live attempt runtime, resolved from the adapter registry on every call.
+ *
+ * A proxy rather than a captured instance, for the same reason the composition
+ * root resolves its task graph through one: this row mounts the DSH runtime
+ * *after* `app.start()` (the catalog is observed first, §16.1), so a port captured
+ * at composition time would observe no runtime at all. A deployment that never
+ * mounts the runtime refuses per call, with the registry's own error, which the
+ * launch records rather than throwing at a tick.
+ * @param adapters - the adapter registry of this mount.
+ * @param clock - the time source of this mount.
+ * @returns the attempt runtime port.
+ */
+export function liveAttemptRuntime(adapters: MyWorkAdapters<undefined>, clock: ClockPort): AttemptRunPort {
+  const runtime = new Proxy({} as AgentRuntimePort, {
+    get(_target, property) {
+      return async (...args: unknown[]): Promise<unknown> => {
+        const adapter = adapters.require<AgentRuntimePort>(DSH_AGENT_RUNTIME_KIND)
+        const member = (adapter as unknown as Record<string, unknown>)[String(property)]
+        if (typeof member !== 'function') {
+          throw new TypeError(
+            `dsh-mywork: the registered agent runtime does not implement "${String(property)}"`,
+          )
+        }
+        return await (member as (...inner: unknown[]) => unknown).apply(adapter, args)
+      }
+    },
+  })
+  return createAttemptRunPort({ runtime, clock })
 }
 
 /**
@@ -377,10 +484,15 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   // source uncomposed — `missingSources()` then names it — instead of composing
   // one that would observe every bound session as dead.
   const agentLiveness = resolveDshAgentLiveness(ctx)
+  // Step 6: the one seam this row owns is the runtime of an attempt. The switch is
+  // read here, before the application exists, and its default is off — a profile
+  // that says nothing gets no session and no model call.
+  const liveRun = attemptRuntimeEnabled(config) ? liveAttemptRuntime(adapters, clock) : undefined
   const app = createMyWorkApplication({
     clock,
     adapters,
     diagnostics: resolved.diagnostics,
+    ...(liveRun === undefined ? {} : { attemptRun: liveRun }),
     // This row *is* the embedded deployment: it lives inside the DSH host
     // process, so unloading the row stops the controller with it. A resident
     // (headless) profile mounts the same application with `mode: 'resident'`

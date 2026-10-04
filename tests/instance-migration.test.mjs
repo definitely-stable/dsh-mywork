@@ -340,16 +340,22 @@ test('an already-deployed database gains the table by migration instead of being
     )
 
     // The database as it exists before this slice: everything the deployment runs
-    // today, minus the one migration this build adds. The four allocated
-    // migrations it already recorded are the tail of the list.
-    const deployed = storage.canonicalMigrations([
-      full.filter(migration => migration.name !== controller.INSTANCE_BINDING_SCHEMA_NAME),
+    // today, minus the migrations this build adds. Two have been added since the
+    // instance binding — the binding itself, and the attempt-worktree schema that
+    // step 6 allocated — so both are withheld from the deployed set and both are
+    // expected to appear, by migration, in the upgrade below.
+    const without = new Set([
+      controller.INSTANCE_BINDING_SCHEMA_NAME,
+      controller.ATTEMPT_WORKTREE_SCHEMA_NAME,
     ])
-    assert.equal(deployed.length, full.length - 1)
+    const deployed = storage.canonicalMigrations([
+      full.filter(migration => !without.has(migration.name)),
+    ])
+    assert.equal(deployed.length, full.length - 2)
     assert.deepEqual(
       deployed.slice(controller.MYWORK_DATABASE_MIGRATIONS.length).map(migration => migration.name),
       ['background-job', 'artifact-retention', 'review-claim', 'team-state'],
-      'the deployment upgraded here is the one running the four allocated migrations that predate this slice',
+      'the deployment upgraded here is the one running the allocated migrations that predate this slice',
     )
 
     const before = await storage.openStore({ path, migrations: deployed })
@@ -370,16 +376,27 @@ test('an already-deployed database gains the table by migration instead of being
       before.close()
     }
 
-    // The same file, opened by the build that carries the new migration.
+    // The same file, opened by the build that carries the new migrations.
     const after = await storage.openStore({ path, migrations: full })
     try {
-      assert.equal(after.schemaVersion, bindingVersion, 'the upgrade moved the schema version to the allocated number')
+      assert.equal(
+        after.schemaVersion,
+        full[full.length - 1].version,
+        'the upgrade moved the schema version to the last allocated number',
+      )
+      assert.equal(
+        after.read(reader => reader.get(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'attempt_worktree'`,
+        )) !== undefined,
+        true,
+        'and the attempt-worktree schema step 6 allocated was applied by the same upgrade',
+      )
       const journal = after.migrations.filter(row => row.name === controller.INSTANCE_BINDING_SCHEMA_NAME)
       assert.equal(journal.length, 1, 'exactly one binding migration is recorded')
       assert.equal(journal[0].version, bindingVersion, 'at the number the allocator handed out, under the schema name')
-      assert.equal(after.migrations.length, full.length, 'and the upgrade added one row, not a rebuilt journal')
+      assert.equal(after.migrations.length, full.length, 'and the upgrade added rows, not a rebuilt journal')
       assert.deepEqual(
-        after.migrations.slice(0, -1).map(row => `${row.name}@${row.version}`),
+        after.migrations.slice(0, -2).map(row => `${row.name}@${row.version}`),
         deployedJournal,
         'every migration the deployment had recorded survives the upgrade unchanged',
       )

@@ -143,6 +143,22 @@ function lineHasLiteral(path, line, literal) {
   return text !== undefined && text.includes(literal)
 }
 
+/**
+ * Whether one line carries a literal **in code** — comments blanked first.
+ *
+ * The stronger form, and the one a producer verdict is held to: a documentation
+ * line quoting an event name is not a caller of anything, and the first draft of
+ * the step-6 change could have satisfied the raw check with a doc comment
+ * (`agent.idle` in the module header) while producing no transition at all.
+ * @param path - the absolute file path.
+ * @param line - the 1-based line number.
+ * @param literal - the text that must be on it, outside any comment.
+ */
+function lineHasLiteralInCode(path, line, literal) {
+  const text = codeTextOf(path).split('\n')[line - 1]
+  return text !== undefined && text.includes(literal)
+}
+
 test('the contract still closes the list at nine events (the reference set is not empty)', () => {
   assert.equal(EVENTS.length, 9)
   assert.equal(new Set(EVENTS).size, 9, 'no event is listed twice')
@@ -161,15 +177,20 @@ test('the inventory covers exactly the nine events the contract lists', () => {
   assert.equal(keys.length, 9)
   assert.deepEqual([...keys].sort(), [...EVENTS].sort(), 'the key set is the event set')
 
-  // The partition is asserted even though one half is empty today: `produced`
-  // plus `unproduced` is every event exactly once, so an event cannot go missing
-  // by being listed nowhere.
+  // Step 6 gave exactly two of the nine a producer: the attempt launch settles an
+  // attempt and records the §16.2 event that settlement produces. The partition is
+  // asserted in both directions, so a verdict cannot move without this test seeing
+  // it — and the other seven are still `none`.
   const produced = [...controller.producedSchedulerEvents()]
   const unproduced = [...controller.unproducedSchedulerEvents()]
   assert.equal(produced.length + unproduced.length, EVENTS.length)
   assert.deepEqual([...produced, ...unproduced].sort(), [...EVENTS].sort())
-  assert.deepEqual(produced, [], 'no producer exists in this deployment, so none is reported')
-  assert.deepEqual(unproduced, [...EVENTS], 'all nine events are unproduced, in §16.2 order')
+  assert.deepEqual(produced, ['agent.idle', 'agent.failed'], 'the attempt launch produces these two transitions')
+  assert.deepEqual(
+    unproduced,
+    EVENTS.filter(event => event !== 'agent.idle' && event !== 'agent.failed'),
+    'the other seven events are unproduced, in §16.2 order',
+  )
   assert.equal(Object.isFrozen(controller.producedSchedulerEvents()), true)
   assert.equal(Object.isFrozen(controller.unproducedSchedulerEvents()), true)
 })
@@ -194,8 +215,9 @@ test('every verdict is a complete, frozen record of exactly one kind', () => {
     }
   }
 
-  assert.equal(whys.length, 9, 'every event is unproduced here, and each says why')
-  assert.equal(new Set(whys).size, whys.length, 'nine distinct reasons: no boilerplate repeated nine times')
+  const claimed = EVENTS.filter(event => INVENTORY[event].kind === 'producer')
+  assert.equal(whys.length, EVENTS.length - claimed.length, 'every event without a producer says why')
+  assert.equal(new Set(whys).size, whys.length, 'the reasons are distinct: no boilerplate repeated')
 })
 
 test('every verdict is anchored to a file:line that exists and is not blank', () => {
@@ -221,15 +243,31 @@ test('every verdict is anchored to a file:line that exists and is not blank', ()
   }
 
   assert.deepEqual(failures, [])
-  assert.equal(anchored, 9, 'all nine verdicts are anchored, not only the ones that call themselves unreachable')
+  assert.equal(
+    anchored,
+    EVENTS.filter(event => INVENTORY[event].kind === 'none').length,
+    'every verdict without a producer is anchored, not only the ones that call themselves unreachable',
+  )
 })
 
 test('the two verdict kinds of §6 are stated as §6 states them', () => {
-  // §6 rows 1–3, 5–8: the path exists, no production caller reaches it.
-  const unreachable = EVENTS.filter(event => event !== 'review.requested' && event !== 'workspace.enabled')
-  assert.equal(unreachable.length, 7)
+  // §6 rows 1–3, 5–8: the path exists, no production caller reaches it. Two of
+  // those rows moved in step 6: the attempt launch now reaches the settle and the
+  // binding, so `agent.idle` and `agent.failed` are producers rather than
+  // unreachable paths.
+  const unreachable = EVENTS.filter(event =>
+    event !== 'review.requested'
+    && event !== 'workspace.enabled'
+    && event !== 'agent.idle'
+    && event !== 'agent.failed')
+  assert.equal(unreachable.length, 5)
   for (const event of unreachable) {
     assert.match(INVENTORY[event].why, /PRODUCER-UNREACHABLE/, `${event} is §6 PRODUCER-UNREACHABLE`)
+  }
+
+  // The two the step made reachable: a producer, and no longer an explanation.
+  for (const event of ['agent.idle', 'agent.failed']) {
+    assert.equal(INVENTORY[event].kind, 'producer', `${event}: the attempt launch performs its transition`)
   }
 
   // §6 rows 4 and 9: no path performs the transition at all — `review.requested`
@@ -299,14 +337,27 @@ test('the producer branch of the check has teeth: it finds a literal that is the
   assert.equal(lineHasLiteral(own, lineNumber, 'task.created'), true)
   assert.equal(lineHasLiteral(own, lineNumber, 'task.moved'), false)
 
-  // Over the verdicts that do claim a producer: the named file must exist and the
-  // named line must carry the event literal. Empty today, and asserted as such.
+  // A documentation line is not a producer. The module header quotes `agent.idle`
+  // in prose; the code-text check must refuse it, or an anchor could be satisfied
+  // by a comment while no transition exists.
+  const documented = lines.findIndex(line => line.trim().startsWith('*') && line.includes('agent.idle')) + 1
+  assert.ok(documented > 0, 'the header does quote the event, so the control is not vacuous')
+  assert.equal(lineHasLiteral(own, documented, 'agent.idle'), true, 'the raw check is satisfied by prose')
+  assert.equal(lineHasLiteralInCode(own, documented, 'agent.idle'), false, 'the code check is not')
+
+  // Over the verdicts that do claim a producer: the named file must exist, must be
+  // production code, and the named line must carry the event literal in its code.
   const claimed = EVENTS.filter(event => INVENTORY[event].kind === 'producer')
   for (const event of claimed) {
     const [path, line] = INVENTORY[event].at.split(':')
     const absolute = join(repoRoot, ...path.split('/'))
     assert.ok(existsSync(absolute), `${event}: ${path} exists`)
-    assert.equal(lineHasLiteral(absolute, Number(line), event), true, `${event}: ${INVENTORY[event].at} holds it`)
+    assert.equal(
+      relative(repoRoot, absolute).split(sep).join('/').startsWith('tests/'),
+      false,
+      `${event}: a producer is production code, not a test`,
+    )
+    assert.equal(lineHasLiteralInCode(absolute, Number(line), event), true, `${event}: ${INVENTORY[event].at} holds it in code`)
   }
-  assert.deepEqual(claimed, [], '§6 records no producer for any of the nine events')
+  assert.deepEqual(claimed, ['agent.idle', 'agent.failed'], 'the attempt launch is what step 6 made reachable')
 })
