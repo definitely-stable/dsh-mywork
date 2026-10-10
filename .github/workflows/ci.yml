@@ -6,7 +6,9 @@
 # into separate jobs so "the CLI is missing" can never be reported as
 # "the plugin is broken".
 #
-#   gate L — `build-test`:   typecheck, build, smoke, tests. No DSH needed.
+#   gate L — `build-test`:   typecheck, build, smoke, tests, plan citations and
+#                            the ledger reconciliation (repository scope). No DSH
+#                            and no Host board ledger needed.
 #   gate P — `profile`:      installs dsh, packs the bundle, mounts it in an
 #                            isolated DSH_HOME. Needs the CLI.
 #
@@ -49,6 +51,19 @@ jobs:
       # still fails on a stale citation in those tracked surfaces.
       - name: Plan citation gate
         run: node scripts/check-plan-citations.mjs
+      # R-10/D19: the ledger gate runs in the REPOSITORY scope, and says so on
+      # its PASS line. The board ledger is the authority for executions, but it
+      # lives in a user profile (`$USERPROFILE\.dsh\task-board\ledger-v2.json`),
+      # outside every checkout: a gate that required it would exit 2 on every
+      # machine but the author's — the class of defect R-54 records. What IS
+      # reproducible from the repository is enforced here: `tasks.json ↔ INDEX.md`
+      # agreement, and the derivability of `INDEX.md` from `tasks.json` (the
+      # index is a projection, so a hand-edited row fails this step). The full
+      # three-way pass, including the D19 census over the Host ledger, stays a
+      # deliberate local act:
+      #   node scripts/ledger-sync.mjs --strict --justifications .work/plan-v0.3/evidence/foundation-09-done-failed.md
+      - name: Ledger reconciliation gate (repository scope)
+        run: node scripts/ledger-sync.mjs --strict --scope repository-only
       - name: Build
         run: corepack pnpm -r run build
       - name: Smoke

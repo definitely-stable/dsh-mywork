@@ -22,7 +22,7 @@ import {
   defineAdapterManifest,
   type AdapterCapabilityManifest,
 } from '@dsh-mywork/adapter-sdk'
-import { MyWorkError } from '@dsh-mywork/core'
+import { MyWorkError, requiresActiveAttempt } from '@dsh-mywork/core'
 import {
   ADR023_STATUSES,
   ADR023_STATUS_CUSTOM,
@@ -45,6 +45,7 @@ import {
   type NewTaskSpec,
   type ReadyTaskQuery,
   type Task,
+  type TaskAttemptBindingCommand,
   type TaskDependency,
   type TaskGraphCapabilities,
   type TaskGraphDescription,
@@ -113,6 +114,19 @@ export const BEADS_ADAPTER_MANIFEST: AdapterCapabilityManifest = defineAdapterMa
   contractVersion: 'taskgraph/v1',
   capabilities: { ...BEADS_CLI_CAPABILITIES },
 })
+
+/**
+ * The one metadata key this adapter reserves for the attempt binding (`R-76`).
+ *
+ * A metadata key rather than a field because Beads has no field for "which
+ * attempt owns this issue": `bd` models state, priority, dependencies and
+ * metadata, and metadata is the only per-issue store the CLI writes **by key**
+ * (`--set-metadata`), which is the same reason plan mutations use it. The name is
+ * pinned in ADR-035 and in the adapter's own tests, so a rename has to be a
+ * deliberate act in three places rather than a silent divergence between the
+ * writer and the reader.
+ */
+const BINDING_METADATA_KEY = 'mw.active_attempt'
 
 /** Options accepted by {@link createBeadsTaskGraphAdapter}. */
 export interface BeadsAdapterOptions {
@@ -324,6 +338,16 @@ export class BeadsTaskGraphAdapter implements TaskGraphPort {
     // reconciliation reads it to tell a live claim from a lost one — a task whose
     // assignee is dropped here would look unheld to every reconciler downstream.
     const assignee = row.assignee === null || row.assignee === undefined || row.assignee === '' ? undefined : row.assignee
+    // The reserved binding key is **never cleared**: `bindAttempt` is its only
+    // writer and `transition` writes a status alone, so a task that has moved on
+    // still carries the key in the backend. Reporting it unconditionally would
+    // hand back a task that holds an attempt in a state that forbids one — and
+    // `assertTaskInvariants` judges the **incoming** task (`core/src/task.ts:263`),
+    // so every move out of such a state, starting with
+    // `awaiting-review → reviewing`, would be refused `TASK_CONFLICT`. The
+    // binding is therefore reported exactly where the invariant requires it, and
+    // nowhere else: `assigned` and `executing` are the states that run an attempt.
+    const attemptId = requiresActiveAttempt(state) ? bindingOf(row) : undefined
     return Object.freeze({
       id: row.id,
       // The workspace a task belongs to is MyWork's notion; the graph has no
@@ -334,6 +358,7 @@ export class BeadsTaskGraphAdapter implements TaskGraphPort {
       state,
       revision,
       dependsOn: Object.freeze([]),
+      ...(attemptId === undefined ? {} : { activeAttemptId: attemptId }),
       ...(priority === undefined ? {} : { priority }),
       ...(assignee === undefined ? {} : { assignee }),
     })
@@ -615,6 +640,91 @@ export class BeadsTaskGraphAdapter implements TaskGraphPort {
     }
     if (result.code !== 0) {
       throw this.failedCommand(`update --status ${status} ${command.id}`, result.code, result.stderr)
+    }
+    return this.get(command.id)
+  }
+
+  /**
+   * Record the attempt that owns a task, without moving it (`R-76`).
+   *
+   * The fact is MyWork's own — the claim saga derived the id from the operation —
+   * and Beads has no field for it, so it is stored under one reserved metadata
+   * key ({@link BINDING_METADATA_KEY}) and read back by {@link BeadsTaskGraphAdapter.get}
+   * through {@link toTask}. Only the states that run an attempt may carry it, and
+   * both halves of that rule live in this file: the reader reports it only for
+   * those states, and this writer refuses to store it anywhere else. A key left
+   * behind by a task that has moved on is therefore inert rather than a trap.
+   *
+   * The guard is the same one {@link transition} uses, in the same shape. The
+   * revision the caller observed is compared first and reported as
+   * `STALE_REVISION`, so a saga that was superseded cannot re-bind a task another
+   * saga has taken over. The write then carries `--if-status` naming the status
+   * the task is in, which is a real compare-and-set: `bd update` exits `13` and
+   * **writes nothing** when the task moved between the read and the write. That
+   * second half is what the CLI offers — there is no precondition on a metadata
+   * revision — so this is a guarded single-issue write, never a batch (ADR024),
+   * exactly like the state move.
+   * @param command - task, the attempt that owns it, the revision observed, and
+   * operation identity.
+   * @throws {MyWorkError} `STALE_REVISION` when the task moved on, `TASK_CONFLICT`
+   * when its state holds no attempt, `ADAPTER_UNAVAILABLE` when the write failed.
+   */
+  async bindAttempt(command: TaskAttemptBindingCommand): Promise<Task> {
+    await this.requireWorkspace()
+    this.requireCapability('metadata-set', 'bindAttempt')
+    const current = await this.get(command.id)
+    if (command.expectedRevision !== undefined && current.revision !== command.expectedRevision) {
+      throw new MyWorkError('STALE_REVISION', `dsh-mywork: task "${command.id}" moved on`, {
+        details: {
+          taskId: command.id,
+          expected: command.expectedRevision,
+          actual: current.revision,
+          attemptId: command.attemptId,
+        },
+      })
+    }
+    if (!requiresActiveAttempt(current.state)) {
+      // Storing it would create exactly the incoherent row `toTask` exists to
+      // avoid reporting: a binding on a task that runs no attempt.
+      throw new MyWorkError(
+        'TASK_CONFLICT',
+        `dsh-mywork: task "${command.id}" is "${current.state}" and holds no attempt to bind`,
+        { details: { taskId: command.id, state: current.state, attemptId: command.attemptId } },
+      )
+    }
+    const result = await this.run([
+      'update',
+      command.id,
+      '--set-metadata',
+      `${BINDING_METADATA_KEY}=${command.attemptId}`,
+      '--if-status',
+      beadsStatusOf(current.state),
+      '--json',
+    ])
+    if (result.code === BD_EXIT_GUARD_FAILED) {
+      throw new MyWorkError(
+        'STALE_REVISION',
+        `dsh-mywork: the guard on task "${command.id}" no longer held; nothing was written`,
+        { details: { taskId: command.id, exitCode: result.code, operation: command.meta.operationId } },
+      )
+    }
+    if (result.code !== 0) {
+      // Not `PLAN_MUTATION_RECOVERY`: that code belongs to a plan that needs an
+      // operator, while a binding that did not land needs a re-run of the saga
+      // that owns the attempt. The task is left in its attempt-holding state with
+      // no binding, which the caller records and the next move refuses.
+      throw new MyWorkError(
+        'ADAPTER_UNAVAILABLE',
+        `dsh-mywork: binding attempt "${command.attemptId}" to task "${command.id}" failed`,
+        {
+          details: {
+            taskId: command.id,
+            attemptId: command.attemptId,
+            exitCode: result.code,
+            stderr: result.stderr.slice(0, 2000),
+          },
+        },
+      )
     }
     return this.get(command.id)
   }
@@ -1152,6 +1262,20 @@ export async function removeTempPlan(planPath: string): Promise<void> {
   const { rm } = await import('node:fs/promises')
   const { dirname } = await import('node:path')
   await rm(dirname(planPath), { recursive: true, force: true })
+}
+
+/**
+ * The attempt id a Beads row carries under the reserved binding key.
+ *
+ * Absent, `null`, and the empty string all mean "no binding": the reader must not
+ * invent one out of a key that exists but says nothing, and the invariant it
+ * feeds treats an empty attempt exactly as a missing one
+ * (`normalizeAttemptId`, `core/src/task.ts`).
+ * @param row - the row `bd show`/`bd list` answered with.
+ */
+function bindingOf(row: BeadsIssueRow): string | undefined {
+  const stored = row.metadata?.[BINDING_METADATA_KEY]
+  return typeof stored === 'string' && stored !== '' ? stored : undefined
 }
 
 /**

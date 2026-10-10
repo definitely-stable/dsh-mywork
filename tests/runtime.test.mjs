@@ -64,10 +64,11 @@ function adapterErrorWith(code) {
  *
  * It keeps the platform's own promises rather than a convenient subset: an
  * explicit session identity is adopted idempotently, a contradicting workspace
- * or preset is refused by code, the roster reports `running` for sessions no
- * live agent serves, and a log is opened through `follow` as a complete opening
- * snapshot. Every call is recorded, including the ones the binding must not
- * make.
+ * or preset is refused by code, the roster derives `running` from the live
+ * agent's own turn status — `false` for a session no live agent serves, exactly
+ * as `list` answers it (`api/session-controller/src/list.ts:114`, `:146-153`) —
+ * and a log is opened through `follow` as a complete opening snapshot. Every call
+ * is recorded, including the ones the binding must not make.
  */
 function fakeDsh(options = {}) {
   const calls = []
@@ -133,7 +134,11 @@ function fakeDsh(options = {}) {
 
   const agentRegistry = {
     get(sessionId) {
-      return attached.has(sessionId) ? { session: { id: sessionId } } : undefined
+      const session = sessions.get(sessionId)
+      if (session === undefined || !attached.has(sessionId)) return undefined
+      // The live agent is the platform's own object, and its `status` is the turn
+      // state the roster is derived from (`list.ts:114`).
+      return { session: { id: sessionId }, status: session.running ? 'running' : 'idle' }
     },
   }
 
@@ -167,7 +172,10 @@ function fakeDsh(options = {}) {
       if (explicit === undefined) {
         minted += 1
         const sessionId = `session-dsh-${minted}`
-        sessions.set(sessionId, { cwd: request.cwd, preset: request.agentPreset, running: true, events: [], pins: [] })
+        // Creation gives the session a live agent, whose turn is *not* open: only
+        // an admitted prompt opens one (`commands.ts:364-365`). That is why the
+        // roster answers `running: false` for a session that was just created.
+        sessions.set(sessionId, { cwd: request.cwd, preset: request.agentPreset, running: false, events: [], pins: [] })
         attached.add(sessionId)
         return { sessionId, ...(request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset }) }
       }
@@ -182,7 +190,8 @@ function fakeDsh(options = {}) {
           `session "${explicit}" is composed under "${existing.preset}"`,
         )
       }
-      existing.running = true
+      // Adoption re-attaches a live agent; it opens no turn, so the turn state is
+      // left exactly as the session's own record had it.
       attached.add(explicit)
       return { sessionId: explicit, ...(existing.preset === undefined ? {} : { agentPreset: existing.preset }) }
     },
@@ -191,7 +200,13 @@ function fakeDsh(options = {}) {
       record('session.list', {})
       requireSignal(signal, 'session/list')
       return {
-        items: [...sessions].map(([sessionId, session]) => ({ sessionId, running: session.running })),
+        items: [...sessions].map(([sessionId, session]) => ({
+          // The platform derives the roster's `running` from the live agent's own
+          // status, and a session no live agent serves reports `false` — the same
+          // answer an idle agent gives (`list.ts:114`, `:146-153`).
+          sessionId,
+          running: attached.has(sessionId) && session.running,
+        })),
       }
     },
 
@@ -228,6 +243,9 @@ function fakeDsh(options = {}) {
       if (!sessions.has(request.sessionId)) {
         throw dshFailure('session/not-found', `session "${request.sessionId}" not found`)
       }
+      // The admitted prompt is what opens the turn: `followup` on an idle driver
+      // starts one, and `steer` joins the open one (`commands.ts:364-365`).
+      sessions.get(request.sessionId).running = true
       emit(request.sessionId, 'turn/start')
       return { accepted: true }
     },
@@ -512,7 +530,8 @@ test('resume after a process restart re-asserts the scope on the same real sessi
   assert.deepEqual(dsh.sessions.get(handle.sessionId).cwd, '/w', 'the workspace is re-asserted, not inherited')
 
   const roster = await after.status(resumed)
-  assert.equal(roster.running, true, 'adoption re-attaches the session')
+  assert.equal(dsh.attached.has(handle.sessionId), true, 'adoption re-attaches the session')
+  assert.equal(roster.running, false, 'adoption opens no turn: only an admitted prompt does')
 
   await assert.rejects(
     after.resume({ runId: 'run-restart', sessionId: 'session-absent', workspacePath: '/w', scope: SCOPE }),

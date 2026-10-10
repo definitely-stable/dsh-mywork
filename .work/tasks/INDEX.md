@@ -10,7 +10,7 @@
 - Пересмотрены MW-010 (Beads capability-aware adapter), MW-011 (staged plan mutation), MW-029 (board-поверхность Application API), MW-036 (редактор workflow вынесен), MW-037, MW-041.
 - Сняты MW-027 и MW-035: их роль передана board-карточкам.
 <!-- generated:begin -->
-lastSyncedRevision: 325
+lastSyncedRevision: 2
 
 ## 00-foundation
 
@@ -110,6 +110,7 @@ lastSyncedRevision: 325
 
 | ID | Задача | Зависимости | Статус |
 |---|---|---|---|
+| [MW-071](MW-071.md) | Ввести правило done, инвентаризацию и производный INDEX | — | planned |
 | [MW-038](MW-038.md) | Добавить Doctor и полный adapter conformance | MW-010, MW-015, MW-019, MW-027, MW-029, MW-031 | planned |
 | [MW-039](MW-039.md) | Проверить invariants, crash recovery и security | MW-007, MW-024, MW-025, MW-030, MW-031, MW-033, MW-038 | planned |
 | [MW-040](MW-040.md) | Завершить upgrade, export/import и repair | MW-004, MW-039 | planned |

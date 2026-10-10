@@ -31,8 +31,10 @@ import {
   ATTEMPT_TERMINAL_STATES,
   AUDIT_SCHEMA,
   MAX_CLAIMANT_LENGTH,
+  MYWORK_ERROR_CODES,
   WORKTREE_REFUSAL_CODES,
   resolveWorktreeRefusal,
+  type AttemptId,
   type AttemptRecord,
   type AttemptSettlementCommand,
   type ClaimCommand,
@@ -46,10 +48,12 @@ import {
   type DomainEvent,
   type EpochMs,
   type GitPort,
+  type MyWorkErrorCode,
   type MyWorkErrorShape,
   type OperationMeta,
   type Result,
   type Task,
+  type TaskAttemptBindingCommand,
   type TaskGraphPort,
   type TaskId,
   type WorkspaceId,
@@ -242,6 +246,46 @@ function refusalShape(error: unknown): MyWorkErrorShape | undefined {
         ? (details as Readonly<Record<string, unknown>>)
         : Object.freeze({ code }),
   }
+}
+
+/**
+ * The §42 code a thrown value carries, when it carries one of the closed set.
+ *
+ * Wider than {@link refusalShape} on purpose. That helper answers "did this port
+ * refuse before it could have written anything" — the question a *decision*
+ * needs. Here the code only ever becomes a durable detail string, so any code of
+ * the architecture's own vocabulary is truthful, while a code invented elsewhere
+ * must not reach the record. A thrown value with no such code — including the
+ * `TypeError` a port without the operation throws — yields `undefined`, and the
+ * caller substitutes the one code that means "this graph could not answer".
+ * @param error - value thrown by a port.
+ */
+function refusalCodeOf(error: unknown): MyWorkErrorCode | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
+  const code = (error as { readonly code?: unknown }).code
+  return typeof code === 'string' && (MYWORK_ERROR_CODES as readonly string[]).includes(code)
+    ? (code as MyWorkErrorCode)
+    : undefined
+}
+
+/**
+ * The `details.reason` a typed refusal carries, when it carries one.
+ *
+ * The binding record names the code of a refused write *and* the reason, because
+ * the two failures a deployment can meet are otherwise the same string: the
+ * composition declines an operation its backend does not serve, and a caller
+ * that reached the raw forwarding proxy gets the same `ADAPTER_UNAVAILABLE` from
+ * it. A value with no readable reason — a `TypeError` from a port that lacks the
+ * member entirely, a refusal that carries none — yields `undefined`, and the
+ * record keeps its shorter, code-only form.
+ * @param error - value thrown by a port.
+ */
+function refusalReasonOf(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
+  const details = (error as { readonly details?: unknown }).details
+  if (typeof details !== 'object' || details === null) return undefined
+  const reason = (details as { readonly reason?: unknown }).reason
+  return typeof reason === 'string' && reason.trim() !== '' ? reason : undefined
 }
 
 /**
@@ -477,6 +521,79 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
       const refusal = refusalShape(error)
       if (refusal !== undefined) return Object.freeze({ failure: refusal })
       throw error
+    }
+  }
+
+  /**
+   * Record the attempt that owns a task, and say how that went (`R-76`, §9).
+   *
+   * The call is **unconditional**. Asking whether the operation exists would
+   * decide nothing: the composed application forwards through a `Proxy` that
+   * answers a function for every property, so a `typeof` probe is vacuously true
+   * and the absence only surfaces when the call is made. A backend that cannot
+   * store a binding is the composition's to refuse — it answers
+   * `ADAPTER_UNAVAILABLE` with `details.reason === 'binding-unsupported'` — and a
+   * raw port that simply lacks the method throws here. Both land in the same
+   * place: a recorded failure, never an escaping error.
+   *
+   * A refusal is deliberately **not** fatal, and the saga does not roll back.
+   * §49 keeps execution going when the graph cannot answer; the task is already
+   * in an attempt-holding state and only the binding is missing. That the fact
+   * was not recorded stays observable in the durable `projection` detail this
+   * returns, and in the typed `TASK_CONFLICT` the next move out of the state
+   * produces — a task that holds an attempt it does not name cannot be moved at
+   * all.
+   *
+   * The revision handed to the port is the one the **move into the state**
+   * returned, never `intent.baseRevision`: a saga resumed after another one took
+   * the task over would otherwise silently re-bind a task it no longer owns.
+   * @param task - the task the graph answered with, in the state that holds the attempt.
+   * @param attemptId - the attempt this saga created.
+   * @param meta - operation identity.
+   * @returns the task as the graph answered it, and the durable detail to record.
+   */
+  async function bindAttemptToTask(
+    task: Task,
+    attemptId: AttemptId,
+    meta: OperationMeta,
+  ): Promise<{ readonly task: Task; readonly detail: string }> {
+    // The operation is optional in the type only so a backend may decline it;
+    // this call is what makes a decline visible.
+    const bind = graph.bindAttempt as (
+      this: TaskGraphPort,
+      command: TaskAttemptBindingCommand,
+    ) => Promise<Task>
+    try {
+      const bound = await bind.call(graph, {
+        id: task.id,
+        attemptId,
+        expectedRevision: task.revision,
+        meta,
+      })
+      return Object.freeze({ task: bound, detail: 'binding: applied' })
+    } catch (error) {
+      // The code that reaches the durable detail is checked against the closed
+      // §42 vocabulary, which is wider than {@link refusalShape}: that helper
+      // answers "did this port refuse before writing anything", which is what a
+      // *decision* needs, while this string only ever reports how the binding
+      // went. Any code the architecture defines is truthful here; a code invented
+      // outside it must never end up in the record.
+      const code = refusalCodeOf(error)
+      // The *reason* is recorded beside the code because the two ways a backend
+      // can fail to bind are otherwise indistinguishable in the record: the
+      // composition's wrapper declines an operation the adapter does not serve
+      // (`details.reason: 'binding-unsupported'`), while a caller that reached
+      // the raw forwarding proxy gets the same `ADAPTER_UNAVAILABLE` from it.
+      // Without the reason the durable detail cannot tell the deployment's
+      // explicit decision from an accident, which is exactly what F2 of this
+      // step's review found unguarded.
+      const reason = refusalReasonOf(error)
+      return Object.freeze({
+        task,
+        detail: reason === undefined
+          ? `binding: failed:${code ?? 'ADAPTER_UNAVAILABLE'}`
+          : `binding: failed:${code ?? 'ADAPTER_UNAVAILABLE'}:${reason}`,
+      })
     }
   }
 
@@ -814,12 +931,26 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
       )
     }
 
+    // §9 step 4b: the binding (`R-76`). The move into `assigned` cannot carry it
+    // — a graph is told a state, not the attempt that owns it — so the fact is
+    // written next, by the one writer §9 names: this projection. The task the
+    // port returns replaces the observation, because it is the same task with
+    // the binding now recorded; a `beads` graph, for instance, reads a bound
+    // `in_progress` task back as `executing`, which is the state the next move
+    // starts from.
+    let bindingDetail: string | undefined
+    if (task !== undefined) {
+      const bound = await bindAttemptToTask(task, attempt.id, meta)
+      task = bound.task
+      bindingDetail = bound.detail
+    }
+
     // §9 step 5: completed, with the operation identity carried through. The
     // projection is recorded as its own state first, so the window between step 4
     // and step 5 is observable rather than inferred: a saga found in `projected`
     // is one whose task is already `assigned` and which only owes its completion.
     store.transaction(tx => {
-      const steps = markStep(readSteps(tx, intent.operationId), 'projection', 'applied')
+      const steps = markStep(readSteps(tx, intent.operationId), 'projection', 'applied', bindingDetail)
       writeSteps(tx, intent.operationId, steps)
       const projected = advanceIntent(tx, intent.operationId, 'attempted', 'projected', now())
       if (!projected) {
@@ -1258,8 +1389,24 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
               task = (await readTask(intent.taskId)).task
             }
           }
+          // The binding is re-issued here, and that is the point of this branch:
+          // a recovery that finds the task already in the attempt-holding state
+          // is exactly the crash window in which the move landed and the binding
+          // did not. Skipping the write because the state looks right would leave
+          // the reason this branch exists unfixed. Writing it again is harmless —
+          // the attempt is the saga's own, and the port refuses a stale revision.
+          let bindingDetail: string | undefined
+          if (task !== undefined) {
+            const bound = await bindAttemptToTask(task, sagaAttempt.id, meta)
+            task = bound.task
+            bindingDetail = bound.detail
+          }
           store.transaction(tx => {
-            const steps = markStep(markStep(readSteps(tx, intent.operationId), 'projection', 'applied'), 'complete', 'applied')
+            const steps = markStep(
+              markStep(readSteps(tx, intent.operationId), 'projection', 'applied', bindingDetail),
+              'complete',
+              'applied',
+            )
             writeSteps(tx, intent.operationId, steps)
             advanceIntent(tx, intent.operationId, intent.state, 'recovered', now(), {
               decidedBy: request.decision.decidedBy,

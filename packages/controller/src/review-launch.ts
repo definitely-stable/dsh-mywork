@@ -32,13 +32,13 @@
  *   (`packages/core/src/task.ts:56-57`). An approval walks it on to `approved`
  *   (the integrator reads that state off the *task*, `integrator.ts:699-706`); the
  *   move **out** of `reviewing` for `reject`/`escalate` is the queue's own.
- * - **What cannot be assembled is refused, not invented.** The artifact references
- *   of an attempt are unreachable from durable state (R-74: nothing writes a
- *   `diff` artifact, the `attempt` table has no reference columns, and
- *   `AttemptLaunchRecord` carries none), so the evidence package arrives through
- *   {@link ReviewEvidencePort} — a deployment seam in the shape of step 6's
- *   `attemptContext`. With no seam composed, `afterSettle` answers a typed
- *   `ADAPTER_UNAVAILABLE`; it never queues a review against an empty package.
+ * - **What cannot be assembled is refused, not invented.** The references of an attempt are produced by its run
+ *   and by nothing else: no line of `packages/**` writes a `diff` artifact, the `attempt` table has no reference
+ *   columns, and they exist outside the run only because `AttemptLaunchRecord.artifactRefs` carries them here
+ *   (`R-74`, D6). A settle that names none is refused **before the seam is asked**, because this module
+ *   reconstructs nothing from durable state and fabricates no bytes; the references it holds reach the deployment
+ *   through {@link ReviewEvidencePort}, a seam in the shape of step 6's `attemptContext`, and the one artifact no
+ *   run produces — the `diff` — is the deployment's statement, refused rather than invented (design §6.4).
  *
  * A repeat is answered, not repeated: `afterSettle` remembers the review it queued
  * per `(attemptId, headSha)` and a second call for the same pair returns the same
@@ -58,6 +58,7 @@ import {
   HUMAN_GATES,
   MYWORK_ERROR_CODES,
   NEEDS_ATTENTION_REASONS,
+  type ArtifactRef,
   type AttemptId,
   type AttemptRecord,
   type BudgetLimits,
@@ -83,8 +84,7 @@ import {
 } from '@dsh-mywork/contracts'
 import { MyWorkError, fail, isCounter, ok, transitionTask } from '@dsh-mywork/core'
 import {
-  readAttempt,
-  type ApproveReviewCommand,
+  readAttempt, type ApproveReviewCommand,
   type ReviewActor,
   type ReviewApprovalOutcome,
   type ReviewEscalationOutcome,
@@ -173,7 +173,8 @@ export interface ReviewLaunchStats {
  *
  * The task, the attempt, and the workspace are what a review of the attempt is
  * about; the meta is the operation identity every hop and every queue command
- * carries, so one settle is one correlatable operation (§9).
+ * carries, so one settle is one correlatable operation (§9); the references are
+ * what the run produced, and they are the only place this module can get them.
  */
 export interface ReviewSettleRequest {
   /** Task the attempt worked on. */
@@ -184,15 +185,28 @@ export interface ReviewSettleRequest {
   readonly workspaceId: WorkspaceId
   /** Operation identity of the settle. */
   readonly meta: OperationMeta
+  /**
+   * The artifacts the attempt's run produced, as
+   * {@link AttemptLaunchRecord.artifactRefs} carried them out of the worker (D6).
+   *
+   * Optional in the type, and deliberately: a settle is also made by callers that
+   * never ran an attempt (a retry of a queue step, a deployment tool), and a
+   * required field would turn "this caller holds no references" into a composition
+   * that does not compile instead of into the typed refusal it is. What is *not*
+   * optional is the consequence — with no references (absent, empty, or not a list)
+   * `afterSettle` queues nothing and says so, because this module reconstructs
+   * none from durable state and fabricates none.
+   */
+  readonly artifactRefs?: readonly ArtifactRef[]
 }
 
 /**
  * What the evidence seam is asked for.
  *
- * Structurally the settle request, and deliberately no more: the seam is the
- * deployment's own, so it knows its store, its workspace, and where its artifacts
- * live; an attempt it is told about is the only thing this module can honestly
- * name (R-74).
+ * Structurally the settle request plus the references the run produced. The seam is
+ * the deployment's own, so it knows its store, its workspace, and where its
+ * artifacts live — but *which* artifacts an attempt produced is a fact only the run
+ * holds, and one this module refuses to re-derive (R-74, D6).
  */
 export interface ReviewEvidenceRequest {
   /** Task the attempt worked on. */
@@ -203,18 +217,34 @@ export interface ReviewEvidenceRequest {
   readonly workspaceId: WorkspaceId
   /** Operation identity of the assemble. */
   readonly meta: OperationMeta
+  /**
+   * The artifacts the run produced, exactly as {@link AttemptLaunchRecord.artifactRefs}
+   * carried them out of the worker.
+   *
+   * Required here, unlike the settle request's copy: `afterSettle` asks a seam only
+   * when it holds a non-empty set, so a seam that is asked at all is asked with the
+   * run's own references. Turning them into the queue's `ReviewEvidenceInput`
+   * (`review-queue.ts:313-326`) is the seam's work: the `context-snapshot`, the
+   * `worker-report`, and the `gate-result[]` of the run are among them, and the
+   * `diff` — which no line of `packages/**` produces (design §6.4) — is the
+   * deployment's statement, made by the seam or refused by it, never invented here.
+   */
+  readonly artifactRefs: readonly ArtifactRef[]
 }
 
 /**
  * The deployment's side of the evidence door (§19, §32, R-74).
  *
  * `ReviewEvidenceInput` (`review-queue.ts:313-326`) requires the diff, the worker's
- * own report, and the frozen context snapshot as artifact references, and none of
- * them is recoverable from durable state: no line of `packages/**` writes a `diff`
- * artifact, the `attempt` table carries no reference columns
- * (`packages/execution/src/schema.ts:120-133`), and the launch record does not
- * carry the worker's `artifactRefs`. The composition therefore injects this seam,
- * exactly as step 6 injected `AttemptContextPort`; a `Result` rather than a bare
+ * own report, and the frozen context snapshot as artifact references, plus the
+ * `gate-result` records the run was judged by. The run's references now reach this
+ * seam — {@link ReviewEvidenceRequest.artifactRefs} carries them unmodified (D6) —
+ * so nothing here has to be re-read from durable state to find them. What is still
+ * produced by nothing in `packages/**` is the `diff`, and the `attempt` table still
+ * carries no reference columns (`packages/execution/src/schema.ts:120-133`), so the
+ * composition injects this seam, exactly as step 6 injected `AttemptContextPort`: a
+ * deployment that can state the missing artifact states it, and one that cannot
+ * refuses instead of inventing bytes (design §6.4). A `Result` rather than a bare
  * value, so a seam that cannot answer says why instead of returning a package full
  * of holes.
  */
@@ -651,6 +681,26 @@ export function createReviewLaunch(deps: ReviewLaunchDeps): ReviewLaunch {
         )
       }
 
+      // R-74, D6: the references a run produced are the only ones a review may be
+      // assembled from, and this module re-derives none from durable state and
+      // invents none. A settle that names none is refused *here*, before the seam is
+      // resolved: a deployment whose witness is composed and a caller who handed it
+      // nothing must be told about the caller, not about the deployment.
+      const refs = artifactRefsOf(request?.artifactRefs)
+      if (refs === undefined) {
+        return refuse(
+          base,
+          'refused',
+          'CONTRACT_MISMATCH',
+          `dsh-mywork: the settle of attempt "${attemptId}" names no artifact references (absent, empty, or not a `
+            + 'list), and the references a run produced are not recoverable from durable state (R-74): no review is '
+            + 'queued rather than one assembled from a package this module would have to invent. They travel in '
+            + 'AttemptLaunchRecord.artifactRefs, from the report of the run that produced them',
+          meta,
+          { attemptId, artifactRefs: Array.isArray(request?.artifactRefs) ? request.artifactRefs.length : null },
+        )
+      }
+
       const seam = evidence()
       if (seam === undefined || typeof seam.assemble !== 'function') {
         return refuse(
@@ -667,7 +717,7 @@ export function createReviewLaunch(deps: ReviewLaunchDeps): ReviewLaunch {
 
       let assembled: Result<ReviewEvidenceInput>
       try {
-        assembled = await seam.assemble({ taskId, attemptId, workspaceId, meta })
+        assembled = await seam.assemble({ taskId, attemptId, workspaceId, meta, artifactRefs: refs })
       } catch (error) {
         return refuse(
           base,
@@ -1473,4 +1523,22 @@ function requireMeta(meta: OperationMeta | undefined): OperationMeta {
 function describe(error: unknown): string {
   if (error instanceof Error) return `${error.name}: ${error.message}`
   return String(error)
+}
+
+/**
+ * The run's artifact references a settle request carries, or `undefined` when it
+ * carries none.
+ *
+ * A non-empty array is the only answer that counts, and it is passed on **as it
+ * arrived**: the shape of each reference is the queue's own business
+ * (`readArtifactRef`, `review-queue.ts:753-765`), which refuses a malformed one when
+ * the package is assembled, and a second form check here would be a second authority
+ * over the same fact. What this function refuses to do is choose: an absent field, an
+ * empty list, and a value that is not a list at all mean the same thing — this settle
+ * named no references — and `afterSettle` answers that as the typed refusal it is.
+ * @param value - the settle request's `artifactRefs`, as it arrived.
+ * @returns the references, or `undefined` when there are none to pass on.
+ */
+function artifactRefsOf(value: unknown): readonly ArtifactRef[] | undefined {
+  return Array.isArray(value) && value.length > 0 ? (value as readonly ArtifactRef[]) : undefined
 }

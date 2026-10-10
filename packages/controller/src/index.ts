@@ -357,6 +357,7 @@ export {
   DSH_SESSION_CAPABILITIES,
   DSH_SESSION_KIND,
   DSH_SESSION_SERVICE,
+  DSH_TURN_STATE_UNKNOWN,
   DshAgentRuntime,
   DshSessionAdapter,
   DshSessionRefusal,

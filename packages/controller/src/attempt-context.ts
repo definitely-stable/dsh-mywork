@@ -14,9 +14,21 @@
  *   snapshot measured against a route nobody selected would be a fabrication, and
  *   §21.6 makes the selected route the only source of a context window;
  * - the revisions are the attempt's. The task revision travels in the operation
- *   meta — the revision the admission observed (`worker.ts:184-185`) — and the rest
- *   come from the families the attempt froze. A family the attempt did not freeze is
- *   named in the refusal: this port never mints a number to fill a hole (§35);
+ *   meta — the revision the admission observed (`worker.ts:184-185`) — and the role,
+ *   role-strategy, and blueprint revisions come from the families the attempt froze.
+ *   A family the attempt did not freeze is named in the refusal: this port never
+ *   mints a number to fill a hole (§35);
+ * - the `workflow` revision is the applied configuration layer's. §35's frozen
+ *   families have no workflow producer in this deployment — `frozenRevisionsOf`
+ *   (`attempt-launch.ts:257-264`) writes role, role-strategy, and agent-blueprint
+ *   and nothing else — so the number the snapshot records is the revision of the
+ *   applied `workflow` layer of the workspace's resolved configuration
+ *   (`ResolvedWorkspaceConfig.layerRevisions['workflow']`, §6.3). It is the revision
+ *   of a *configuration layer document*, not a revision of a workflow engine: no
+ *   producer of that one exists yet (`packages/contracts/src/workflow.ts:9-10`). A
+ *   deployment that composes no resolution names no workflow revision, and the
+ *   attempt is refused with `missing:['workflow']` exactly as before — the gap is
+ *   named, never filled with a zero;
  * - discovery happens behind the port, and an empty pass is reported as what it is —
  *   no provider answered, so the snapshot holds no item and no provenance rather
  *   than a successful assembly of context that does not exist.
@@ -46,6 +58,7 @@ import {
   type ModelRouteProvenance,
   type MyWorkErrorCode,
   type OperationMeta,
+  type ResolvedWorkspaceConfig,
   type Result,
   type Revision,
   type RevisionKind,
@@ -85,6 +98,18 @@ export interface AttemptContextOptions {
   readonly registry?: ContextSnapshotRevisionRegistry
   /** §29 provenance of the route the deployment selected. Absent: every call refuses. */
   readonly route?: ModelRouteProvenance
+  /**
+   * Configuration resolved for the workspace the attempt runs in (§6.3).
+   *
+   * The attempt's `workflow` revision is read from the applied `workflow` layer of
+   * this resolution and from nowhere else. A resolution names the revision of a
+   * layer document that was actually applied — a fact of the state the workspace
+   * runs — while a number minted here would be the fabrication §35 forbids. Absent,
+   * or resolved without an applied `workflow` layer: the request is refused with
+   * `missing:['workflow']`, exactly as a deployment that names no route is refused
+   * rather than measured against an invented one.
+   */
+  readonly workspaceConfig?: ResolvedWorkspaceConfig
   /** Tools the attempt may see (§21.8). Default: none. */
   readonly toolSurface?: readonly string[]
   /** Per-skill revisions the attempt froze (§35). Default: none. */
@@ -110,16 +135,19 @@ interface PinnedDecision {
 /**
  * Build the deployment's context port over the §21 fabric.
  *
- * @param options - the route the deployment selected, the frozen revisions it
- *   resolved, the providers, and the clock. Every one of them is optional in the
+ * @param options - the route the deployment selected, the workspace configuration
+ *   it resolved, the providers, and the clock. Every one of them is optional in the
  *   type and named at the call site: a port built without a route refuses every
- *   `materialize` rather than inventing the route it would be measured against.
+ *   `materialize` rather than inventing the route it would be measured against, and
+ *   a port built without a resolution refuses the attempt whose `workflow` revision
+ *   it cannot name rather than minting one.
  * @returns the port, frozen.
  * @throws {TypeError} when an option is present but not the shape it declares — a
  *   composition mistake must fail at the composition root, not as a snapshot.
  */
 export function createAttemptContextPort(options: AttemptContextOptions = {}): AttemptContextPort {
   const route = optionalRecord(options?.route, 'a model route')
+  const workspaceConfig = optionalRecord(options?.workspaceConfig, 'a resolved workspace configuration')
   const namedDiscovery = optionalRecord(options?.discovery, 'a discovery result')
   const providers = optionalArray(options?.providers, 'providers')
   const toolSurface = optionalArray(options?.toolSurface, 'toolSurface')
@@ -217,15 +245,20 @@ export function createAttemptContextPort(options: AttemptContextOptions = {}): A
       }
 
       // The revisions of the snapshot: the task revision from the operation meta
-      // (the revision the admission observed), the rest from the attempt's frozen
-      // families. `FrozenRevisions` carries no `task` family at all — §35's frozen
+      // (the revision the admission observed), role/role-strategy/blueprint from the
+      // families the attempt froze, and the workflow revision from the deployment's
+      // resolution. `FrozenRevisions` carries no `task` family at all — §35's frozen
       // families are workflow, role, role-strategy, skill, agent-blueprint,
       // context-snapshot, config, memory, and board-view — so the meta is the only
       // place an attempt's task revision can honestly come from.
       const taskRevision = isCounter(meta?.expectedRevision) ? meta.expectedRevision : undefined
       const roleRevision = familyRevision(frozen, 'role')
       const blueprintRevision = familyRevision(frozen, 'agent-blueprint')
-      const workflowRevision = familyRevision(frozen, 'workflow')
+      // Not `familyRevision(frozen, 'workflow')`: nothing in this deployment writes a
+      // workflow family into a frozen set (`frozenRevisionsOf`, `attempt-launch.ts:257-264`),
+      // so that field is not a source — it is a hole. The revision of the applied
+      // `workflow` configuration layer is: it is the state the workspace runs.
+      const workflowRevision = workflowLayerRevision(workspaceConfig)
       const missing: string[] = []
       if (taskRevision === undefined) missing.push('task')
       if (roleRevision === undefined) missing.push('role')
@@ -345,6 +378,35 @@ export function createAttemptContextPort(options: AttemptContextOptions = {}): A
 /** One frozen family's revision, or `undefined` when the attempt names no usable one. */
 function familyRevision(frozen: FrozenRevisions, kind: RevisionKind): Revision | undefined {
   const revision = frozen[kind]
+  return isCounter(revision) ? revision : undefined
+}
+
+/**
+ * The revision of the applied `workflow` configuration layer, or `undefined`.
+ *
+ * `layerRevisions` lists one entry per layer whose document was *applied*: a
+ * document that contributed no value is not a layer of the resolved state
+ * (`core/src/config.ts:139`, `:534-539`), so an entry here is a statement about
+ * the configuration the workspace actually runs, and its absence is the truth
+ * that no workflow revision was named. `undefined` rather than a zero is what the
+ * caller needs to name the missing family in its refusal (§35).
+ *
+ * The value is the revision of a configuration *layer document* — the identity a
+ * publisher gave that document — and never a revision of a workflow engine: no
+ * producer of the latter exists yet (`packages/contracts/src/workflow.ts:9-10`).
+ * The two are named apart so the number a snapshot records is not read as a claim
+ * about an engine state nobody has published.
+ *
+ * @param config - the resolution the deployment composed, when it composed one.
+ * @returns the layer's revision, or `undefined` when the resolution is absent or
+ *   applied no `workflow` layer. A malformed resolution is answered the same way:
+ *   the port's refusals are typed results, not exceptions.
+ */
+function workflowLayerRevision(config: ResolvedWorkspaceConfig | undefined): Revision | undefined {
+  if (config === null || typeof config !== 'object') return undefined
+  const revisions: unknown = config.layerRevisions
+  if (revisions === null || typeof revisions !== 'object') return undefined
+  const revision = (revisions as Readonly<Record<string, unknown>>)['workflow']
   return isCounter(revision) ? revision : undefined
 }
 

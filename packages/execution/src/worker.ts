@@ -68,6 +68,7 @@ import { ExecutionError } from './errors.ts'
 import { assertGatesSatisfied, REVIEW_ADMISSION_REFUSAL, type GateAdmission } from './gates-admission.ts'
 import type { ClaimSaga } from './service.ts'
 import { readAttempt, requireCounter, requireObject, requireText } from './store.ts'
+import { settleAttemptWorktree } from './worktree-store.ts'
 
 /** Identifier prefix of the context snapshot one attempt owns. */
 export const CONTEXT_SNAPSHOT_ARTIFACT_PREFIX = 'context-snapshot-'
@@ -83,6 +84,9 @@ export const WORKER_REPORT_SCHEMA = 'mywork.worker-report/v1'
 
 /** Media type of the JSON evidence this layer writes. */
 const JSON_CONTENT_TYPE = 'application/json'
+
+/** The shape of a git object name, as the contracts state its length (`R-73`). */
+const HEAD_SHA_PATTERN = new RegExp(`^[0-9a-f]{${GIT_SHA_LENGTH}}$`)
 
 /** The attempt state one run outcome settles into (§18.2). */
 const TERMINAL_STATE_FOR: Readonly<Record<AttemptRunOutcomeKind, 'completed' | 'failed' | 'cancelled'>> =
@@ -283,6 +287,24 @@ export interface WorkerDeps {
    * its own package and is injected here.
    */
   readonly gates?: AttemptGatePort
+  /**
+   * Reader of the head the attempt's checkout stands on when the gates are asked
+   * (`R-73`, §19).
+   *
+   * Optional and **structural**: no package is imported for it, so the bundle's
+   * imports are unchanged, and a deployment that mounts none keeps the pin it had
+   * before this seam existed — `registration.headSha ?? registration.baseSha`, as
+   * {@link worktreeRefOf} derives it. When it *is* mounted, the head it answers
+   * with becomes the pin of the gate run **and** the head the attempt settles with:
+   * one reading serves both, so a verdict and the durable head cannot drift apart.
+   *
+   * It is mounted as the composition mounts `gateHeadReader` on the gate port —
+   * with the same git read — and it is read after the session answered and before
+   * `gates.run`, which is the only moment at which "the head the work ended on" is
+   * knowable. `packages/worktree-adapter` cannot supply it: `resolve` answers from
+   * its own registry and knows no head.
+   */
+  readonly readHead?: (cwd: string) => Promise<string>
   /** Artifact store the attempt's evidence is written to (§32). */
   readonly evidence: ArtifactStore
   /** Time source; a fake clock keeps the worker deterministic in tests. */
@@ -482,6 +504,14 @@ interface SettlementInput {
   readonly outcome: AttemptRunOutcomeKind
   readonly reused: boolean
   readonly worktree?: WorktreeRef
+  /**
+   * Head the attempt's work stands on, as {@link readHead} answered it (`R-73`).
+   *
+   * Absent when no reader is mounted or none answered: a head nobody read is not a
+   * head to write down, and the binding of such an attempt is left as the claim
+   * left it.
+   */
+  readonly headSha?: string
   readonly sessionId?: SessionId
   readonly reason?: string
 }
@@ -492,7 +522,7 @@ interface SettlementInput {
  * @param deps - the injected ports and the store attempt records are read through.
  */
 export function createWorker(deps: WorkerDeps): Worker {
-  const { store, saga, worktrees, context, runtime, gates, evidence, clock } = deps
+  const { store, saga, worktrees, context, runtime, gates, readHead, evidence, clock } = deps
   const now = (): EpochMs => clock.now()
 
   /** Read one attempt straight from the store, so the settlement sees the current row. */
@@ -579,6 +609,7 @@ export function createWorker(deps: WorkerDeps): Worker {
       ...(written.ref === undefined ? [] : [written.ref]),
     ])
     let settled: Result<unknown>
+    const at = now()
     try {
       settled = await saga.settle({
         authority: {
@@ -586,7 +617,7 @@ export function createWorker(deps: WorkerDeps): Worker {
           expectedRevision: attempt.revision,
           controllerEpoch: attempt.controllerEpoch,
           expectedFence: attempt.fence,
-          at: now(),
+          at,
         },
         to: TERMINAL_STATE_FOR[input.outcome],
         meta: input.meta,
@@ -597,6 +628,18 @@ export function createWorker(deps: WorkerDeps): Worker {
     // The saga decides whether this result may still be applied: a superseded
     // attempt is refused with `STALE_FENCE` here and not by a check of ours.
     if (!settled.ok) return fail(settled.error, input.meta)
+    // §19, `R-73` (D5): the head read before the gates is written where the binding
+    // says it belongs — and **only** here, once the attempt has actually reached a
+    // terminal state. The statement is its own guard (`settled_at IS NULL`), so a
+    // second settlement of the same attempt changes nothing instead of overwriting
+    // a recorded head; a store that holds no binding row for the attempt is left
+    // alone rather than being invented. A store that cannot write at all throws:
+    // the head is the §19 fact this whole path reads it for, and a silent failure
+    // would leave exactly the gap `R-73` names.
+    const head = input.headSha
+    if (head !== undefined) {
+      store.transaction(tx => settleAttemptWorktree(tx, attempt.id, head, at))
+    }
     const observed = attemptById(attempt.id) ?? attempt
     return ok(
       Object.freeze({
@@ -743,15 +786,61 @@ export function createWorker(deps: WorkerDeps): Worker {
   }
 
   /**
+   * The head the attempt's work stands on, read once, before the gates are asked
+   * (`R-73`, D5).
+   *
+   * The read happens **after** the session answered and **before** `gates.run`, so
+   * what it answers is the head the work ended on rather than the base the checkout
+   * was cut from — which is the defect `R-73` names: a pin taken from the
+   * registration pins the gates to a commit the attempt has already left behind, and
+   * a checkout that really moved is then refused as `GATE_HEAD_MOVED`.
+   *
+   * A deployment that mounts no reader is not guessed at: the answer is
+   * `undefined`, the pin stays {@link worktreeRefOf}'s value, and no head is
+   * recorded — the behaviour of this path before the seam existed. An answer that
+   * is not a git object name is refused here, where the value was chosen, rather
+   * than handed to a gate port that would call it a malformed request and to a
+   * binding write that would refuse it as malformed input.
+   * @param worktree - the attempt's own worktree; the head is read from it, never
+   * from the shared checkout (§19).
+   * @param outcome - how the run ended; a run with nothing to verify is not read.
+   * @param meta - operation identity of the admission.
+   * @returns the head, or `undefined` when no reader is mounted or the run has
+   * nothing to settle.
+   */
+  async function attemptHead(
+    worktree: WorktreeRef,
+    outcome: AttemptRunOutcomeKind,
+    meta: OperationMeta,
+  ): Promise<Result<string | undefined>> {
+    if (readHead === undefined || outcome !== 'completed') return ok(undefined, meta)
+    return call('readHead', meta, async () => {
+      const head = await readHead(worktree.path)
+      if (typeof head !== 'string' || !HEAD_SHA_PATTERN.test(head)) {
+        throw new MyWorkError(
+          'TASK_CONFLICT',
+          `dsh-mywork: the head reader answered ${JSON.stringify(head)} for "${worktree.path}"; `
+            + `a head is ${GIT_SHA_LENGTH} lowercase hex characters`,
+          { details: { reason: 'head-not-a-sha', worktree: worktree.path } },
+        )
+      }
+      return ok(head, meta)
+    })
+  }
+
+  /**
    * Ask for the attempt's gate verdicts, record every one of them, and judge the
    * set (§19, §32; MW-023, E-17).
    *
    * Four properties are deliberate.
    *
-   * - **The head is the attempt's own pin, never a fresh read.** It travels in the
-   *   request; this layer has no git port, and a head it derived would be a second
-   *   opinion about the attempt rather than the pin the caller owns. Nothing here
-   *   reads the shared checkout, so §19's isolation holds for verification too.
+   * - **The head is one reading, and it is the pin.** `headSha` is what
+   *   {@link attemptHead} answered — read from the attempt's own checkout in the
+   *   moment before this call — or, when no reader is mounted, the pin of the
+   *   registration. It travels in the request; this layer has no git port of its
+   *   own, and a head it derived would be a second opinion about the attempt rather
+   *   than the reading the caller owns. Nothing here reads the shared checkout, so
+   *   §19's isolation holds for verification too.
    * - **Every verdict is evidence, pass or not.** A failing gate is exactly the
    *   fact a reviewer has to be able to see, so the verdicts are written as
    *   `gate-result` artifacts *before* the set is judged — the evidence of a
@@ -769,16 +858,17 @@ export function createWorker(deps: WorkerDeps): Worker {
    * can still name them in the report of the failed attempt.
    * @param attempt - attempt the verdicts belong to.
    * @param worktree - the attempt's own worktree; the gates run inside it.
+   * @param headSha - the head every verdict is pinned to, as the caller read it.
    * @param meta - operation identity of the admission.
    * @returns the references of the written verdicts, oldest first.
    */
   async function collectGateVerdicts(
     attempt: AttemptRecord,
     worktree: WorktreeRef,
+    headSha: string,
     meta: OperationMeta,
   ): Promise<Result<readonly ArtifactRef[]>> {
     if (gates === undefined) return ok(Object.freeze([]), meta)
-    const headSha = worktree.headSha
     const run = await call('gates.run', meta, () =>
       gates.run(
         {
@@ -854,17 +944,21 @@ export function createWorker(deps: WorkerDeps): Worker {
    * that no admission may use.
    * @param attempt - attempt that ran.
    * @param worktree - the attempt's own worktree.
+   * @param headSha - head {@link attemptHead} read, when a reader is mounted.
    * @param outcome - how the run ended.
    * @param meta - operation identity of the admission.
    */
   async function gateVerdictsFor(
     attempt: AttemptRecord,
     worktree: WorktreeRef,
+    headSha: string | undefined,
     outcome: AttemptRunOutcomeKind,
     meta: OperationMeta,
   ): Promise<Result<readonly ArtifactRef[]>> {
     if (outcome !== 'completed') return ok(Object.freeze([]), meta)
-    return collectGateVerdicts(attempt, worktree, meta)
+    // `R-73` (D5) in one line: the head that was read is the pin, and a deployment
+    // that mounted no reader keeps the pin of the registration.
+    return collectGateVerdicts(attempt, worktree, headSha ?? worktree.headSha, meta)
   }
 
   /** Start the attempt's session: the run path, where no session exists yet. */
@@ -1016,15 +1110,28 @@ export function createWorker(deps: WorkerDeps): Worker {
       // pass settles the attempt as failed, so nothing can queue a review of work
       // that nothing verified.
       const runRefs = Object.freeze([snapshot.value, ...ran.value.artifactRefs])
-      const verdicts = await gateVerdictsFor(attempt, worktree, ran.value.outcome, meta)
+      // `R-73` (D5): one reading of the attempt's head, taken after the work and
+      // before the gates, serves both statements that must not disagree — the pin
+      // every verdict answers about, and the head the attempt settles with.
+      const head = await attemptHead(worktree, ran.value.outcome, meta)
+      if (!head.ok) return refuse({ ...withSnapshot, artifactRefs: runRefs }, head.error)
+      const settlesWith =
+        head.value === undefined
+          ? {}
+          : { headSha: head.value, worktree: Object.freeze({ ...worktree, headSha: head.value }) }
+      const verdicts = await gateVerdictsFor(attempt, worktree, head.value, ran.value.outcome, meta)
       if (!verdicts.ok) {
         // The verdicts written before the judgement are still this attempt's
         // evidence, so the report of the failed attempt names them too.
         const written = verdicts.error.details?.['artifactRefs'] as readonly ArtifactRef[] | undefined
-        return refuse({ ...withSnapshot, artifactRefs: Object.freeze([...runRefs, ...(written ?? [])]) }, verdicts.error)
+        return refuse(
+          { ...withSnapshot, ...settlesWith, artifactRefs: Object.freeze([...runRefs, ...(written ?? [])]) },
+          verdicts.error,
+        )
       }
       return settle({
         ...withSnapshot,
+        ...settlesWith,
         artifactRefs: Object.freeze([...runRefs, ...verdicts.value]),
         outcome: ran.value.outcome,
         ...(sessionId === undefined ? {} : { sessionId }),
@@ -1098,15 +1205,26 @@ export function createWorker(deps: WorkerDeps): Worker {
       const sessionId = ran.value.sessionId
       const reason = ran.value.reason
       // An adopted attempt answers for its gates exactly like a fresh run: a
-      // restart that skipped verification would let a crash launder a review.
+      // restart that skipped verification would let a crash launder a review. Its
+      // head is read the same way, from the checkout the restart adopted (`R-73`).
       const runRefs = Object.freeze([snapshot.value, ...ran.value.artifactRefs])
-      const verdicts = await gateVerdictsFor(attempt, worktree, ran.value.outcome, meta)
+      const head = await attemptHead(worktree, ran.value.outcome, meta)
+      if (!head.ok) return refuse({ ...withSnapshot, artifactRefs: runRefs }, head.error)
+      const settlesWith =
+        head.value === undefined
+          ? {}
+          : { headSha: head.value, worktree: Object.freeze({ ...worktree, headSha: head.value }) }
+      const verdicts = await gateVerdictsFor(attempt, worktree, head.value, ran.value.outcome, meta)
       if (!verdicts.ok) {
         const written = verdicts.error.details?.['artifactRefs'] as readonly ArtifactRef[] | undefined
-        return refuse({ ...withSnapshot, artifactRefs: Object.freeze([...runRefs, ...(written ?? [])]) }, verdicts.error)
+        return refuse(
+          { ...withSnapshot, ...settlesWith, artifactRefs: Object.freeze([...runRefs, ...(written ?? [])]) },
+          verdicts.error,
+        )
       }
       return settle({
         ...withSnapshot,
+        ...settlesWith,
         artifactRefs: Object.freeze([...runRefs, ...verdicts.value]),
         outcome: ran.value.outcome,
         ...(sessionId === undefined ? {} : { sessionId }),

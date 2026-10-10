@@ -196,6 +196,32 @@ export interface TaskTransitionCommand {
   readonly expectedAssignee?: string
 }
 
+/**
+ * Command that records the attempt owning a task, without moving it (`R-76`).
+ *
+ * The binding is MyWork's own fact, not a state: a task in `assigned` or
+ * `executing` must hold the attempt that owns it (`core/src/task.ts:147-154`),
+ * and no state move can carry it (see {@link TaskGraphPort.bindAttempt}).
+ */
+export interface TaskAttemptBindingCommand {
+  /** Task the attempt owns. */
+  readonly id: TaskId
+  /** Attempt that owns it, as the claim saga derived it. */
+  readonly attemptId: AttemptId
+  /**
+   * Revision the caller observed on the task it is binding. A backend that
+   * enforces the guard refuses with `STALE_REVISION` instead of silently
+   * overwriting a binding written by a saga that has since been superseded.
+   *
+   * The caller passes the revision the move into the attempt-holding state
+   * returned — **not** the revision the saga started from: a late saga must not
+   * re-bind a task another saga has already taken over.
+   */
+  readonly expectedRevision?: Revision
+  /** Operation identity carried through the cross-store saga (§9). */
+  readonly meta: OperationMeta
+}
+
 /** What one plan mutation asks the graph to do (§10.2). */
 export interface PlanMutationCommand {
   /** Plan revision the mutation was computed against; a mismatch is `STALE_REVISION`. */
@@ -372,6 +398,27 @@ export interface TaskGraphPort {
    * @throws never; a stale revision or an illegal move is a typed failure.
    */
   transition(command: TaskTransitionCommand): Promise<Task>
+  /**
+   * Record which attempt owns a task, without changing its state.
+   *
+   * The fact is MyWork's own: the attempt is created by the claim saga and its id
+   * is derived from the operation (`execution/src/service.ts:513`). A state move
+   * cannot carry it — `applyTaskTransition` checks the invariants of the incoming
+   * task (`core/src/task.ts:263`) before it reads a binding from the command
+   * (`:275`), so a field on `transition` would be read too late.
+   *
+   * A graph that cannot store the binding must **refuse with a typed failure**
+   * rather than accept and drop it. A backend that offers no such operation at
+   * all is answered by the composition as `ADAPTER_UNAVAILABLE` with
+   * `details.reason === 'binding-unsupported'`, so a caller never probes for the
+   * method: a forwarding `Proxy` answers a function for every property, which
+   * makes a `typeof` test vacuous. The claim saga therefore always calls this
+   * operation and records whether it applied.
+   * @param command - task, the attempt that owns it, the revision it observed,
+   * and operation identity.
+   * @throws never; a refusal is a typed failure.
+   */
+  bindAttempt?(command: TaskAttemptBindingCommand): Promise<Task>
   /**
    * Edges of one task, or of the whole graph when no id is given.
    * @param id - optional task to narrow to.

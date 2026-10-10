@@ -38,19 +38,20 @@
  *   attempt, the review path creates the claim, and the integrator creates its
  *   ledger row.
  *
- * ## What this suite cannot reach, and how it is honest about it
+ * ## What this suite reaches, and how it is honest about it
  *
  * `MyWorkApplication` publishes the review path and the integrator as **snapshots**
- * (`composed`/`missing`/`entries`/`stats`) and no verbs: `reviewLaunch.rule` and
- * `IntegrationComposition.integrate` have no caller inside the composition
- * (`grep 'integrate\\(' packages/controller/src`). A verdict and an integration are
- * therefore the *deployment's* calls, and this suite makes them the way `app.ts`
- * makes them — `createReviewLaunch` and `createIntegrationComposition`, the same
- * production factories, over the composition's own store, graph, gate artifacts and
- * clock. Everything downstream of those calls is durable and shared, so the
+ * (`composed`/`missing`/`entries`/`stats`) and, since `R-77`, as **verbs** —
+ * `reviewPath.rule`, `integration.integrate`, `integration.finalize` — each
+ * delegating to the composed subsystem, so "the composition has no verb for this" is
+ * no longer true of a deployment. This suite still rules and integrates through the
+ * same production factories `app.ts` itself uses (`createReviewLaunch`,
+ * `createIntegrationComposition`), over the composition's own store, graph, gate
+ * artifacts and clock; the end-to-end gate is where the application's own surface is
+ * exercised. Everything downstream of those calls is durable and shared, so the
  * assertions below are about one run, not about two harnesses.
  *
- * ## The two defects this suite keeps visible
+ * ## The defect this suite keeps visible, and the one it now closes
  *
  * - **`R-73`** — an attempt's head is never recorded, so its gates pin the base
  *   commit (`worker.ts:395`: `registration.headSha ?? registration.baseSha`). The
@@ -58,11 +59,12 @@
  *   is what a deployment can honestly do today; the drift scenario states the
  *   consequence instead of hiding it: a checkout that moved produces verdicts about
  *   another head, and the admission refuses them (`head-moved` block).
- * - **`R-76`** — a task in `assigned` must hold the attempt that owns it
- *   (`core/task.ts:147-154`), and `TaskGraphPort.transition` has no field to tell a
- *   graph so. The walk to `awaiting-review` therefore needs a graph that records
- *   the binding itself; the second test pins the other half — a graph that does not
- *   is refused with `TASK_CONFLICT`, and no review is queued.
+ * - **`R-76` is closed** — a task in `assigned` must hold the attempt that owns it
+ *   (`core/task.ts:147-154`), and a state move cannot carry that fact, so the claim
+ *   saga writes it through the port's own `bindAttempt` operation. The fixture below
+ *   records only what it is told — it never derives an attempt id — and the second
+ *   test pins the other half: a port that cannot store the binding is refused
+ *   `TASK_CONFLICT` on the first move out of `assigned`, and no review is queued.
  */
 
 import assert from 'node:assert/strict'
@@ -374,16 +376,17 @@ async function preparedHome(clock, instanceId) {
  * walk the composition performs is a walk the domain allows. The journal of
  * *applied* edges is what makes "no attempt ever writes `done`" measurable.
  *
- * `coherentGraph` is the `R-76` knob. The domain holds an attempt for every task in
- * `assigned` (`core/task.ts:147-154`), and nothing can tell a `TaskGraphPort` which
- * attempt that is; a **coherent** graph therefore records the saga's own
- * derivation (`execution/src/service.ts:513`), and a deployment whose backend does
- * not (`beads-adapter` maps statuses only) is the negative control of the second
- * test.
- * @param options - `coherentGraph: false` models a graph that records no binding.
+ * `withBinding: false` is the `R-76` knob. The binding is MyWork's own fact and a
+ * state move cannot carry it (`core/task.ts:263` checks the invariants of the
+ * incoming task before `:275` reads a binding from the command), so the saga writes
+ * it through the port's own `bindAttempt` operation. This fixture therefore records
+ * **only what it is told** — it never derives an attempt id from the operation — and
+ * a port built without that operation models a backend that cannot store the fact at
+ * all, which is the negative control of the second test.
+ * @param options - `withBinding: false` models a port without the operation.
  */
 function graphFixture(options = {}) {
-  const coherent = options.coherentGraph !== false
+  const records = options.withBinding !== false
   const tasks = new Map([[
     'T-1',
     {
@@ -397,64 +400,86 @@ function graphFixture(options = {}) {
     },
   ]])
   const edges = []
+  const bindings = []
+  const port = {
+    capabilities: async () => ({
+      adapterId: 'w-e2e-graph',
+      contractVersion: 'taskgraph/v1',
+      capabilities: {},
+      source: 'declared',
+    }),
+    get: async id => {
+      const task = tasks.get(id)
+      if (task === undefined) throw new core.MyWorkError('TASK_CONFLICT', `no task "${id}"`)
+      return Object.freeze({ ...task })
+    },
+    ready: async () => (tasks.get('T-1').state === 'ready' ? [Object.freeze({ id: 'T-1' })] : []),
+    blocked: async () => [],
+    claim: async () => Object.freeze({ won: true }),
+    transition: async command => {
+      const task = tasks.get(command.id)
+      if (task === undefined) throw new core.MyWorkError('TASK_CONFLICT', `no task "${command.id}"`)
+      if (command.expectedRevision !== undefined && command.expectedRevision !== task.revision) {
+        throw new core.MyWorkError(
+          'STALE_REVISION',
+          `task "${command.id}" is at revision ${task.revision}, not ${command.expectedRevision}`,
+        )
+      }
+      if (!core.canTransitionTask(task.state, command.to)) {
+        throw new core.MyWorkError('TASK_CONFLICT', `the graph refuses "${task.state}" -> "${command.to}"`)
+      }
+      const edge = Object.freeze({
+        id: command.id,
+        from: task.state,
+        to: command.to,
+        operationId: command.meta?.operationId ?? '',
+      })
+      edges.push(edge)
+      const next = { ...task, state: command.to, revision: task.revision + 1 }
+      // A state move carries a state, never the attempt that owns it. The binding
+      // is therefore dropped on the way **out** of the state that runs an attempt
+      // — a task in `awaiting-review` holding one would be refused by the domain
+      // itself — and it is never invented on the way in.
+      if (command.to !== 'executing') delete next.activeAttemptId
+      tasks.set(command.id, next)
+      return Object.freeze({ ...next })
+    },
+    dependencies: async () => [],
+    mutatePlan: async () => ({
+      mode: 'atomic',
+      created: {},
+      addedDependencies: [],
+      removedDependencies: [],
+    }),
+    doctor: async () => [],
+  }
+  if (records) {
+    port.bindAttempt = async command => {
+      const task = tasks.get(command.id)
+      if (task === undefined) throw new core.MyWorkError('TASK_CONFLICT', `no task "${command.id}"`)
+      if (command.expectedRevision !== undefined && command.expectedRevision !== task.revision) {
+        throw new core.MyWorkError(
+          'STALE_REVISION',
+          `task "${command.id}" is at revision ${task.revision}, not ${command.expectedRevision}`,
+        )
+      }
+      // Exactly the attempt it was handed, under the id the caller derived: an
+      // adapter that computed `attempt-<operationId>` itself would be the rejected
+      // form, and would hide whether the saga ever spoke.
+      bindings.push(Object.freeze({ id: command.id, attemptId: command.attemptId }))
+      const next = { ...task, activeAttemptId: command.attemptId, revision: task.revision + 1 }
+      tasks.set(command.id, next)
+      return Object.freeze({ ...next })
+    }
+  }
   return {
     tasks,
     task: () => Object.freeze({ ...tasks.get('T-1') }),
     /** The applied edges, as `from->to`, which is the journal every check reads. */
     journal: () => edges.map(edge => `${edge.from}->${edge.to}`),
-    port: {
-      capabilities: async () => ({
-        adapterId: 'w-e2e-graph',
-        contractVersion: 'taskgraph/v1',
-        capabilities: {},
-        source: 'declared',
-      }),
-      get: async id => {
-        const task = tasks.get(id)
-        if (task === undefined) throw new core.MyWorkError('TASK_CONFLICT', `no task "${id}"`)
-        return Object.freeze({ ...task })
-      },
-      ready: async () => (tasks.get('T-1').state === 'ready' ? [Object.freeze({ id: 'T-1' })] : []),
-      blocked: async () => [],
-      claim: async () => Object.freeze({ won: true }),
-      transition: async command => {
-        const task = tasks.get(command.id)
-        if (task === undefined) throw new core.MyWorkError('TASK_CONFLICT', `no task "${command.id}"`)
-        if (command.expectedRevision !== undefined && command.expectedRevision !== task.revision) {
-          throw new core.MyWorkError(
-            'STALE_REVISION',
-            `task "${command.id}" is at revision ${task.revision}, not ${command.expectedRevision}`,
-          )
-        }
-        if (!core.canTransitionTask(task.state, command.to)) {
-          throw new core.MyWorkError('TASK_CONFLICT', `the graph refuses "${task.state}" -> "${command.to}"`)
-        }
-        const edge = Object.freeze({
-          id: command.id,
-          from: task.state,
-          to: command.to,
-          operationId: command.meta?.operationId ?? '',
-        })
-        edges.push(edge)
-        const next = { ...task, state: command.to, revision: task.revision + 1 }
-        if (command.to === 'assigned') {
-          if (coherent) next.activeAttemptId = `attempt-${command.meta.operationId}`
-          else delete next.activeAttemptId
-        } else if (command.to !== 'executing') {
-          delete next.activeAttemptId
-        }
-        tasks.set(command.id, next)
-        return Object.freeze({ ...next })
-      },
-      dependencies: async () => [],
-      mutatePlan: async () => ({
-        mode: 'atomic',
-        created: {},
-        addedDependencies: [],
-        removedDependencies: [],
-      }),
-      doctor: async () => [],
-    },
+    /** The bindings the port was asked to record, as `<id>:<attemptId>`, in order. */
+    bindings: () => bindings.map(entry => `${entry.id}:${entry.attemptId}`),
+    port,
   }
 }
 
@@ -672,10 +697,11 @@ function attentionWriter() {
 /**
  * Everything one scenario composes over, except the application itself.
  *
- * @param options - `gatePolicy` (`green`/`red`/`none`), `coherentGraph`,
- *   `attemptHead` (the checkout's head), `conflict` (a landing that conflicts),
- *   `evidenceHeadFromGit` (whether the evidence seam names the checkout's head, as
- *   a deployment does, or the head the gate verdicts answered about).
+ * @param options - `gatePolicy` (`green`/`red`/`none`), `withBinding` (false for a
+ *   port without the `bindAttempt` operation), `attemptHead` (the checkout's head),
+ *   `conflict` (a landing that conflicts), `evidenceHeadFromGit` (whether the
+ *   evidence seam names the checkout's head, as a deployment does, or the head the
+ *   gate verdicts answered about).
  */
 function fixture(options = {}) {
   const dir = tempDir()
@@ -989,6 +1015,14 @@ test('one decision runs one attempt, walks T-1 to awaiting-review, and queues a 
     ['ready->assigned', 'assigned->executing', 'executing->awaiting-review'],
     'the saga projected the claim, and the review path walked the two hops the caller layer owns',
   )
+  // The hop out of `assigned` is the one `R-76` blocked, and the fixture no longer
+  // invents the fact that unblocks it: the port was *told* the attempt, under the id
+  // the saga derived, and recorded exactly that.
+  assert.deepEqual(
+    pieces.graph.bindings(),
+    [`T-1:${ATTEMPT_ID}`],
+    "the binding the walk needs was written by the saga, through the port's own operation",
+  )
   assert.equal(pieces.graph.task().state, 'awaiting-review')
   assert.equal(
     pieces.graph.journal().some(edge => edge.endsWith('->done')),
@@ -1058,17 +1092,37 @@ test('one decision runs one attempt, walks T-1 to awaiting-review, and queues a 
   )
 })
 
-test('a graph that records no attempt binding cannot be walked out of assigned, and queues no review', async () => {
+test('a port without the binding operation cannot be walked out of assigned, and queues no review', async () => {
   assertScratchHome()
-  // `R-76`, pinned as the typed refusal it is: the domain holds an attempt for a
-  // task in `assigned` (`core/task.ts:147-154`), and `TaskGraphPort.transition`
-  // carries no field that could tell a backend one. A deployment whose graph does
-  // not record the binding itself — the Beads adapter maps statuses only — cannot
-  // reach `awaiting-review` at all.
-  const { pieces, app } = await startScenario('w-e2e-incoherent', { coherentGraph: false })
+  // `R-76`'s other half, pinned as the typed refusal it is. The domain holds an
+  // attempt for a task in `assigned` (`core/task.ts:147-154`) and a state move cannot
+  // carry the fact, so a graph that offers no `bindAttempt` leaves the task holding an
+  // attempt it does not name — and the first move out of that state is refused. The
+  // port here is the ordinary object from the fixture with the operation left out,
+  // which is what "this backend cannot store a binding" actually looks like; the saga
+  // still reaches it and records `binding: failed:...` on its own step.
+  //
+  // The *reason* is part of the pin on purpose (F2 of the step's review). A
+  // composition that stopped wrapping the graph would reach the same
+  // `ADAPTER_UNAVAILABLE` through the raw forwarding proxy, so the code alone
+  // cannot tell the deployment's explicit decision from an accident — the reason
+  // can, and this line is what makes the wrapper's contribution regression-proof.
+  const { pieces, app } = await startScenario('w-e2e-unbound', { withBinding: false })
 
   assert.equal(app.attempts.entries().at(-1).outcome, 'launched', 'the attempt itself ran and settled')
   assert.equal(attemptOf(app, ATTEMPT_ID).state, 'completed')
+  assert.deepEqual(pieces.graph.bindings(), [], 'nothing was bound, because nothing could be')
+  assert.deepEqual(
+    rawRows(app, 'SELECT seq, kind, state, detail FROM claim_step WHERE operation_id = ? ORDER BY seq', OPERATION_ID),
+    [
+      { seq: 1, kind: 'intent', state: 'applied', detail: null },
+      { seq: 2, kind: 'claim', state: 'applied', detail: null },
+      { seq: 3, kind: 'attempt', state: 'applied', detail: null },
+      { seq: 4, kind: 'projection', state: 'applied', detail: 'binding: failed:ADAPTER_UNAVAILABLE:binding-unsupported' },
+      { seq: 5, kind: 'complete', state: 'applied', detail: 'settled as completed' },
+    ],
+    'the saga finished, and the failure it could not fix is durable rather than thrown',
+  )
 
   const refused = app.reviewPath.entries().at(-1)
   assert.equal(refused.outcome, 'refused', `the walk was refused: ${JSON.stringify(refused)}`)

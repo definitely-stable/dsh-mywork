@@ -1486,3 +1486,124 @@ test('the events journal is read by cursor and advances (real bd)', { skip: !HAS
   assert.ok(second.events.length >= 1, 'the update must be journalled')
   assert.ok(second.cursor.seq > head)
 })
+
+// ---------------------------------------------------------------------------
+// §12 The attempt binding, against the real backend (`R-76`, ADR-035)
+// ---------------------------------------------------------------------------
+
+/**
+ * The reserved metadata key, spelled here on purpose.
+ *
+ * It is the contract with the backend, so it is pinned where a rename would be
+ * visible rather than imported from the adapter and followed silently: ADR-035
+ * names it, the adapter declares it once, and this literal is the third place.
+ */
+const BINDING_KEY = 'mw.active_attempt'
+
+/** The metadata document `bd show --json` reports for one issue, or `{}`. */
+function metadataOf(dir, id) {
+  const shown = bd(dir, ['show', id, '--json'])
+  assert.equal(shown.code, 0, `bd show failed: ${shown.stderr}`)
+  return JSON.parse(shown.stdout)[0]?.metadata ?? {}
+}
+
+test('the attempt binding round-trips through real metadata and survives a state move (real bd)', { skip: !HAS_BD }, async () => {
+  const dir = makeRealWorkspace()
+  const adapter = realAdapter(dir)
+  const id = createTask(dir, 'bind me', 'open')
+
+  // `ready` holds no attempt, so it must report none.
+  const ready = await adapter.get(id)
+  assert.equal(ready.state, 'ready')
+  assert.equal('activeAttemptId' in ready, false)
+
+  // The move into `assigned` cannot carry the binding (`R-76`), and this backend
+  // shows exactly why the negative control of the domain is real: the status the
+  // move writes (`in_progress`) reads back as a state that *requires* an attempt,
+  // and there is none yet.
+  const assigned = await adapter.transition({ id, to: 'assigned', expectedRevision: ready.revision, meta: meta() })
+  assert.equal(assigned.state, 'executing', 'in_progress reads back as the state that runs an attempt')
+  assert.equal('activeAttemptId' in assigned, false, 'the state move carried no binding')
+
+  // The saga's own operation is what records it, under the reserved key.
+  const bound = await adapter.bindAttempt({
+    id,
+    attemptId: 'attempt-op-1',
+    expectedRevision: assigned.revision,
+    meta: meta(),
+  })
+  assert.equal(bound.activeAttemptId, 'attempt-op-1')
+  assert.deepEqual(metadataOf(dir, id), { [BINDING_KEY]: 'attempt-op-1' })
+  assert.equal((await adapter.get(id)).activeAttemptId, 'attempt-op-1', 'and the read agrees')
+
+  // The half that matters for the review path: the key is **not** cleared by a
+  // state move, so the task still carries it after leaving the attempt-holding
+  // state — and the adapter must not report it there, or the domain would refuse
+  // every move out of review.
+  const awaiting = await adapter.transition({
+    id,
+    to: 'awaiting-review',
+    expectedRevision: bound.revision,
+    meta: meta(),
+  })
+  assert.equal(awaiting.state, 'reviewing')
+  assert.equal('activeAttemptId' in awaiting, false, 'a state that runs no attempt reports none')
+  assert.deepEqual(
+    metadataOf(dir, id),
+    { [BINDING_KEY]: 'attempt-op-1' },
+    'the key survives the move, which is why the reader has to decide',
+  )
+  // The read task is coherent, so the review can be approved.
+  const approved = core.transitionTask(
+    awaiting,
+    { to: 'approved', expectedRevision: awaiting.revision, at: 1_000 },
+    meta(),
+  )
+  assert.equal(approved.ok, true, approved.ok ? '' : `${approved.error.code}: ${approved.error.message}`)
+})
+
+test('a stale revision is refused and writes nothing, and a task with no attempt is refused (real bd)', { skip: !HAS_BD }, async () => {
+  const dir = makeRealWorkspace()
+  const adapter = realAdapter(dir)
+  const id = createTask(dir, 'guarded bind', 'open')
+
+  // A task in `ready` runs no attempt, so a binding on it would be a fact the
+  // domain forbids: the writer refuses rather than creating one.
+  const ready = await adapter.get(id)
+  await assert.rejects(
+    () => adapter.bindAttempt({ id, attemptId: 'attempt-op-1', expectedRevision: ready.revision, meta: meta() }),
+    error => {
+      assert.equal(error.code, 'TASK_CONFLICT')
+      return true
+    },
+  )
+  assert.deepEqual(metadataOf(dir, id), {}, 'the refusal wrote nothing')
+
+  const assigned = await adapter.transition({ id, to: 'assigned', expectedRevision: ready.revision, meta: meta() })
+  // The stale revision is the one observed **before** the move — the state a
+  // superseded saga is left holding. `assigned.revision - 1` would prove nothing:
+  // Dolt revisions are int64 and the adapter clamps them into a float, so above
+  // 2^53 the subtraction is a no-op and the guard would be tested with the value
+  // it is meant to accept.
+  assert.notEqual(assigned.revision, ready.revision, 'the move changed the revision the guard speaks about')
+  await assert.rejects(
+    () => adapter.bindAttempt({ id, attemptId: 'attempt-op-1', expectedRevision: ready.revision, meta: meta() }),
+    error => {
+      assert.equal(error.code, 'STALE_REVISION')
+      assert.equal(error.details.expected, ready.revision)
+      assert.equal(error.details.actual, assigned.revision)
+      return true
+    },
+  )
+  assert.deepEqual(metadataOf(dir, id), {}, 'a stale guard writes nothing either')
+
+  // And the write that does hold is the only one issued: a single guarded
+  // single-issue update, never a batch (ADR024).
+  const bound = await adapter.bindAttempt({
+    id,
+    attemptId: 'attempt-op-1',
+    expectedRevision: assigned.revision,
+    meta: meta(),
+  })
+  assert.equal(bound.activeAttemptId, 'attempt-op-1')
+})

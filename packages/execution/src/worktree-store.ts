@@ -149,11 +149,19 @@ export function readAttemptWorktree(executor: SqlExecutor, attemptId: AttemptId)
  * statement that writes the head: a row with a head but no settlement would say
  * the attempt is still running, and one with a settlement but no head would leave
  * §19's "head after the work" unanswerable.
+ *
+ * Since `R-73` the worker is the production caller: it reads the head once, before
+ * the gates are asked, and hands that same SHA here in the transaction of the
+ * attempt's completion (`execution/src/worker.ts`, `settle`). Nothing writes a head
+ * before the attempt has reached a terminal state, so a `head_sha` that is `NULL`
+ * keeps meaning "not settled", and the guard below is what makes a repeated
+ * settlement a compare-and-set instead of a rewrite of a recorded fact.
  * @param executor - transaction to write through.
  * @param attemptId - attempt to settle.
  * @param headSha - head commit the worktree is on, as 40 lowercase hex characters.
  * @param at - clock reading of the settlement.
- * @returns whether this caller settled the binding; `false` means it was already settled.
+ * @returns whether this caller settled the binding; `false` means it was already
+ * settled, or that the attempt holds no binding row at all.
  */
 export function settleAttemptWorktree(
   executor: SqlExecutor,

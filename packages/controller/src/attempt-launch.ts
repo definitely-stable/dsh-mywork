@@ -39,18 +39,18 @@
  * (§15). That record is a statement about the session's owner, not a second
  * scheduler.
  *
- * **What this module does not do**, stated here because a reader will look for
- * it: it does not freeze the attempt's revisions from a plan (the durable
- * `attempt` row carries none — §35's freeze is `E-09`'s, and the falsification of
- * this step's design found the row is not the shape the first draft assumed). It
- * freezes what the deployment declares *now*, at launch, and says so in
- * {@link frozenRevisionsOf}; the plan-side families (`workflow`, `config`) have
- * no source here and are left to the context fabric.
+ * **What this module does not do**, stated here because a reader will look for it: it
+ * does not freeze the attempt's revisions from a plan (the durable `attempt` row
+ * carries none — §35's freeze is `E-09`'s, and the falsification of this step's design
+ * found the row is not the shape the first draft assumed). It freezes what the
+ * deployment declares *now*, at launch, and says so in {@link frozenRevisionsOf}; the
+ * plan-side families (`workflow`, `config`) have no source here and are left to the context fabric.
  * @module
  */
 
 import {
   ATTEMPT_TERMINAL_STATES,
+  type ArtifactRef,
   type AttemptId,
   type AttemptRecord,
   type AttemptRunOutcomeKind,
@@ -124,6 +124,26 @@ export interface AttemptLaunchRecord {
   readonly reason: string
   /** §16.2 event the settlement produced, when the run reached a terminal state. */
   readonly event?: SchedulerEventType
+  /**
+   * The artifacts the run produced, verbatim (`R-74`).
+   *
+   * `AttemptRunReport.artifactRefs` (`contracts/src/attempt-run.ts:118`) as the
+   * worker assembled it — the frozen context snapshot, the `gate-result` records,
+   * and the worker's own report (`worker.ts:1018`, `:1028`). Carried by reference
+   * and neither filtered nor extended, because the defect this field closes is that
+   * a run's own evidence was unreachable outside the run: a second place that
+   * decided which of it mattered would be a second producer of the same fact, and
+   * the review path would be assembling a package out of that place rather than out
+   * of what happened.
+   *
+   * Absent when no report was reached — a launch that was refused, deferred or
+   * reused holds no references and says so by carrying none: an empty set would read
+   * as "the run produced nothing", which is a different statement from "nothing ran
+   * here". A report that carried none answers `[]`, and the review path treats both
+   * as "no references" and refuses rather than assembling a package from nothing
+   * (`review-launch.ts`, D6).
+   */
+  readonly artifactRefs?: readonly ArtifactRef[]
 }
 
 /** Whether this deployment could run the attempt a decision would create. */
@@ -586,7 +606,15 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
           }
         }
         if (report.reason !== undefined) reason = `${reason}: ${report.reason}`
-        return record({ ...base, outcome: 'launched', reason, ...(event === undefined ? {} : { event }) })
+        // The references travel out of the run as they came out of it: this record
+        // is the only way they reach the deployment's review path (R-74).
+        return record({
+          ...base,
+          outcome: 'launched',
+          reason,
+          ...(event === undefined ? {} : { event }),
+          artifactRefs: report.artifactRefs,
+        })
       } catch (error) {
         return record({
           ...base,

@@ -8,12 +8,20 @@
  * `<!-- generated:end -->` and are reproducible with this script, while every
  * manual section outside the markers is preserved byte for byte.
  *
- * `lastSyncedRevision` records the ledger revision the tables were built from.
- * Resolution order: `--revision`, then the Host board ledger when it is
- * readable, then `planRevision` from `tasks.json`. The revision stamp is
- * metadata, so `--check` compares the table body and reports a revision
- * mismatch separately instead of failing: a checkout without a Host ledger
- * (CI, a fresh clone) must not be reported as a broken index.
+ * `lastSyncedRevision` records the plan revision the tables were built from:
+ * `--revision`, then `tasks.json.planRevision`, then an explicitly requested
+ * `--board` revision. It used to prefer the Host board ledger, which made the
+ * stamp — and therefore the whole tracked file — depend on a counter that moves
+ * on the author's machine for reasons that have nothing to do with these tables
+ * (it read 325 while the board had already reached 341, with the 55 rows
+ * unchanged). The card definition that owns this artifact states the rule
+ * plainly: the stamp comes from the plan revision, not from a run or ledger
+ * counter (`30-CARD-EDITS.md` §4.2(2)), and a repeat run without a changed
+ * source must not rewrite the file (§4.2(1)).
+ *
+ * The stamp stays metadata: `--check` compares the table body and reports a
+ * revision mismatch separately instead of failing, so a stale stamp is a
+ * prompt to rebuild rather than a broken index.
  */
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -118,30 +126,25 @@ export function replaceGenerated(text, block) {
 
 /**
  * Resolve the revision recorded in the index.
- * @param {{ revision?: string, boardPath?: string, planRevision?: number }} options - explicit value, ledger path, fallback.
+ *
+ * `boardPath` is consulted only when it was requested explicitly, and only as a
+ * last resort before `'unknown'`: the tables are a projection of the plan
+ * export, so the plan revision is the honest stamp (`30-CARD-EDITS.md` §4.2(2)).
+ * @param {{ revision?: string, boardPath?: string, planRevision?: number }} options - explicit value, explicit ledger path, plan revision.
  * @returns {string | number} the revision to stamp.
  */
 export function resolveRevision(options = {}) {
   if (options.revision !== undefined) return options.revision
-  const boardPath = options.boardPath ?? defaultBoardPath()
-  if (boardPath !== undefined && existsSync(boardPath)) {
+  if (options.planRevision !== undefined) return options.planRevision
+  if (options.boardPath !== undefined && existsSync(options.boardPath)) {
     try {
-      const board = JSON.parse(readFileSync(boardPath, 'utf8'))
+      const board = JSON.parse(readFileSync(options.boardPath, 'utf8'))
       if (board.revision !== undefined) return board.revision
     } catch {
       // A corrupt ledger must not stop the index from being rebuilt.
     }
   }
-  return options.planRevision ?? 'unknown'
-}
-
-/**
- * The Host board ledger location, when this machine has one.
- * @returns {string | undefined} absolute path, or undefined off a user profile.
- */
-export function defaultBoardPath() {
-  const home = process.env.USERPROFILE ?? process.env.HOME
-  return home === undefined ? undefined : join(home, '.dsh', 'task-board', 'ledger-v2.json')
+  return 'unknown'
 }
 
 /**

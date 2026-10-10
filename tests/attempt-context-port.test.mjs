@@ -3,7 +3,7 @@
  *
  * `AttemptContextPort` (`packages/execution/src/worker.ts:126-165`) is the worker's
  * only door to §21's fabric, and the port in `packages/controller/src/attempt-context.ts`
- * is the deployment's side of it. Five properties are what this suite is for, and
+ * is the deployment's side of it. Six properties are what this suite is for, and
  * each of them is a refusal to lie:
  *
  * - **The snapshot is the contract's own.** Every assertion about the answer reads
@@ -15,9 +15,19 @@
  *   snapshot measured against a route nobody selected (§21.6, §29).
  * - **The revisions are the attempt's.** The `task` revision travels in the
  *   operation meta (`meta.expectedRevision` is the revision the admission observed,
- *   `packages/execution/src/worker.ts:184-185`), the rest come from the attempt's
- *   frozen families. A family the attempt did not freeze is named in the refusal;
- *   no number is minted to fill the hole.
+ *   `packages/execution/src/worker.ts:184-185`), the role, role-strategy, and
+ *   blueprint revisions come from the attempt's frozen families. A family the
+ *   attempt did not freeze is named in the refusal; no number is minted to fill
+ *   the hole.
+ * - **The `workflow` revision is the applied configuration layer's.** Nothing in
+ *   this deployment freezes a `workflow` family (`frozenRevisionsOf`,
+ *   `packages/controller/src/attempt-launch.ts:257-264`), so the port takes the
+ *   number from `ResolvedWorkspaceConfig.layerRevisions['workflow']` — a resolution
+ *   the test builds with the real resolver rather than a literal. The provenance is
+ *   what is asserted: the snapshot's number equals the resolution's own published
+ *   layer revision, follows the layer when the layer moves, ignores a `workflow`
+ *   counter in `request.frozen`, and is refused rather than minted when the
+ *   deployment composed no resolution.
  * - **An empty discovery is named, not hidden.** With no provider answering, the
  *   fabric materializes an empty snapshot and the test says so in words: the port
  *   reports "no provider answered" as empty item and provenance lists, never as a
@@ -93,9 +103,43 @@ function attemptRequest(overrides = {}) {
     taskId: 'T-1',
     workspaceId: 'W-1',
     worktreePath: 'H:/tmp/attempt-1',
-    frozen: { workflow: 1, role: 4, 'agent-blueprint': 17, config: 2 },
+    // The families this deployment actually freezes: `frozenRevisionsOf` writes
+    // role, role-strategy, and agent-blueprint (`attempt-launch.ts:257-264`), and
+    // the `config` family its callers add. No `workflow` family — that revision is
+    // the resolved configuration's (W-CTX, `R-70`).
+    frozen: { role: 4, 'agent-blueprint': 17, config: 2 },
     ...overrides,
   }
+}
+
+/** A real §6.3 resolution of the attempt's workspace, resolved by the canon resolver. */
+function resolveWorkspace(layers) {
+  const resolved = core.resolveWorkspaceConfig(
+    {
+      workspaceId: 'W-1',
+      mode: 'inherit',
+      layers,
+      revisions: core.createConfigRevisionRegistry(),
+    },
+    operationMeta(),
+  )
+  assert.equal(resolved.ok, true, `the fixture resolution must succeed: ${resolved.ok ? '' : resolved.error.message}`)
+  return resolved.value
+}
+
+/** The resolution of a workspace whose applied `workflow` layer carries this revision. */
+function workspaceConfig(workflowLayerRevision) {
+  return resolveWorkspace([
+    { layer: 'workflow', revision: workflowLayerRevision, values: { workflowId: 'wf-1' } },
+  ])
+}
+
+/**
+ * One applied layer that is not the `workflow` layer: a real resolution that names
+ * no workflow revision at all.
+ */
+function workspaceConfigWithoutWorkflowLayer() {
+  return resolveWorkspace([{ layer: 'workspace', revision: 6, values: { blueprints: { 'bp-1': 3 } } }])
 }
 
 /**
@@ -206,10 +250,12 @@ test('a deployment that names no route is refused, not answered with an invented
 // The revisions are the attempt's
 // ---------------------------------------------------------------------------
 
-test('a frozen set that cannot name the snapshot’s revisions is refused, naming every family it lacks', async () => {
-  // Exactly the set the attempt fixtures freeze (`tests/attempt-revisions.test.mjs:258`):
-  // config, role, and blueprint. The fabric's snapshot also needs the workflow
-  // definition, which that admission never froze.
+test('a deployment that names no workflow revision is refused, naming every family it lacks', async () => {
+  // Exactly the set the attempt fixtures freeze (`tests/attempt-revisions.test.mjs:258`,
+  // `frozenRevisionsOf` in `attempt-launch.ts:257-264`): config, role, and blueprint.
+  // The snapshot also needs a workflow revision, and this deployment composes no
+  // resolved configuration, so the port has no source for it — the gap is named
+  // instead of filled (`R-70`).
   const port = createAttemptContextPort({ route: routeProvenance(), clock: fakeClock().port })
 
   const result = await port.materialize(
@@ -221,6 +267,8 @@ test('a frozen set that cannot name the snapshot’s revisions is refused, namin
   assert.equal(error.code, 'CONTRACT_MISMATCH')
   assert.deepEqual(error.details.missing, ['workflow'], 'the family it lacks is named, and only it')
   assert.match(error.message, /workflow/)
+  // The refusal carries the hole itself; a snapshot with a workflow of zero is the
+  // answer this port does not give (the case is proved in its own test below).
 
   // The same frozen set with a meta that names no task revision — the whole gap of
   // this seam today, stated in one answer instead of two attempts to guess it.
@@ -231,8 +279,45 @@ test('a frozen set that cannot name the snapshot’s revisions is refused, namin
   assert.deepEqual(refusal(both).details.missing, ['task', 'workflow'])
 })
 
-test('a meta that names no task revision is refused: the snapshot has no task revision to record', async () => {
+test('a workflow counter in the attempt’s frozen set is not a source', async () => {
+  // The frozen family is what the attempt's admission wrote, and this deployment
+  // writes no workflow into it — a number there is a decoy, not a revision of any
+  // applied layer. The port must not take it as one (`R-70`, §35).
   const port = createAttemptContextPort({ route: routeProvenance(), clock: fakeClock().port })
+
+  const result = await port.materialize(
+    attemptRequest({ frozen: { workflow: 12, role: 4, 'agent-blueprint': 17 } }),
+    operationMeta(),
+  )
+
+  const error = refusal(result)
+  assert.equal(error.code, 'CONTRACT_MISMATCH')
+  assert.deepEqual(error.details.missing, ['workflow'], 'the frozen decoy did not become the snapshot’s workflow')
+})
+
+test('a resolution that applied no workflow layer names no workflow revision, and no zero is minted', async () => {
+  const config = workspaceConfigWithoutWorkflowLayer()
+  assert.equal(config.layerRevisions.workflow, undefined, 'the fixture really applied no workflow layer')
+  assert.deepEqual(config.appliedLayers, ['workspace'], 'and it is a resolution that did apply a layer')
+  const port = createAttemptContextPort({
+    route: routeProvenance(),
+    clock: fakeClock().port,
+    workspaceConfig: config,
+  })
+
+  const result = await port.materialize(attemptRequest(), operationMeta())
+
+  const error = refusal(result)
+  assert.equal(error.code, 'CONTRACT_MISMATCH')
+  assert.deepEqual(error.details.missing, ['workflow'], 'an absent applied layer is a hole, and it is named')
+})
+
+test('a meta that names no task revision is refused: the snapshot has no task revision to record', async () => {
+  const port = createAttemptContextPort({
+    route: routeProvenance(),
+    clock: fakeClock().port,
+    workspaceConfig: workspaceConfig(4_242_001),
+  })
 
   const result = await port.materialize(attemptRequest(), operationMeta({ expectedRevision: undefined }))
 
@@ -242,12 +327,102 @@ test('a meta that names no task revision is refused: the snapshot has no task re
 })
 
 // ---------------------------------------------------------------------------
+// The workflow revision is the applied configuration layer's
+// ---------------------------------------------------------------------------
+
+test('the snapshot’s workflow revision is the applied workflow layer’s own revision', async () => {
+  // The resolution is built by the canon resolver, not by hand: the test can then
+  // compare the snapshot against the number the resolver itself published, so what
+  // is asserted is the *origin* of the value and not merely that a number arrived.
+  const config = workspaceConfig(4_242_001)
+  assert.equal(config.layerRevisions.workflow, 4_242_001, 'the applied layer document’s revision, as resolved')
+  assert.ok(config.appliedLayers.includes('workflow'), 'the layer the revision belongs to was applied (§6.3)')
+
+  const port = createAttemptContextPort({
+    route: routeProvenance(),
+    clock: fakeClock().port,
+    workspaceConfig: config,
+  })
+
+  const result = await port.materialize(attemptRequest(), operationMeta())
+
+  assert.equal(result.ok, true, result.ok ? '' : `${result.error.code}: ${result.error.message}`)
+  assert.equal(
+    result.value.revisions.workflow,
+    config.layerRevisions.workflow,
+    'the snapshot records the revision of the applied workflow configuration layer, nothing else',
+  )
+  assert.equal(result.value.revisions.workflow, 4_242_001)
+})
+
+test('the workflow revision follows the applied layer, so a fabricated constant cannot pass', async () => {
+  // Two resolutions of the same workspace with two different workflow layer
+  // revisions: the number the snapshot records moves with the layer. A port that
+  // hard-coded a revision (or read one from anywhere but the layer) would answer
+  // the same number twice, and this test would fail.
+  const firstConfig = workspaceConfig(4_242_001)
+  const secondConfig = workspaceConfig(4_242_777)
+  assert.notEqual(firstConfig.layerRevisions.workflow, secondConfig.layerRevisions.workflow)
+
+  const firstPort = createAttemptContextPort({
+    route: routeProvenance(),
+    clock: fakeClock().port,
+    workspaceConfig: firstConfig,
+  })
+  const secondPort = createAttemptContextPort({
+    route: routeProvenance(),
+    clock: fakeClock().port,
+    workspaceConfig: secondConfig,
+  })
+
+  const first = await firstPort.materialize(attemptRequest(), operationMeta())
+  const second = await secondPort.materialize(
+    attemptRequest({ attemptId: 'attempt-2', taskId: 'T-2' }),
+    operationMeta({ operationId: 'op-attempt-2' }),
+  )
+
+  assert.equal(first.ok, true, first.ok ? '' : `${first.error.code}: ${first.error.message}`)
+  assert.equal(second.ok, true, second.ok ? '' : `${second.error.code}: ${second.error.message}`)
+  assert.equal(first.value.revisions.workflow, 4_242_001)
+  assert.equal(second.value.revisions.workflow, 4_242_777, 'the applied layer moved, and the snapshot moved with it')
+  assert.notEqual(
+    first.value.revisions.workflow,
+    second.value.revisions.workflow,
+    'a constant would have answered the same number twice',
+  )
+})
+
+test('the frozen workflow family is ignored in favour of the applied layer, even when both are present', async () => {
+  const config = workspaceConfig(4_242_001)
+  const port = createAttemptContextPort({
+    route: routeProvenance(),
+    clock: fakeClock().port,
+    workspaceConfig: config,
+  })
+
+  const result = await port.materialize(
+    attemptRequest({ frozen: { workflow: 99, role: 4, 'agent-blueprint': 17 } }),
+    operationMeta(),
+  )
+
+  assert.equal(result.ok, true, result.ok ? '' : `${result.error.code}: ${result.error.message}`)
+  assert.equal(result.value.revisions.workflow, 4_242_001, 'the resolved layer is the source, not the frozen family')
+  assert.notEqual(result.value.revisions.workflow, 99, 'the decoy did not win')
+})
+
+// ---------------------------------------------------------------------------
 // The snapshot is the fabric's own, and an empty discovery is named
 // ---------------------------------------------------------------------------
 
-test('an attempt whose revisions are all frozen materializes the fabric’s snapshot, with no provider answering', async () => {
+test('an attempt whose revisions are all named materializes the fabric’s snapshot, with no provider answering', async () => {
   const clock = fakeClock(4_242)
-  const port = createAttemptContextPort({ route: routeProvenance(), clock: clock.port, discovery: undefined })
+  const config = workspaceConfig(4_242_001)
+  const port = createAttemptContextPort({
+    route: routeProvenance(),
+    clock: clock.port,
+    discovery: undefined,
+    workspaceConfig: config,
+  })
   const meta = operationMeta()
 
   const result = await port.materialize(attemptRequest(), meta)
@@ -274,9 +449,9 @@ test('an attempt whose revisions are all frozen materializes the fabric’s snap
     task: 7,
     role: 4,
     blueprint: 17,
-    workflow: 1,
+    workflow: config.layerRevisions.workflow,
     config: 2,
-  })
+  }, 'the quartet is complete, and its workflow member is the applied layer’s revision')
   assert.deepEqual(snapshot.skillRevisions, {})
   assert.deepEqual(snapshot.modelRoute, { provider: 'opencode-go', model: 'deepseek-v4.1-flash' })
   assert.equal(snapshot.modelRouteRole, 'preferred')
@@ -304,6 +479,7 @@ test('the tool surface, the policy, and the skill revisions the deployment names
     toolSurface: ['shell', 'read'],
     skillRevisions: { testing: 3 },
     policy: contracts.DEFAULT_CONTEXT_POLICY,
+    workspaceConfig: workspaceConfig(4_242_001),
   })
 
   const result = await port.materialize(attemptRequest(), operationMeta())
@@ -327,6 +503,7 @@ test('the same attempt materializes the same fingerprint and revision while the 
     clock: clock.port,
     registry,
     providers: [provider.binding],
+    workspaceConfig: workspaceConfig(4_242_001),
   })
   const request = attemptRequest()
   const meta = operationMeta()
@@ -347,11 +524,17 @@ test('the same attempt materializes the same fingerprint and revision while the 
 
 test('a second attempt is a second snapshot, and the registry mints it its own revision', async () => {
   const registry = core.createContextSnapshotRevisionRegistry()
-  const port = createAttemptContextPort({ route: routeProvenance(), clock: fakeClock().port, registry })
+  const config = workspaceConfig(4_242_001)
+  const port = createAttemptContextPort({
+    route: routeProvenance(),
+    clock: fakeClock().port,
+    registry,
+    workspaceConfig: config,
+  })
 
   const first = await port.materialize(attemptRequest(), operationMeta())
   const second = await port.materialize(
-    attemptRequest({ attemptId: 'attempt-2', taskId: 'T-2', frozen: { workflow: 2, role: 4, 'agent-blueprint': 18 } }),
+    attemptRequest({ attemptId: 'attempt-2', taskId: 'T-2', frozen: { role: 4, 'agent-blueprint': 18 } }),
     operationMeta({ operationId: 'op-attempt-2', expectedRevision: 9 }),
   )
 
@@ -359,7 +542,12 @@ test('a second attempt is a second snapshot, and the registry mints it its own r
   assert.equal(second.ok, true, second.ok ? '' : `${second.error.code}: ${second.error.message}`)
   assert.notEqual(second.value.fingerprint, first.value.fingerprint)
   assert.equal(second.value.revision, 2)
-  assert.deepEqual(second.value.revisions, { task: 9, role: 4, blueprint: 18, workflow: 2 })
+  assert.deepEqual(second.value.revisions, {
+    task: 9,
+    role: 4,
+    blueprint: 18,
+    workflow: config.layerRevisions.workflow,
+  })
   assert.equal(registry.size(), 2)
 })
 
@@ -373,6 +561,7 @@ test('a route that published no window is refused through the fabric’s own ref
     route: routeProvenance({ contextWindow: undefined }),
     clock: fakeClock().port,
     registry,
+    workspaceConfig: workspaceConfig(4_242_001),
   })
 
   const result = await port.materialize(attemptRequest(), operationMeta())
@@ -402,6 +591,12 @@ test('a malformed option fails at the composition root, not as a snapshot', () =
   assert.throws(() => createAttemptContextPort({ route: routeProvenance(), providers: 'canon' }), TypeError)
   assert.throws(() => createAttemptContextPort({ route: routeProvenance(), toolSurface: 'shell' }), TypeError)
   assert.throws(() => createAttemptContextPort({ route: 'opencode-go/flash' }), TypeError)
+  // A resolution that is not a resolution is the same class of mistake: the port
+  // must not read a workflow revision out of a string.
+  assert.throws(
+    () => createAttemptContextPort({ route: routeProvenance(), workspaceConfig: 'W-1' }),
+    TypeError,
+  )
 })
 
 // ---------------------------------------------------------------------------
@@ -440,6 +635,7 @@ test('the port discovers through the providers it was given, and records what th
     route: routeProvenance(),
     clock: fakeClock().port,
     providers: [provider.binding],
+    workspaceConfig: workspaceConfig(4_242_001),
   })
 
   const result = await port.materialize(attemptRequest(), operationMeta())

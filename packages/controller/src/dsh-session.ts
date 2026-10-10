@@ -26,6 +26,13 @@
  * the session is left in place as durable evidence. Nothing here disposes a
  * session.
  *
+ * How a prompt is delivered is decided here, not guessed (§36, MW-015 P21):
+ * whether it opens a queued turn or steers the turn that is already open is read
+ * from the live agent's own status, because the roster's single `running`
+ * boolean cannot tell "no turn is open" from "no agent serves this session", and
+ * a `steer` aimed at an idle driver *opens* a turn instead of joining one. A
+ * turn state the binding cannot observe is refused before anything is delivered.
+ *
  * A refusal says why it refused. Both ports answer with the adapter's transport
  * codes — unchanged, because callers already branch on them — and every refusal
  * that is about a session additionally names one of the four
@@ -235,6 +242,15 @@ export interface DshSessionController {
 /** One live agent, as far as a command needs to address it. */
 export interface DshAgent {
   readonly session: { readonly id: string }
+  /**
+   * The agent's observed turn lifecycle (DSH `core/agent/src/runtime-types.ts:109`).
+   *
+   * `idle` means no driver is active; `running` means a turn is open. The field
+   * is optional because the registry is described structurally: an agent that
+   * does not declare it leaves the turn state unobservable, and a delivery that
+   * cannot read it refuses instead of choosing a mode by guess (§36).
+   */
+  readonly status?: 'idle' | 'running'
 }
 
 /**
@@ -289,7 +305,14 @@ export interface DshSessionApi {
   readonly agents?: DshAgentRegistry
   /** The command runtime; absent when the profile mounts none. */
   readonly commands?: DshCommandRuntime
-  /** Mints the identity DSH stores on the accepted prompt message. */
+  /**
+   * Overrides the identity DSH stores on the accepted prompt message.
+   *
+   * Absent by default: the binding derives the identity from the run it is
+   * delivering, so a repeated delivery reaches the platform under the identity it
+   * already admitted (see {@link DshAgentRuntime}). A caller that needs
+   * identities of its own supplies this factory instead.
+   */
   readonly mintRequestId?: () => string
 }
 
@@ -302,8 +325,21 @@ export interface DshSessionApi {
  */
 const NEVER_ABORTED = new AbortController().signal
 
-/** Prefix every prompt identity this binding mints carries. */
+/** Prefix every prompt identity this binding derives or mints carries. */
 export const DSH_REQUEST_ID_PREFIX = 'dsh-mywork-'
+
+/**
+ * The cause a refused delivery names when it could not establish the turn state.
+ *
+ * Deliberately **not** a §42 `MyWorkErrorCode` and not a
+ * {@link SessionRefusalReason}: the session vocabulary is closed at four causes
+ * (`contracts/src/session.ts:978-1003`) and the canonical code set is closed
+ * with it, so a fifth entry is not this binding's to allocate. The refusal is the
+ * existing `runtime-unavailable` — `ADAPTER_UNAVAILABLE` — and this value travels
+ * in its `details.reason`, which is where the boundary is named rather than
+ * hidden.
+ */
+export const DSH_TURN_STATE_UNKNOWN = 'TURN_STATE_UNKNOWN'
 
 /**
  * The adapter code each refusal keeps.
@@ -344,14 +380,29 @@ export class DshSessionRefusal extends AdapterError {
   readonly refusalCode: MyWorkErrorCode
 
   /**
+   * Structured context carried beside the code and the reason.
+   *
+   * A refusal that names its cause in a sentence is still a sentence: a caller
+   * that has to branch — most of all on the turn state a delivery could not
+   * establish — reads the machine-readable cause here instead of parsing the
+   * message. Nothing but plain data may travel in it.
+   */
+  readonly details: Readonly<Record<string, unknown>>
+
+  /**
    * @param reason - the cause, as the contract names it.
    * @param message - human-readable detail; never parsed by callers.
-   * @param options - optional underlying platform failure.
+   * @param options - optional structured details and underlying platform failure.
    */
-  constructor(reason: SessionRefusalReason, message: string, options: { cause?: unknown } = {}) {
+  constructor(
+    reason: SessionRefusalReason,
+    message: string,
+    options: { cause?: unknown; details?: Readonly<Record<string, unknown>> } = {},
+  ) {
     super(ADAPTER_CODE_OF_REFUSAL[reason], message, options)
     this.reason = reason
     this.refusalCode = SESSION_REFUSAL_CODES[reason]
+    this.details = Object.freeze({ ...options.details })
   }
 }
 
@@ -543,7 +594,7 @@ export class DshAgentRuntime implements AgentRuntimePort {
       options,
     )
     const route = await this.#assertScope(session.sessionId, request.scope, options.signal)
-    await this.#prompt(session.sessionId, request.prompt, options.signal)
+    await this.#prompt(session.sessionId, request.runId, request.prompt, options.signal)
     return {
       runId: request.runId,
       sessionId: session.sessionId,
@@ -718,22 +769,82 @@ export class DshAgentRuntime implements AgentRuntimePort {
     }
   }
 
-  /** Admit one prompt, minting the identity the platform stores on the message. */
-  async #prompt(sessionId: SessionId, prompt: string, signal: AbortSignal | undefined): Promise<void> {
-    const mint = this.#api.mintRequestId ?? defaultRequestId
+  /**
+   * Choose how one prompt reaches the session, from the observed turn state.
+   *
+   * The source is the live agent's own status and never the session roster: the
+   * roster reports one `running` boolean whose `false` means either "no turn is
+   * open" or "no live agent serves the session" (DSH
+   * `api/session-controller/src/list.ts:114`, `:146-153`), and a mode chosen from
+   * an answer that cannot tell those two apart is not a decision.
+   *
+   * `running` is steered into the open turn. `idle` is queued, because the
+   * platform's `followup` adds a turn without interrupting one (DSH
+   * `api/session-controller/src/commands.ts:364-365`). A session with **no live
+   * agent** is queued as well: no driver means no open turn, and the queued
+   * delivery is what admits the first one. That last choice is conservative and
+   * it is named here rather than hidden.
+   *
+   * A turn state this binding cannot read — the field absent, or a value outside
+   * the union — is refused before anything is delivered, because the platform
+   * does not check `steer` against the turn state on the prompt path
+   * (`commands.ts:364`) and a `steer` aimed at an idle driver *opens* a turn
+   * (DSH `core/agent-loop/src/agent.ts:167-169`): guessing would silently turn a
+   * queued message into a wake-up.
+   * @param sessionId - session the prompt is addressed to.
+   * @throws {DshSessionRefusal} `runtime-unavailable` with
+   *   `details.reason === 'TURN_STATE_UNKNOWN'` when the turn state is not
+   *   observable, and never after a delivery.
+   */
+  #deliveryMode(sessionId: SessionId): 'queue' | 'steer' {
+    const agent = this.#api.agents?.get(sessionId)
+    if (agent === undefined) return 'queue'
+    const status: unknown = agent.status
+    if (status === 'running') return 'steer'
+    if (status === 'idle') return 'queue'
+    throw new DshSessionRefusal(
+      'runtime-unavailable',
+      `dsh-mywork: the turn state of session "${sessionId}" is not observable `
+      + `(the live agent's status ${status === undefined ? 'is absent' : `is "${String(status)}"`}), `
+      + 'so a prompt cannot be delivered without guessing between steering an open turn and queuing a closed one',
+      { details: { reason: DSH_TURN_STATE_UNKNOWN, stage: 'before-delivery', sessionId } },
+    )
+  }
+
+  /**
+   * Admit one prompt, choosing the mode from the observed turn state.
+   *
+   * The identity is derived from the run rather than minted per call, because the
+   * platform's own idempotency is the whole retry safety there is: a repeated
+   * `requestId` on the same live agent is answered `{accepted:true}` without a
+   * second delivery (`commands.ts:330`, `:602-612`), so a retry is safe exactly
+   * while the identity is the one the platform already admitted.
+   * @param sessionId - session the prompt is addressed to.
+   * @param runId - run this delivery belongs to; the delivery identity comes from it.
+   * @param prompt - the text to admit.
+   * @param signal - caller-owned cancellation of the admission round-trip.
+   */
+  async #prompt(
+    sessionId: SessionId,
+    runId: string,
+    prompt: string,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    const mode = this.#deliveryMode(sessionId)
+    const requestId = this.#api.mintRequestId?.() ?? deliveryRequestId(runId)
     try {
       await this.#api.controller.prompt(
         {
-          requestId: mint(),
+          requestId,
           sessionId,
-          mode: 'queue',
+          mode,
           content: [{ type: 'text', text: prompt }],
         },
         signal ?? NEVER_ABORTED,
       )
     } catch (error) {
       if (signal?.aborted === true) throw cancelled(`prompting session "${sessionId}"`)
-      throw mapDshFailure(error, `prompting session "${sessionId}"`)
+      throw mapDshDeliveryFailure(error, sessionId, mode)
     }
   }
 }
@@ -891,9 +1002,49 @@ function cancelled(what: string): AdapterError {
   return new AdapterError('cancelled', `dsh-mywork: ${what} aborted before it was admitted`)
 }
 
-/** The prompt identity this binding mints when the caller supplies no factory. */
-function defaultRequestId(): string {
-  return `${DSH_REQUEST_ID_PREFIX}${crypto.randomUUID()}`
+/**
+ * The delivery identity of one run.
+ *
+ * Stable on purpose. A platform that stores the identity on the admitted message
+ * and answers a repeat of it with `{accepted:true}` and no second delivery
+ * (`commands.ts:330`, `:602-612`) is idempotent about *that identity*; a fresh
+ * one per call would make every retry a new delivery, which is exactly the
+ * property MyWork must not have. A run identity is already unique per attempt
+ * (`execution/src/service.ts:513`), so the run is the right source.
+ * @param runId - the run whose prompt is being delivered.
+ */
+function deliveryRequestId(runId: string): string {
+  return `${DSH_REQUEST_ID_PREFIX}${runId}`
+}
+
+/**
+ * Translate one refused delivery, naming the race a `steer` can lose.
+ *
+ * The platform does not check the turn state on the prompt path
+ * (`commands.ts:364`): a driver that went idle between the observation and the
+ * call answers `session/steer-unavailable` (`:477-478`). MyWork never replays
+ * that as `queue` — the state it acted on is disproven, and a silent queue would
+ * deliver as a queued message something the caller asked to steer into an open
+ * turn. The refusal is the typed one for an unestablished turn state, with the
+ * platform's own code named beside it and the stage it was discovered at.
+ * @param error - whatever the platform threw.
+ * @param sessionId - session the refused delivery was addressed to.
+ * @param mode - the mode the delivery was made in.
+ */
+function mapDshDeliveryFailure(error: unknown, sessionId: SessionId, mode: 'queue' | 'steer'): AdapterError {
+  const code = dshErrorCode(error)
+  const what = `delivering a "${mode}" prompt to session "${sessionId}"`
+  if (code === 'session/steer-unavailable') {
+    return new DshSessionRefusal(
+      'runtime-unavailable',
+      `dsh-mywork: ${what}: the turn closed before the steer was admitted (session/steer-unavailable)`,
+      {
+        cause: error,
+        details: { reason: DSH_TURN_STATE_UNKNOWN, stage: 'at-delivery', sessionId, dshCode: code },
+      },
+    )
+  }
+  return mapDshFailure(error, what)
 }
 
 /**

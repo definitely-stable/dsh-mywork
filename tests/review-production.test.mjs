@@ -392,8 +392,23 @@ async function harness(options = {}) {
   return { clock, store, migration, version, graph, git, queue, attemptId, refs, gate, seam, assembled, launch }
 }
 
-/** The settle request of one harness. */
-const settle = (h, overrides = {}) => ({ taskId: 'T-1', attemptId: h.attemptId, workspaceId: 'W-1', meta: meta(), ...overrides })
+/**
+ * The settle request of one harness.
+ *
+ * `artifactRefs` is carried from the run that produced them (`R-74`): the
+ * harness holds exactly the references a worker reports — the context snapshot,
+ * the worker's own report, and the gate verdict when a gate answered — so every
+ * scenario below exercises the production shape rather than a request that names
+ * no artifacts at all.
+ */
+const settle = (h, overrides = {}) => ({
+  taskId: 'T-1',
+  attemptId: h.attemptId,
+  workspaceId: 'W-1',
+  artifactRefs: [h.refs.contextSnapshot, h.refs.workerReport, ...(h.gate === undefined ? [] : [h.gate])],
+  meta: meta(),
+  ...overrides,
+})
 
 /** How many review claims the database holds. */
 const reviewCount = store => store.transaction(tx => Number(tx.get('SELECT COUNT(*) AS n FROM review_claim').n))

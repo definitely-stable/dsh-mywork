@@ -40,10 +40,12 @@ import {
   type AttemptRunPort,
   type ClockPort,
   type GatePolicy,
+  type OperationMeta,
+  type Result,
   type TaskGraphPort,
   type WorktreePort,
 } from '@dsh-mywork/contracts'
-import { defineOperationMeta, systemClock } from '@dsh-mywork/core'
+import { MyWorkError, defineOperationMeta, fail, systemClock } from '@dsh-mywork/core'
 import {
   createArtifactGateSink,
   createAttemptGatePort,
@@ -80,6 +82,9 @@ import {
   type AttemptContextPort,
   type ClaimSaga,
   type ClaimSagaDeps,
+  type IntegrationCommand,
+  type IntegrationFinalizeCommand,
+  type IntegrationOutcome,
   type RecoveryOutcome,
   type ReviewQueue,
   type StallEscalationOutcome,
@@ -165,6 +170,7 @@ import {
   type ReviewLaunch,
   type ReviewLaunchRecord,
   type ReviewLaunchStats,
+  type ReviewRuleRequest,
 } from './review-launch.ts'
 import {
   createIntegrationComposition,
@@ -499,17 +505,18 @@ export interface MyWorkApplicationOptions {
    */
   readonly gatePolicies?: readonly GatePolicy[]
   /**
-   * Reader of the worktree's actual head, used by the composed gate port.
+   * Reader of the worktree's actual head, used by the composed gate port and by
+   * the worker's pin (`R-73`).
    *
-   * **Deliberately not defaulted, and not mounted by the row.** The pin an
-   * attempt's gates carry is its registration's `headSha ?? baseSha`
-   * (`worker.ts:395`), and nothing writes a head: `settleAttemptWorktree` has no
-   * caller, so the pin is the *base* commit. A live reader would therefore report
-   * a moved checkout for every attempt that committed and turn its gates into
-   * `GATE_HEAD_MOVED` refusals — every such attempt would settle `failed`. The
-   * defect is recorded as `R-73`; until it is fixed a deployment that injects a
-   * reader is asking for exactly that refusal, which is why the switch is
-   * explicit rather than a default.
+   * **Still not defaulted, but no longer refused by construction.** Before step 8
+   * the pin an attempt's gates carried was its registration's
+   * `headSha ?? baseSha`, and nothing wrote a head: `settleAttemptWorktree` had no
+   * caller, so the pin was the *base* commit and a live reader reported a moved
+   * checkout for every attempt that committed. Step 8 reads the head in the moment
+   * of the gates and pins them to it (`worker.ts`), so injecting a reader is now
+   * the supported configuration rather than a request for `GATE_HEAD_MOVED`. It
+   * stays optional because a deployment that does not isolate attempts has no
+   * worktree to read and keeps the durable registration as its pin.
    */
   readonly gateHeadReader?: HeadReader
   /**
@@ -588,6 +595,29 @@ export interface MyWorkIntegrationSurface {
   entries(): readonly IntegrationRecord[]
   /** A frozen snapshot of the integration counters. */
   stats(): IntegrationStats
+  /**
+   * Integrate one task through the composed integrator (`R-77`).
+   *
+   * The verb step 7 left out. Before it, a deployment had to build the same
+   * factories over the same durable state to obtain a verdict at all; now the
+   * application the deployment already holds answers. The result is the
+   * integrator's own — the same `Result` the delegate returns — so a caller
+   * branches on one shape whether or not the subsystem exists. A deployment
+   * without one is refused with `ADAPTER_UNAVAILABLE` and the missing seam
+   * named, never with a silent no-op.
+   * @param command - the attempt, the revision observed, and the operation identity.
+   * @returns the integrator's outcome, or the typed refusal this root stands for.
+   */
+  integrate(command: IntegrationCommand): Promise<Result<IntegrationOutcome>>
+  /**
+   * Close one integrated task through the composed integrator (`R-77`).
+   *
+   * The only path to `done` is this one, so a deployment reads a typed refusal
+   * here rather than a state that never moved.
+   * @param command - the revision observed and the operation identity.
+   * @returns the integrator's outcome, or the typed refusal this root stands for.
+   */
+  finalize(command: IntegrationFinalizeCommand): Promise<Result<IntegrationOutcome>>
 }
 
 /**
@@ -606,6 +636,18 @@ export interface MyWorkReviewPathSurface {
   entries(): readonly ReviewLaunchRecord[]
   /** A frozen snapshot of the review path's counters. */
   stats(): ReviewLaunchStats
+  /**
+   * Decide one queued review through the composed path (`R-77`).
+   *
+   * Step 7 wired `afterSettle` into the admission continuation and left the
+   * ruling to the deployment, which had no way to reach it through the
+   * application. This verb is that entry point: the same request the path
+   * itself declares, the same record back, and a typed refusal with the missing
+   * seam named when this deployment composed no path.
+   * @param request - the review, the revision observed, the verdict, and its inputs.
+   * @returns the path's record, or the typed refusal this root stands for.
+   */
+  rule(request: ReviewRuleRequest): Promise<Result<ReviewLaunchRecord>>
 }
 
 /**
@@ -800,6 +842,41 @@ export interface MyWorkApplication {
   trackWork(work: Promise<unknown>): void
   /** Open admission after the durable hold was released. */
   resumeAdmission(): Promise<ControllerLifecycleInfo>
+}
+
+/**
+ * The refusal a surface verb returns when this deployment composed no subsystem
+ * to delegate to (`R-77`).
+ *
+ * The code is the one the substrate itself uses for a seam it does not have
+ * (`integration.ts` pre-flights every call the same way), so a caller branches
+ * on one vocabulary whether it reached the surface or the factory behind it. The
+ * missing seam rides in `details`, which is what makes the refusal actionable
+ * rather than merely negative.
+ * @param surface - the surface whose verb was called.
+ * @param seam - the single seam name, or `undefined` when several are missing.
+ * @param missing - every seam this deployment did not provide.
+ * @param meta - operation identity of the refused call.
+ * @returns the typed refusal.
+ */
+function surfaceNotComposed<T>(
+  surface: string,
+  seam: string | undefined,
+  missing: readonly string[],
+  meta: OperationMeta,
+): Result<T> {
+  const named = missing.length === 0 ? 'this deployment composed no such subsystem' : `missing: ${missing.join(', ')}`
+  return fail(
+    new MyWorkError('ADAPTER_UNAVAILABLE', `dsh-mywork: the ${surface} surface is not composed — ${named}`, {
+      details: {
+        surface,
+        ...(seam === undefined ? {} : { seam }),
+        missing: [...missing],
+        reason: 'surface-not-composed',
+      },
+    }),
+    meta,
+  )
 }
 
 /**
@@ -1001,6 +1078,45 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
           )
         }
         return await (member as (...inner: unknown[]) => unknown).apply(adapter, args)
+      }
+    },
+  })
+
+  /**
+   * The graph the claim saga writes attempt bindings through (`R-76`).
+   *
+   * `bindAttempt` is optional on `TaskGraphPort`, and the forwarding proxy above
+   * cannot be asked whether a backend serves a member: it answers a function for
+   * **every** property and only refuses when the call is made (`:988-1006`). A
+   * `typeof port.bindAttempt === 'function'` probe is therefore vacuously true in
+   * exactly the composition a deployment runs, and the "this backend cannot
+   * record a binding" case would surface as a generic adapter failure. This
+   * wrapper supplies the member unconditionally and turns the missing operation
+   * into a typed refusal whose reason is readable — the saga never probes, it
+   * simply calls and records what came back (`R-76`, ADR-035).
+   *
+   * The check stays **lazy**: the backend row may mount after this root does, so
+   * presence is decided when the call is made, not when the proxy is built.
+   */
+  const bindingGraph: TaskGraphPort = new Proxy(graph, {
+    get(target, property, receiver) {
+      if (property !== 'bindAttempt') return Reflect.get(target, property, receiver)
+      return async (command: unknown): Promise<unknown> => {
+        if (adapters === undefined) {
+          throw adapterUnavailable(
+            'dsh-mywork: no adapter registry is mounted, so no task graph can be resolved',
+          )
+        }
+        const adapter = adapters.require<TaskGraphPort>('taskgraph')
+        const member = (adapter as unknown as Record<string, unknown>).bindAttempt
+        if (typeof member !== 'function') {
+          throw new MyWorkError(
+            'ADAPTER_UNAVAILABLE',
+            'dsh-mywork: the registered task graph cannot record which attempt owns a task',
+            { details: { operation: 'bindAttempt', reason: 'binding-unsupported' } },
+          )
+        }
+        return await (member as (inner: unknown) => unknown).apply(adapter, [command])
       }
     },
   })
@@ -1396,6 +1512,13 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
             taskId: admission.taskId,
             attemptId: settledAttemptId,
             workspaceId: admission.workspaceId,
+            // `R-74`: the references travel from the run that produced them into
+            // the evidence seam. They are passed verbatim and never rebuilt from
+            // durable state; without them the review path refuses before it walks
+            // the task, which is what keeps a fabricated package out. The spread is
+            // what "the run produced none" means: the field is absent, not
+            // explicitly empty.
+            ...(record.artifactRefs === undefined ? {} : { artifactRefs: record.artifactRefs }),
             meta: defineOperationMeta({
               operationId: `review-request:${admission.taskId}:${settledAttemptId}`,
               correlationId: REVIEW_CORRELATION_ID,
@@ -1637,6 +1760,18 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
       missing: Object.freeze(integrationMissingSeams),
       entries: (): readonly IntegrationRecord[] => integration?.entries() ?? Object.freeze([]),
       stats: (): IntegrationStats => integration?.stats() ?? EMPTY_INTEGRATION_STATS,
+      // `R-77`: the verb, not just the reading. Delegation is deliberate — the
+      // refusal below is the same code the integrator itself uses for a seam it
+      // does not have, so the two are indistinguishable to a caller that only
+      // wants to know whether the integration happened.
+      integrate: async (command: IntegrationCommand): Promise<Result<IntegrationOutcome>> =>
+        integration === undefined
+          ? surfaceNotComposed<IntegrationOutcome>('integration', integrationMissingSeams[0], integrationMissingSeams, command.meta)
+          : await integration.integrate(command),
+      finalize: async (command: IntegrationFinalizeCommand): Promise<Result<IntegrationOutcome>> =>
+        integration === undefined
+          ? surfaceNotComposed<IntegrationOutcome>('integration', integrationMissingSeams[0], integrationMissingSeams, command.meta)
+          : await integration.finalize(command),
     }),
     reviewPath: Object.freeze({
       get composed() {
@@ -1645,6 +1780,13 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
       missing: Object.freeze(reviewPathMissingSeams),
       entries: (): readonly ReviewLaunchRecord[] => reviewLaunch?.entries() ?? Object.freeze([]),
       stats: (): ReviewLaunchStats => reviewLaunch?.stats() ?? EMPTY_REVIEW_LAUNCH_STATS,
+      // `R-77`: the ruling is the deployment's call, and this is where the
+      // deployment reaches it. A path that was never composed refuses with the
+      // seam named instead of returning a record that never happened.
+      rule: async (request: ReviewRuleRequest): Promise<Result<ReviewLaunchRecord>> =>
+        reviewLaunch === undefined
+          ? surfaceNotComposed<ReviewLaunchRecord>('reviewPath', reviewPathMissingSeams[0], reviewPathMissingSeams, request.meta)
+          : await reviewLaunch.rule(request),
     }),
     get stallDetection(): StallDetectionSnapshot {
       // A snapshot, not the record itself: a caller must not be able to move a
@@ -1740,7 +1882,10 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
               planner = createPlanner({ store: controller, graph, clock })
               saga = createClaimSaga({
                 store: controller,
-                graph,
+                // `R-76`: the binding write goes through the wrapper, not the raw
+                // proxy, so a backend without the optional operation is refused by
+                // name instead of by a generic adapter failure.
+                graph: bindingGraph,
                 clock,
                 // §19: when the deployment names an isolation, the saga pins the
                 // base commit and cuts the attempt's checkout **inside** the claim,
@@ -1785,6 +1930,13 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                   context: seamContext,
                   runtime: seamRun,
                   ...(composedGates === undefined ? {} : { gates: composedGates }),
+                  // `R-73`: with a head reader the worker reads the attempt's head
+                  // in the moment of the gates and pins them to it, instead of
+                  // pinning the base commit the worktree was cut from. The same
+                  // reader serves the gate port above, so the pin, the verdicts and
+                  // the approval speak about one head. Without it the pin stays the
+                  // durable registration, exactly as before the fix.
+                  ...(options.gateHeadReader === undefined ? {} : { readHead: options.gateHeadReader }),
                   evidence: artifacts,
                   clock,
                 })

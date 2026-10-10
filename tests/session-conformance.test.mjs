@@ -132,7 +132,13 @@ function fakeDsh(options = {}) {
   const agentRegistry = {
     get(sessionId) {
       record('agents.get', { sessionId })
-      return attached.has(sessionId) ? { session: { id: sessionId } } : undefined
+      // The live agent carries the status the platform reports on it
+      // (`Agent.status: 'idle' | 'running'`), and a driver with no open turn is
+      // `idle`. The delivery mode is chosen from this field (`E-52`), so a fake
+      // that omits it models a deployment the platform cannot produce.
+      return attached.has(sessionId)
+        ? { session: { id: sessionId }, status: sessions.get(sessionId)?.running === true ? 'running' : 'idle' }
+        : undefined
     },
   }
 
@@ -162,7 +168,7 @@ function fakeDsh(options = {}) {
       if (explicit === undefined) {
         minted += 1
         const sessionId = `session-dsh-${minted}`
-        sessions.set(sessionId, { cwd: request.cwd, preset: request.agentPreset, running: true, events: [], pins: [] })
+        sessions.set(sessionId, { cwd: request.cwd, preset: request.agentPreset, running: false, events: [], pins: [] })
         // A deployment that keeps the record but serves no live agent for it is
         // the state a host restart leaves behind; the roster still lists it.
         if (options.liveAgents !== false) attached.add(sessionId)
@@ -176,7 +182,9 @@ function fakeDsh(options = {}) {
       if (existing.preset !== request.agentPreset) {
         throw dshFailure('agent-preset/conflict', `session "${explicit}" is composed under "${existing.preset}"`)
       }
-      existing.running = true
+      // Adopting an identity re-attaches its live agent; it does not open a turn,
+      // so the status stays `idle` until a prompt is admitted.
+      existing.running = false
       if (options.liveAgents !== false) attached.add(explicit)
       return { sessionId: explicit, ...(existing.preset === undefined ? {} : { agentPreset: existing.preset }) }
     },
@@ -184,7 +192,7 @@ function fakeDsh(options = {}) {
     async list(_request, signal) {
       record('session.list', {})
       requireSignal(signal, 'session/list')
-      return { items: [...sessions].map(([sessionId, session]) => ({ sessionId, running: session.running })) }
+      return { items: [...sessions].map(([sessionId, session]) => ({ sessionId, running: attached.has(sessionId) && session.running })) }
     },
 
     async selectModel(request) {
@@ -209,6 +217,9 @@ function fakeDsh(options = {}) {
       if (!sessions.has(request.sessionId)) {
         throw dshFailure('session/not-found', `session "${request.sessionId}" not found`)
       }
+      // Admitting a prompt is what opens the turn: the platform reports the
+      // session as running from here until the turn ends or is cancelled.
+      sessions.get(request.sessionId).running = true
       emit(request.sessionId, 'turn/start')
       return { accepted: true }
     },
