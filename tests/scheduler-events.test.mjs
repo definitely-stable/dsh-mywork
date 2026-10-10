@@ -263,11 +263,25 @@ test('the two verdict kinds of §6 are stated as §6 states them', () => {
   // integrator's finalization (`review.requested`, `review.rejected`,
   // `dependency.closed`) — so what is left here is exactly the three whose path
   // still has no production caller.
+  //
+  // `task.ready` stays in this list with a rewritten reason, and that is deliberate:
+  // step 9 (`R-81б`) gave the `ready` *transition* a production writer
+  // (`packages/execution/src/review-queue.ts:2367`), but a `producer` verdict here
+  // requires an anchor line carrying the event literal in code (`lineHasLiteralInCode`,
+  // `:369`), and nothing in `packages/**` names `task.ready` — it is derived by the
+  // Beads backend. The old sentence claimed "no caller anywhere targets `ready`", which
+  // is now false; the new one states what is actually absent. Filed as a vocabulary
+  // limitation in the plan's §16.
   const unreachable = ['task.created', 'task.ready', 'config.changed']
   for (const event of unreachable) {
     assert.equal(INVENTORY[event].kind, 'none', `${event} has no producer`)
     assert.match(INVENTORY[event].why, /PRODUCER-UNREACHABLE/, `${event} is §6 PRODUCER-UNREACHABLE`)
   }
+  assert.match(
+    INVENTORY['task.ready'].why,
+    /review-queue\.ts:2367/,
+    'and its reason points at the writer the retry edge now has, instead of denying one exists',
+  )
 
   // The five the two steps made reachable: a producer, and no longer an explanation.
   for (const event of [

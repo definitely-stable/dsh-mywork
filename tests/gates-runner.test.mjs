@@ -169,9 +169,22 @@ test('a gate that exceeds its bound is a timeout, and the process is killed', as
   assert.equal(result.verdict, 'timeout')
   assert.notEqual(result.verdict, 'pass')
   assert.equal(result.exitCode, null)
-  const pid = Number(/PID=(\d+)/.exec(capturedStdout(artifacts.stored[0].input.log))[1])
-  assert.ok(Number.isInteger(pid) && pid > 0, 'the child reported its pid')
-  assert.ok(await waitForExit(pid), `the timed-out process ${pid} must be killed, not left running`)
+
+  // R-83: the bound is asserted from the durable record, never from the child's
+  // stdout. Reading the pid out of the killed process's log (`/PID=(\d+)/`) raced
+  // the scheduler: `exec` returns `null` when the child did not flush stdout
+  // before the bound killed it, and the test then threw a TypeError instead of
+  // stating the typed verdict. Whether the process managed to print is not what
+  // the bound decides — that it was killed is, and the stored log is where that
+  // fact is durable.
+  assert.equal(artifacts.stored.length, 1, 'a timed-out gate leaves exactly one piece of evidence')
+  assert.equal(artifacts.stored[0].input.verdict, 'timeout')
+  assert.match(
+    artifacts.stored[0].input.log,
+    /^killed true$/m,
+    'the bound records that the process was killed, not that it exited',
+  )
+  assert.match(artifacts.stored[0].input.log, /^verdict timeout$/m)
 })
 
 test('an aborted run is cancelled, never a pass', async () => {

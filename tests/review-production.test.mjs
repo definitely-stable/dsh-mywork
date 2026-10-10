@@ -234,7 +234,8 @@ function fakeGit({ head = HEAD_A, diffHash = DH_A } = {}) {
 
 /**
  * Open a controller database carrying every schema the review path writes
- * through, with the review migration at the version the **allocator** handed out.
+ * through, with the review and binding migrations at the versions the
+ * **allocator** handed out.
  */
 async function openDatabase(clock) {
   const path = join(tempDir(), 'controller.sqlite')
@@ -246,11 +247,15 @@ async function openDatabase(clock) {
   const book = await storage.openStore({ path, migrations: baseMigrations, clock: { now: () => clock.nowMs } })
   const allocator = allocatorModule.createMigrationAllocator(book, { now: () => clock.nowMs })
   const version = allocator.allocate({ key: execution.REVIEW_CLAIM_ALLOCATION_KEY })
+  // R-81а: the reject path copies the reviewed attempt's `attempt_worktree` row to
+  // its successor, so the binding table is part of what this deployment is composed
+  // with — under the version the allocator handed out, never a literal.
+  const worktreeVersion = allocator.allocate({ key: 'attempt-worktree' })
   book.close()
   const migration = execution.createReviewClaimMigration({ version })
   const store = await storage.openStore({
     path,
-    migrations: [...baseMigrations, migration],
+    migrations: [...baseMigrations, migration, execution.createAttemptWorktreeMigration(worktreeVersion)],
     clock: { now: () => clock.nowMs },
   })
   return { store, migration, version }
@@ -668,12 +673,25 @@ test('an approval rules the review and walks the task to approved', async () => 
 })
 
 test('a rejection enters the review with the task and leaves it through the queue', async () => {
-  // Both hops are asserted against the domain's own table, which the fake always
-  // enforces: the module walks the task into `reviewing` — the only predecessor from
-  // which `changes-requested` is a legal edge — and the queue performs the move out
-  // of the review itself (`review-queue.ts:2137-2138`).
+  // The entry hop is the module's — the task walks into `reviewing`, the only
+  // predecessor from which `changes-requested` is a legal edge — and both hops out of
+  // the review are the queue's: the move to the side state, then the named writer of
+  // `changes-requested → ready` that R-81б added for the retry edge.
   const h = await harness({ taskState: 'awaiting-review' })
   try {
+    // R-81а: an attempt that ran owns a checkout — §19 writes the binding before the
+    // attempt does any work — so the rejection below has a row to copy to its
+    // successor. Without it the arm would silently walk the "nothing to continue
+    // into" branch, which is not the state this deployment is in.
+    h.store.transaction(tx =>
+      execution.insertAttemptWorktree(tx, {
+        attemptId: 'A-1',
+        path: 'H:\\ws\\attempt-A-1',
+        branch: 'mywork/T-1-A-1',
+        baseSha: 'b'.repeat(40),
+        createdAt: h.clock.nowMs,
+      }),
+    )
     const queued = unwrap(await h.launch.afterSettle(settle(h)))
 
     const ruled = unwrap(
@@ -693,12 +711,14 @@ test('a rejection enters the review with the task and leaves it through the queu
     assert.equal(ruled.outcome, 'ruled')
     assert.equal(ruled.event, 'review.rejected', 'the reject flow is what produces review.rejected')
 
-    // `awaiting-review → reviewing → changes-requested`: the entry is the module's,
-    // the exit is the queue's, and no hop is skipped.
-    assert.deepEqual(h.graph.transitions, ['reviewing', 'changes-requested'])
+    // `awaiting-review → reviewing → changes-requested → ready`: the entry is the
+    // module's, the exit is the queue's, and the reopen is the queue's too — the
+    // successor inherits the reviewed attempt's checkout, so the task is handed back
+    // for a retry rather than left in the side state.
+    assert.deepEqual(h.graph.transitions, ['reviewing', 'changes-requested', 'ready'])
     assert.equal(core.canTransitionTask('awaiting-review', 'changes-requested'), false, 'the skipped hop would be illegal')
-    assert.equal(core.canTransitionTask('reviewing', 'changes-requested'), true)
-    assert.equal(h.graph.tasks.get('T-1').state, 'changes-requested')
+    assert.equal(core.canTransitionTask('reviewing', 'changes-requested'), true, 'and the side state is reached from the review')
+    assert.equal(h.graph.tasks.get('T-1').state, 'ready', 'the rejection reopens the work through the named writer')
     assert.equal(reviewState(h.store, queued.reviewId).state, 'rejected')
     assert.equal(h.store.transaction(tx => Number(tx.get('SELECT COUNT(*) AS n FROM attempt').n)), 2, 'the loop opened a new attempt')
   } finally {

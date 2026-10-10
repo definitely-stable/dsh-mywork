@@ -19,9 +19,22 @@
  *   it, and would escalate work that never started (`A4` of the design
  *   falsification).
  * - **The right to run is re-read, not inherited.** `admitting()` is called
- *   before anything else in both entry points: a controller that lost its lease
- *   between the claim and the launch must not send work, and the check comes
- *   before any read so a closed gate performs neither a read nor a write.
+ *   before the worker is resolved and before any port is touched, in both entry
+ *   points: a controller that lost its lease between the claim and the launch must
+ *   not send work. {@link AttemptLaunch.launch} reads it *first*, before any read at
+ *   all, because a claim stands right behind it — claiming first and refusing
+ *   afterwards would hold the task's only lease slot for work that never starts
+ *   (`A4` of the design falsification). {@link AttemptLaunch.resume} reads its own
+ *   attempt row first instead: a continuation names an attempt rather than a
+ *   decision, so the row is what says which task the record is about, and reading
+ *   it takes no lease and writes nothing.
+ * - **A continuation names an attempt, not a decision.** {@link AttemptLaunch.resume}
+ *   is the caller the successor a rejected review registered durably needs (`R-81`):
+ *   the admission it builds carries `attemptId`, so the worker's own §9 claim
+ *   *adopts* that very attempt instead of minting a second one, and its operation
+ *   key is the attempt's own — a key minted here would name no claim saga, and the
+ *   settlement of the run would find nothing to settle (`K1`/`K2` of the
+ *   falsification).
  * - **A refused launch is not a failed attempt.** A missing worktree (the §9 saga
  *   is the only thing that pins a base commit, `service.ts:711-766`) means the
  *   deployment cannot run *this* attempt; the row is left exactly as the claim
@@ -112,7 +125,14 @@ export type AttemptLaunchOutcome =
 export interface AttemptLaunchRecord {
   /** Clock reading of the record. */
   readonly at: EpochMs
-  /** Task the decision named. */
+  /**
+   * Task the decision named.
+   *
+   * Empty on a continuation ({@link AttemptLaunch.resume}) whose attempt row could
+   * not be read: a continuation names an attempt rather than a decision, and the
+   * refusals it reaches before the row is in hand have no task to name — an empty
+   * field says that, where the attempt's id in its place would read as a task.
+   */
   readonly taskId: TaskId
   /** Attempt the launch was for; absent on a pre-check, which never reached a claim. */
   readonly attemptId?: AttemptId
@@ -151,6 +171,21 @@ export type AttemptLaunchPrecheck =
   | { readonly ok: true }
   | { readonly ok: false; readonly code: string; readonly reason: string }
 
+/**
+ * The three fields every record of one launch carries, whatever became of it.
+ *
+ * Named rather than written inline so both entry points build the same record
+ * shape and the shared tail can be handed one value instead of three.
+ */
+interface LaunchRecordBase {
+  /** Clock reading of the call. */
+  readonly at: EpochMs
+  /** Task the call was about, or `''` when no attempt row was read. */
+  readonly taskId: TaskId
+  /** Attempt the call was about. */
+  readonly attemptId: AttemptId
+}
+
 /** Counters over every launch this controller performed, evictions included. */
 export interface AttemptLaunchStats {
   /** Launches that ran an attempt. */
@@ -179,6 +214,22 @@ export interface AttemptLaunchRequest {
   readonly attemptId: AttemptId
   /** Operation key the claim was minted under; the launch reuses it. */
   readonly operationId: string
+}
+
+/**
+ * What a continuation hands one resume (`R-81`).
+ *
+ * Deliberately not an {@link AttemptLaunchRequest}: a continuation is not a
+ * decision of a tick. The attempt already exists — the review queue registered it
+ * durably in the transaction that rejected the review — and it carries everything
+ * the admission needs: the agent that performs it, the operation key its claim saga
+ * will settle under, and the checkout row §19 bound to it. Nothing about the
+ * decision that happened to notice it takes part, which is why this request names
+ * no admission and no operation key.
+ */
+export interface AttemptResumeRequest {
+  /** The live attempt the reject registered; it carries its own worktree row. */
+  readonly attemptId: AttemptId
 }
 
 /** Everything a launch drives. */
@@ -231,6 +282,22 @@ export interface AttemptLaunch {
    * @returns the record of what became of the launch.
    */
   launch(request: AttemptLaunchRequest): Promise<AttemptLaunchRecord>
+  /**
+   * Run an attempt that is already registered durably — the continuation of a
+   * rejected review (`R-81`). Never rejects.
+   *
+   * The admission is built the way {@link AttemptLaunch.launch} builds it, with two
+   * differences that are the whole point of the verb: the identity is resolved by
+   * the **attempt's own** `agentId` (the decision that noticed the task names
+   * another identity, and a session must not be composed from a blueprint the
+   * attempt never had), and the operation key is the **attempt's own**
+   * `operationId` — the key the review queue wrote, for which the claim saga's
+   * intent exists, so the run's settlement has a saga to find.
+   * @param request - the attempt the reject registered.
+   * @returns the record of what became of the launch, in the same ring and under
+   *   the same counters as {@link AttemptLaunch.launch}.
+   */
+  resume(request: AttemptResumeRequest): Promise<AttemptLaunchRecord>
   /** The retained records, oldest first. */
   entries(): readonly AttemptLaunchRecord[]
   /** A frozen snapshot of the counters. */
@@ -322,19 +389,37 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
     return frozen
   }
 
-  /** The declared identity the admission names, from the source the scheduler read. */
-  async function identityOf(admission: SchedulerAdmission): Promise<SchedulerAgent | undefined> {
-    let declared: readonly SchedulerAgent[] | undefined
+  /** The declared identities, from the source the scheduler read; a source that refuses answers "none". */
+  async function declaredAgents(): Promise<readonly SchedulerAgent[] | undefined> {
     try {
-      declared = await agents()
+      return await agents()
     } catch {
       // A source that is not composed refuses to answer; "no identity" is the
       // honest reading of that, and the caller says so instead of guessing one.
       return undefined
     }
+  }
+
+  /** The declared identity the admission names, from the source the scheduler read. */
+  async function identityOf(admission: SchedulerAdmission): Promise<SchedulerAgent | undefined> {
+    const declared = await declaredAgents()
     if (declared === undefined) return undefined
     return declared.find(agent => agent.blueprint.id === admission.blueprintId)
       ?? declared.find(agent => agent.identity.id === admission.agentId)
+  }
+
+  /**
+   * The declared identity an attempt records, for the continuation path (`R-81`).
+   *
+   * Looked up by `attempt.agentId` alone, never by a blueprint: the attempt was
+   * admitted by an earlier decision and its agent is a durable fact about it, so a
+   * decision that noticed the task later must not lend the attempt its own
+   * identity's blueprint (`§2.8`).
+   */
+  async function identityByAgentId(agentId: string): Promise<SchedulerAgent | undefined> {
+    const declared = await declaredAgents()
+    if (declared === undefined) return undefined
+    return declared.find(agent => agent.identity.id === agentId)
   }
 
   /** The preset a session is composed under, from the identity's blueprint. */
@@ -344,9 +429,9 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
   }
 
   /** The operations key of a launch: the claim's own, with the launch's correlation. */
-  function metaOf(request: AttemptLaunchRequest, attempt: AttemptRecord, expectedRevision: Revision): OperationMeta {
+  function metaOf(operationId: string, attempt: AttemptRecord, expectedRevision: Revision): OperationMeta {
     return defineOperationMeta({
-      operationId: request.operationId,
+      operationId,
       correlationId: ATTEMPT_LAUNCH_CORRELATION_ID,
       expectedRevision,
       controllerEpoch: attempt.controllerEpoch,
@@ -375,6 +460,95 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
       meta,
     })
     return bound.ok ? undefined : `${bound.error.code}: ${bound.error.message}`
+  }
+
+  /**
+   * Hand one composed admission to the worker and record what became of it.
+   *
+   * Shared by both entry points on purpose: an ordinary launch and a continuation
+   * differ in *which* attempt is named and where its identity came from — never in
+   * what happens once the admission exists. The completion, the settlement, the
+   * refusal of a worker, the instance binding and the §16.2 event are one shape, so
+   * a continuation cannot quietly become a second kind of run with its own rules.
+   *
+   * The mark in `inFlight` is released here, because every path that reaches an
+   * admission has taken it.
+   * @param runner - the worker, already resolved.
+   * @param handle - the open store, already resolved: the settlement of a refused
+   *   worker is re-read through the handle this call started with, never a fresh one.
+   * @param admission - the frozen admission of the attempt.
+   * @param attempt - the attempt the admission names.
+   * @param meta - operation identity the admission carries.
+   * @param base - the identity every record of this call carries.
+   * @returns the record of the run.
+   */
+  async function execute(
+    runner: Worker,
+    handle: MyWorkStore,
+    admission: WorkerAdmission,
+    attempt: AttemptRecord,
+    meta: OperationMeta,
+    base: LaunchRecordBase,
+  ): Promise<AttemptLaunchRecord> {
+    try {
+      const ran = await runner.runAttempt(admission)
+      if (!ran.ok) {
+        // The worker settles an attempt it refuses (`refuse` → `settle`), so a
+        // refusal that reached the row *is* the `failed` transition. The row is
+        // re-read rather than assumed: an attempt still live after a refusal was
+        // not settled by it, and no event is claimed for it.
+        const settled = handle.transaction(tx => readAttempt(tx, attempt.id))
+        const produced = settled !== undefined && ATTEMPT_TERMINAL_STATES.includes(settled.state)
+        return record({
+          ...base,
+          outcome: 'failed',
+          code: ran.error.code,
+          reason: `the worker refused the attempt: ${ran.error.message}`,
+          ...(produced ? { event: LAUNCH_EVENT_BY_OUTCOME.failed } : {}),
+        })
+      }
+      const report = ran.value
+      // `agent.idle` names the *binding* transition, so the record claims it only
+      // when the transition happened: a completed run that reported no session, or
+      // whose binding could not be written, produced no idle instance — and a
+      // record that said otherwise would be the one place the inventory's producer
+      // verdict is not true (F6 of the step's review).
+      let event: SchedulerEventType | undefined = LAUNCH_EVENT_BY_OUTCOME[report.outcome]
+      let reason = `the attempt ran and settled as "${report.attemptState}" (${report.outcome})`
+      if (report.outcome === 'completed') {
+        if (report.sessionId === undefined) {
+          event = undefined
+          reason = `${reason}; the runtime reported no session, so no instance was bound`
+        } else {
+          const failure = bindSession(report.sessionId, attempt, meta)
+          if (failure === undefined) {
+            reason = `${reason}; its session is recorded as an idle instance`
+          } else {
+            event = undefined
+            reason = `${reason}; the instance binding was not written: ${failure}`
+          }
+        }
+      }
+      if (report.reason !== undefined) reason = `${reason}: ${report.reason}`
+      // The references travel out of the run as they came out of it: this record
+      // is the only way they reach the deployment's review path (R-74).
+      return record({
+        ...base,
+        outcome: 'launched',
+        reason,
+        ...(event === undefined ? {} : { event }),
+        artifactRefs: report.artifactRefs,
+      })
+    } catch (error) {
+      return record({
+        ...base,
+        outcome: 'failed',
+        code: 'LAUNCH_FAILED',
+        reason: `the launch threw: ${describe(error)}`,
+      })
+    } finally {
+      inFlight.delete(attempt.id)
+    }
   }
 
   return {
@@ -551,7 +725,7 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         })
       }
 
-      const meta = metaOf(request, attempt, task.revision)
+      const meta = metaOf(request.operationId, attempt, task.revision)
       const admission: WorkerAdmission = Object.freeze({
         taskId: attempt.taskId,
         workspaceId: attempt.workspaceId,
@@ -566,65 +740,196 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         meta,
       })
 
-      try {
-        const ran = await runner.runAttempt(admission)
-        if (!ran.ok) {
-          // The worker settles an attempt it refuses (`refuse` → `settle`), so a
-          // refusal that reached the row *is* the `failed` transition. The row is
-          // re-read rather than assumed: an attempt still live after a refusal was
-          // not settled by it, and no event is claimed for it.
-          const settled = handle.transaction(tx => readAttempt(tx, request.attemptId))
-          const produced = settled !== undefined && ATTEMPT_TERMINAL_STATES.includes(settled.state)
-          return record({
-            ...base,
-            outcome: 'failed',
-            code: ran.error.code,
-            reason: `the worker refused the attempt: ${ran.error.message}`,
-            ...(produced ? { event: LAUNCH_EVENT_BY_OUTCOME.failed } : {}),
-          })
-        }
-        const report = ran.value
-        // `agent.idle` names the *binding* transition, so the record claims it only
-        // when the transition happened: a completed run that reported no session, or
-        // whose binding could not be written, produced no idle instance — and a
-        // record that said otherwise would be the one place the inventory's producer
-        // verdict is not true (F6 of the step's review).
-        let event: SchedulerEventType | undefined = LAUNCH_EVENT_BY_OUTCOME[report.outcome]
-        let reason = `the attempt ran and settled as "${report.attemptState}" (${report.outcome})`
-        if (report.outcome === 'completed') {
-          if (report.sessionId === undefined) {
-            event = undefined
-            reason = `${reason}; the runtime reported no session, so no instance was bound`
-          } else {
-            const failure = bindSession(report.sessionId, attempt, meta)
-            if (failure === undefined) {
-              reason = `${reason}; its session is recorded as an idle instance`
-            } else {
-              event = undefined
-              reason = `${reason}; the instance binding was not written: ${failure}`
-            }
-          }
-        }
-        if (report.reason !== undefined) reason = `${reason}: ${report.reason}`
-        // The references travel out of the run as they came out of it: this record
-        // is the only way they reach the deployment's review path (R-74).
+      return await execute(runner, handle, admission, attempt, meta, base)
+    },
+
+    /**
+     * The continuation (`R-81`). The order differs from `launch` in exactly one
+     * place, and on purpose: the attempt row is read before the gate, because a
+     * continuation names an attempt rather than a decision, so the row is the only
+     * thing that can say which task the record is about. The read takes no lease and
+     * writes nothing; the gate is still read before the worker is resolved and
+     * before any port is touched, so a closed gate still sends no work.
+     */
+    async resume(request: AttemptResumeRequest): Promise<AttemptLaunchRecord> {
+      const at = clock.now()
+
+      const handle = store()
+      if (handle === undefined) {
         return record({
-          ...base,
-          outcome: 'launched',
-          reason,
-          ...(event === undefined ? {} : { event }),
-          artifactRefs: report.artifactRefs,
+          at,
+          taskId: '',
+          attemptId: request.attemptId,
+          outcome: 'refused',
+          code: 'STORE_UNAVAILABLE',
+          reason:
+            `the controller store is not open, so attempt "${request.attemptId}" cannot be read and the `
+            + 'continuation is not launched',
+        })
+      }
+
+      let attempt: AttemptRecord | undefined
+      let worktreeBaseSha: string | undefined
+      try {
+        handle.transaction(tx => {
+          attempt = readAttempt(tx, request.attemptId)
+          worktreeBaseSha = readAttemptWorktree(tx, request.attemptId)?.baseSha
         })
       } catch (error) {
         return record({
-          ...base,
+          at,
+          taskId: '',
+          attemptId: request.attemptId,
           outcome: 'failed',
-          code: 'LAUNCH_FAILED',
-          reason: `the launch threw: ${describe(error)}`,
+          code: 'ATTEMPT_UNREADABLE',
+          reason: `the attempt row could not be read: ${describe(error)}`,
         })
-      } finally {
-        inFlight.delete(request.attemptId)
       }
+      if (attempt === undefined) {
+        return record({
+          at,
+          taskId: '',
+          attemptId: request.attemptId,
+          outcome: 'refused',
+          code: 'ATTEMPT_NOT_FOUND',
+          reason: `no attempt "${request.attemptId}" exists to run`,
+        })
+      }
+      const base: LaunchRecordBase = { at, taskId: attempt.taskId, attemptId: request.attemptId }
+
+      // Rule: the right to run is re-read before the worker is resolved and before
+      // any port is touched. Here it comes after the row read and not before, for
+      // the reason stated on this entry point.
+      let open: boolean
+      try {
+        open = admitting()
+      } catch (error) {
+        return record({
+          ...base,
+          outcome: 'deferred',
+          code: 'ADMISSION_UNREADABLE',
+          reason: `the admission gate could not be read: ${describe(error)}`,
+        })
+      }
+      if (!open) {
+        return record({
+          ...base,
+          outcome: 'deferred',
+          code: 'ADMISSION_CLOSED',
+          reason: 'the controller does not hold the right to admit work (hold, lost lease, or shutdown)',
+        })
+      }
+      if (inFlight.has(request.attemptId)) {
+        return record({
+          ...base,
+          outcome: 'reused',
+          code: 'ALREADY_LAUNCHED',
+          reason: 'this attempt is already launching in this process; the second call touched no port',
+        })
+      }
+      // The mark is claimed before the first await, exactly as `launch` claims it:
+      // the row read above is synchronous, so no second call can pass the check
+      // between reading the attempt and marking it.
+      inFlight.add(request.attemptId)
+      /** Record a resume that will not run, releasing the mark a concurrent call must respect. */
+      function abandon(entry: AttemptLaunchRecord): AttemptLaunchRecord {
+        inFlight.delete(request.attemptId)
+        return record(entry)
+      }
+
+      const runner = worker()
+      if (runner === undefined) {
+        return abandon({
+          ...base,
+          outcome: 'refused',
+          code: 'WORKER_UNAVAILABLE',
+          reason: 'the attempt worker is not composed in this controller',
+        })
+      }
+      if (ATTEMPT_TERMINAL_STATES.includes(attempt.state)) {
+        return abandon({
+          ...base,
+          outcome: 'reused',
+          code: 'ATTEMPT_TERMINAL',
+          reason: `the attempt is already settled as "${attempt.state}"; no port was touched`,
+        })
+      }
+      if (worktreeBaseSha === undefined) {
+        return abandon({
+          ...base,
+          outcome: 'refused',
+          code: 'NO_WORKTREE',
+          reason:
+            'the attempt holds no worktree row, so no base commit is pinned: §19 isolation is not '
+            + 'configured for it. The row is left as the claim left it for the §49 reaper — it never '
+            + 'started, and this launch does not settle work it did not run',
+        })
+      }
+
+      let task
+      try {
+        task = await graph.get(attempt.taskId)
+      } catch (error) {
+        return abandon({
+          ...base,
+          outcome: 'refused',
+          code: 'TASK_NOT_FOUND',
+          reason: `the task could not be read: ${describe(error)}`,
+        })
+      }
+      // The identity is resolved by the attempt's own agent and by nothing else
+      // (`§2.8`): the decision that noticed the task names an identity of its own,
+      // and composing the session from that blueprint would run the successor as an
+      // agent the attempt never had.
+      const identity = await identityByAgentId(attempt.agentId)
+      if (identity === undefined) {
+        return abandon({
+          ...base,
+          outcome: 'refused',
+          code: 'AGENT_IDENTITY_UNKNOWN',
+          reason:
+            `no declared identity has the id "${attempt.agentId}" that attempt "${attempt.id}" records, so the `
+            + 'session preset of the continuation is unknown — a session must not be composed under a guessed '
+            + 'preset (MW-001, §6.1), and this one is not launched',
+        })
+      }
+      const preset = presetOf(identity)
+      if (preset === undefined) {
+        return abandon({
+          ...base,
+          outcome: 'refused',
+          code: 'AGENT_PRESET_UNKNOWN',
+          reason:
+            `the identity "${attempt.agentId}" of attempt "${attempt.id}" declares no session preset, so the `
+            + 'session it would run under is unknown — a session must not be composed under a guessed preset '
+            + '(MW-001, §6.1)',
+        })
+      }
+
+      // The attempt's **own** operation key, never a new one (`§2.8`): it is the key
+      // the review queue registered the attempt under, so the claim saga the worker
+      // runs finds the intent that names this attempt, adopts it, and can settle it.
+      const meta = metaOf(attempt.operationId, attempt, task.revision)
+      const admission: WorkerAdmission = Object.freeze({
+        // R-81: the worker's own §9 claim adopts this attempt instead of minting a
+        // second one, which is the whole reason `WorkerAdmission` carries an
+        // `attemptId` at all (K2 of the design falsification: without it the saga
+        // would supersede this successor as `stale` and create its own).
+        attemptId: attempt.id,
+        taskId: attempt.taskId,
+        workspaceId: attempt.workspaceId,
+        claimant: attempt.agentId,
+        agentId: attempt.agentId,
+        expectedRevision: task.revision,
+        leaseMs,
+        baseSha: worktreeBaseSha,
+        scope: Object.freeze({ agentPreset: preset }),
+        frozen: frozenRevisionsOf(identity),
+        instructions: buildAttemptInstructions(task.title, task.description),
+        meta,
+      })
+
+      return await execute(runner, handle, admission, attempt, meta, base)
     },
 
     entries(): readonly AttemptLaunchRecord[] {

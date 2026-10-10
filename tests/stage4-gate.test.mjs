@@ -23,11 +23,13 @@
  *   (`R-77`) — `app.reviewPath.rule`, `app.integration.integrate`,
  *   `app.integration.finalize` — and the surfaces refuse with a typed
  *   `ADAPTER_UNAVAILABLE` when their subsystem was never composed;
- * - the reject arm is exercised **honestly and narrowly** (owner decision, delta
- *   2в of `FREEZE-gate.md`): `reviewing -> changes-requested`, `review.rejected`,
- *   the findings and the checkpoint in the handoff, and a **registered successor**
- *   with no worktree of its own — the named `R-81` boundary, which this suite does
- *   not paper over by inventing the missing `changes-requested -> ready` writer;
+ * - the reject arm is exercised **to its continuation** (step 9, `R-81`): the walk to
+ *   `changes-requested`, `review.rejected`, the findings and the checkpoint in the
+ *   handoff, the retry edge `changes-requested -> ready` the queue now writes, a
+ *   registered successor that **owns the reviewed attempt's checkout**, and then the
+ *   second cycle — the tick redirects the decision to the continuation instead of
+ *   claiming it, the same attempt runs in the same directory, a new review is
+ *   requested, and approving and integrating it reaches `done`;
  * - the step-5 ownership arms still hold at this composition: a silent live attempt
  *   is escalated by the safety tick and **not** revoked, and an interrupted
  *   controller's lapsed attempt lease is recovered by the **next activation's
@@ -62,9 +64,11 @@
  *    pin as the base commit, `R-73`'s pre-repair shape). Here the run commits before
  *    it reports, so the mounted `gateHeadReader` has to read the moved head, the
  *    verdicts are about it, and the worktree row records it (`D5`).
- * 6. **The reject arm is narrow.** There a rejection walks to `changes-requested` and
- *    stops; here the successor the queue registers is read back from the database,
- *    and the loop limit is exercised in its own scenario (`retry-budget-exhausted`).
+ * 6. **The reject arm is not narrow any more.** Step 9 gave the retry its writer and
+ *    its checkout, so there a rejection walks out of the review to `ready`, the tick
+ *    continues the registered successor, and the second cycle is walked to `done`; the
+ *    loop limit is still exercised in its own scenario (`retry-budget-exhausted`), where
+ *    **no** continuation happens and the task stays with the human.
  *
  * ## What this suite does not prove
  *
@@ -73,7 +77,10 @@
  * raised, so no session and no model call exists anywhere in this file. The
  * `kind='diff'` artifact is still written by nobody in `packages/**` — the witness
  * states it, as a deployment does, and this suite does not claim a producer exists.
- * `R-81` (`changes-requested -> ready` has no writer) is named, not fixed.
+ * The retry's `ready` hop is the queue's; when the hop itself fails, or when the
+ * reviewed attempt holds no binding to copy, the reject is still committed and the
+ * task is left in `changes-requested` with a typed `continuation-not-moved` — a state
+ * **nothing enumerates**, and this suite does not exercise it.
  * `$DSH_HOME` never leaves `<repo>/.tmp/`; the live profile and the board ledger are
  * not addressed at all.
  */
@@ -273,8 +280,9 @@ function attemptRows(app, taskId = TASK_ID) {
 function worktreeRows(app, taskId = TASK_ID) {
   return rawRows(
     app,
-    'SELECT worktree.rowid, worktree.attempt_id, worktree.path, worktree.base_sha, worktree.head_sha, '
-      + 'worktree.settled_at FROM attempt_worktree AS worktree JOIN attempt ON attempt.attempt_id = worktree.attempt_id '
+    'SELECT worktree.rowid, worktree.attempt_id, worktree.path, worktree.branch, worktree.base_sha, '
+      + 'worktree.head_sha, worktree.settled_at FROM attempt_worktree AS worktree '
+      + 'JOIN attempt ON attempt.attempt_id = worktree.attempt_id '
       + 'WHERE attempt.task_id = ? ORDER BY worktree.rowid',
     taskId,
   )
@@ -618,9 +626,37 @@ function gitFixture(checkout) {
  * @param root - directory the registrations live under.
  * @param git - the git fake whose head table a registration seeds.
  */
-function worktreeFixture(root, git) {
+function worktreeFixture(root, git, appOf = () => undefined) {
   const registrations = new Map()
   const calls = []
+  /**
+   * The durable binding of one attempt, when the in-memory registry does not know it.
+   *
+   * A deployment's registry is a snapshot that must be **seeded from `attempt_worktree`**
+   * (`worktree-adapter/src/index.ts:11`, `adapter.ts:76-84`); nothing in `packages/**`
+   * does that seeding, and since `R-81г` the worker never calls `prepare`, so an attempt
+   * whose checkout the claim registered is invisible to this map. Reading the row is
+   * what a correctly seeded deployment does, and it is what makes the integrator's
+   * `resolve` answer about the checkout the attempt really ran in.
+   */
+  function durable(attemptId) {
+    const app = appOf()
+    if (app === undefined) return undefined
+    const [row] = rawRows(
+      app,
+      'SELECT path, branch, base_sha FROM attempt_worktree WHERE attempt_id = ?',
+      attemptId,
+    )
+    if (row === undefined) return undefined
+    return Object.freeze({
+      attemptId,
+      workspaceId: WORKSPACE_ID,
+      taskId: TASK_ID,
+      path: row.path,
+      branch: row.branch,
+      baseSha: row.base_sha,
+    })
+  }
   return {
     registrations,
     calls,
@@ -655,7 +691,7 @@ function worktreeFixture(root, git) {
       },
       async resolve(attemptId, meta) {
         calls.push(`resolve:${attemptId}`)
-        const registration = registrations.get(attemptId)
+        const registration = registrations.get(attemptId) ?? durable(attemptId)
         if (registration === undefined) {
           return core.fail(
             new core.MyWorkError('TASK_CONFLICT', `dsh-mywork: attempt "${attemptId}" has no worktree`, {
@@ -702,7 +738,12 @@ function runFixture(git) {
             meta,
           )
         }
-        sessions.set(request.runId, SESSION_ID)
+        // One session per attempt: the platform opens an idle-instance binding for the
+        // session a run reports, and a binding is opened once and closed, never reused.
+        // A successor reusing the first attempt's session id would be refused —
+        // correctly — so the fixture names each run's session after its own attempt.
+        const sessionId = request.attemptId === ATTEMPT_ID ? SESSION_ID : `session-${request.attemptId}`
+        sessions.set(request.runId, sessionId)
         const committed = await git.port.commit(
           { cwd: request.worktree.path, message: 'stage4: the fake session commits its work' },
           meta,
@@ -714,7 +755,7 @@ function runFixture(git) {
             runId: request.runId,
             attemptId: request.attemptId,
             outcome: 'completed',
-            sessionId: SESSION_ID,
+            sessionId,
             artifactRefs: Object.freeze([]),
           }),
           meta,
@@ -849,7 +890,7 @@ function fixture(options = {}) {
   mkdirSync(worktreesRoot, { recursive: true })
   const clock = new adapterTesting.FakeClock(START_MS)
   const git = gitFixture(checkout)
-  const worktrees = worktreeFixture(worktreesRoot, git)
+  const worktrees = worktreeFixture(worktreesRoot, git, () => app)
   const graph = graphFixture(options)
   const attention = attentionWriter()
   const run = runFixture(git)
@@ -930,7 +971,17 @@ function fixture(options = {}) {
         const headSha = JSON.parse(
           new TextDecoder().decode(gates[0].artifact.bytes),
         ).headSha
-        const registration = pieces.worktrees.registrations.get(request.attemptId)
+        // The checkout is read from the **durable binding**, not from the fixture's
+        // in-memory registry: since `R-81г` the worker adopts the row and never asks the
+        // port, so the registry is no longer the truth about where an attempt ran — and
+        // for the rejection's successor it never learns at all.
+        const [binding] = rawRows(
+          app,
+          'SELECT path, branch, base_sha FROM attempt_worktree WHERE attempt_id = ?',
+          request.attemptId,
+        )
+        assert.notEqual(binding, undefined, `the store holds no worktree binding for "${request.attemptId}"`)
+        const registration = { path: binding.path, branch: binding.branch, baseSha: binding.base_sha }
         const diffHash = unwrap(
           await pieces.git.port.diffHash(registration.path, registration.baseSha, headSha, request.meta),
         )
@@ -1312,10 +1363,11 @@ test('the reject arm: changes-requested, review.rejected, and a registered succe
       'executing->awaiting-review',
       'awaiting-review->reviewing',
       'reviewing->changes-requested',
+      'changes-requested->ready',
     ],
-    'the entry hop is the module\'s, the exit is the queue\'s, and both are legal domain edges',
+    'the entry hop is the module\'s, the exit is the queue\'s, and `R-81б` adds the retry edge its writer was missing',
   )
-  assert.equal(pieces.graph.task().state, 'changes-requested')
+  assert.equal(pieces.graph.task().state, 'ready', '`R-81б`: the rejection leaves the task executable again')
   assert.equal(core.canTransitionTask('changes-requested', 'ready'), true, 'the domain still allows the retry edge')
   assert.equal(core.canTransitionTask('changes-requested', 'done'), false, 'and a rejection is never a closure')
 
@@ -1328,30 +1380,33 @@ test('the reject arm: changes-requested, review.rejected, and a registered succe
   assert.equal(successor.state, 'created', 'the successor exists and has not run')
   assert.equal(successor.task_id, TASK_ID)
   assert.equal(successor.agent_id, AGENT_ID, 'it reuses the reviewed attempt\'s worker identity')
-  assert.equal(successor.operation_id, `review-reject:${claim.review_id}`, 'and it is the reject operation\'s row')
+  assert.equal(
+    successor.operation_id,
+    `review-reject:${claim.review_id.replace(/-/g, '').slice(0, 12)}`,
+    'and it is the reject operation\'s row — shortened, because a 52-character operation id '
+      + 'overruns the 64-character artifact-id budget the saga composes its audit ids from',
+  )
   assert.equal(successor.controller_epoch, app.lease.info().epoch)
   assert.ok(successor.fence > before.fence, 'the fence strictly advances, so the successor is not superseded work')
 
-  // ---- `R-81`, named: the successor has no worktree of its own, so nothing can run it. ----
+  // ---- `R-81`: the successor carries the reviewed attempt's own checkout. ----
   //
-  // The reject flow reuses the reviewed attempt's checkout (`command.worktree` is
-  // echoed back unchanged) and writes no `attempt_worktree` row for the successor.
-  // `attempt-launch` would refuse it with `NO_WORKTREE`, and — the other half of
-  // `R-81` — no writer moves a task from `changes-requested` back to `ready`, so this
-  // suite does not pretend the second run happens. The boundary is recorded as a
-  // defect with the trigger "the first consumer that needs a second run after a
-  // rejection"; it is not repaired here (`FREEZE-gate.md`, delta 2в).
+  // The rejection no longer *echoes* the reviewed checkout and stops there: the queue
+  // copies the reviewed attempt's `attempt_worktree` row into the successor's own row —
+  // the same directory, the same branch, the same pinned base, which is what `E-24` (б)
+  // requires. `head_sha`/`settled_at` stay NULL: the row describes a checkout that
+  // exists, and the successor has not finished in it. This is the half that used to be
+  // recorded as a defect with the trigger "the first consumer that needs a second run".
   const worktrees = worktreeRows(app)
   assert.deepEqual(
-    worktrees.map(row => [row.attempt_id, row.head_sha]),
-    [[ATTEMPT_ID, COMMIT_SHA]],
-    'one worktree binding, for the reviewed attempt: the successor has none',
+    worktrees.map(row => [row.attempt_id, row.path, row.branch, row.base_sha, row.head_sha]),
+    [
+      [ATTEMPT_ID, registration.path, registration.branch, BASE_SHA, COMMIT_SHA],
+      [successor.attempt_id, registration.path, registration.branch, BASE_SHA, null],
+    ],
+    'the successor is bound to the reviewed attempt\'s own checkout, and has no head yet',
   )
-  assert.equal(
-    worktrees.some(row => row.attempt_id === successor.attempt_id),
-    false,
-    'and the reviewed checkout is the one the rejection names for reuse',
-  )
+  assert.equal(worktrees[1].settled_at, null, 'and the copied binding is unsettled')
   const [rejected] = reviewRows(app)
   assert.equal(rejected.state, 'rejected', 'the claim is terminal')
 
@@ -1371,6 +1426,61 @@ test('the reject arm: changes-requested, review.rejected, and a registered succe
     { artifactId: `checkpoint-${ATTEMPT_ID}`, hash: pieces.lastEvidence.checkpoint.hash },
     'the checkpoint reached the claim through the witness\'s package, not through a second write',
   )
+
+  // ---- `R-81`: the rejection has a continuation, and the tick is what drives it. ----
+  //
+  // The task is back in `ready` and the successor holds the reviewed attempt's checkout,
+  // so the next decision the scheduler makes for it is not a claim: the composition
+  // redirects it to the registered continuation, which projects the task into `assigned`
+  // and runs *the attempt the rejection created*. That is the whole of `R-81в`, and the
+  // proof is a row count rather than the journal: a §9 claim would have settled the
+  // successor as `stale` and minted its own, leaving three attempt rows. Two rows is the
+  // assertion that no second attempt exists.
+  await pieces.clock.advance(INTERVAL_MS)
+  await waitFor(() => app.attempts.entries().length >= 2, 'the continuation\'s launch record')
+  await waitFor(() => reviewRows(app).length >= 2, 'the second review claim')
+  assert.deepEqual(
+    pieces.graph.journal().slice(-4),
+    ['changes-requested->ready', 'ready->assigned', 'assigned->executing', 'executing->awaiting-review'],
+    'the retry edge, the projection, and the two hops the review path owns',
+  )
+  const continued = attemptRows(app)
+  assert.equal(continued.length, 2, '`R-81в`: one rejection produced exactly one new attempt, not two')
+  assert.equal(continued[1].attempt_id, successor.attempt_id, 'and it is the successor the queue registered')
+  assert.equal(continued[1].state, 'completed', 'the continuation ran it to a terminal state')
+  assert.equal(
+    pieces.run.calls[1].cwd,
+    pieces.run.calls[0].cwd,
+    '`R-81г`: the second run happens in the reviewed attempt\'s own checkout',
+  )
+  const [second] = reviewRows(app).slice(1)
+  assert.equal(second.attempt_id, successor.attempt_id, 'the new review is about the continued attempt')
+  assert.equal(second.state, 'queued', 'and it is waiting for a reviewer, exactly like the first')
+
+  // ---- The second cycle closes: the continued attempt is approved and integrated. ----
+  const approvedAgain = unwrap(await app.reviewPath.rule({
+    reviewId: second.review_id,
+    expectedRevision: second.revision,
+    verdict: 'approve',
+    actor: REVIEWER,
+    worktree: Object.freeze({
+      worktreeId: `wt-${successor.attempt_id}`,
+      cwd: registration.path,
+      baseSha: registration.baseSha,
+    }),
+    reason: 'the continued run implements the criterion the first run did not',
+    meta: metaOf(`review-rule:${second.review_id}`),
+  }))
+  assert.equal(approvedAgain.outcome, 'ruled', `the second verdict was ruled: ${JSON.stringify(approvedAgain)}`)
+  assert.equal(pieces.graph.task().state, 'approved')
+  const closed = unwrap(await app.integration.integrate({
+    attemptId: successor.attempt_id,
+    expectedRevision: pieces.graph.task().revision,
+    meta: metaOf(`integration:${successor.attempt_id}`),
+  }))
+  assert.equal(closed.state, 'done', 'the loop closes: the second cycle reaches done')
+  assert.equal(pieces.graph.task().state, 'done')
+  assert.deepEqual(pieces.graph.journal().slice(-2), ['approved->integrating', 'integrating->done'])
 
   process.stdout.write(
     `stage4-gate reject: event=${String(ruled.event)} state=${pieces.graph.task().state} `
@@ -1398,13 +1508,14 @@ test('the reject arm at the loop limit escalates the task with retry-budget-exha
     }),
     controllerEpoch: app.lease.info().epoch,
     leaseMs: 60_000,
-    // The number that bounds the review loops is `BudgetLimits.maxAttempts`:
-    // `resolveReviewLoopLimit` (`review-queue.ts:1002-1006`) reads that field and
-    // falls back to `DEFAULT_MAX_REVIEW_LOOPS = 3` otherwise. `maxReviewLoops` is a
-    // §30 limit of its own and is *not* what this seam consults, so passing it here
-    // alone would leave the first reject creating a successor instead of escalating.
-    // The task has one attempt, so `maxAttempts: 1` is `attempts >= loopLimit`.
-    budget: Object.freeze({ maxAttempts: 1 }),
+    // The number that bounds the review loops is `BudgetLimits.maxReviewLoops`:
+    // `resolveReviewLoopLimit` reads that field and falls back to
+    // `DEFAULT_MAX_REVIEW_LOOPS = 3` otherwise (`R-82`). `maxAttempts` is a §30 limit
+    // of its own — the budget of *attempts*, canon 8 — and this seam does not consult
+    // it, so passing it here alone would leave the first reject creating a successor
+    // instead of escalating. The task has one attempt, so `maxReviewLoops: 1` is
+    // `attempts >= loopLimit`.
+    budget: Object.freeze({ maxReviewLoops: 1 }),
     meta: metaOf(`review-reject-limit:${claim.review_id}`),
   }))
 

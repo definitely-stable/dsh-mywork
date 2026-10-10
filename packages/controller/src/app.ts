@@ -57,6 +57,7 @@ import {
   createArtifactRetentionMigration,
   createArtifactStore,
   createAuditLog,
+  getArtifact,
   readAttemptActivity,
   type ArtifactStore,
   type AuditLog,
@@ -128,6 +129,12 @@ import {
 import { createBudgetMeter, type BudgetMeter, type TokenMeterPort } from './budget-meter.ts'
 import { createCatalogObservation, type CatalogObservation } from './catalog-observation.ts'
 import type { AgentLivenessPort } from './agent-liveness.ts'
+import {
+  createRejectContinuation,
+  type RejectContinuation,
+  type RejectContinuationRecord,
+  type RejectContinuationStats,
+} from './reject-continuation.ts'
 import {
   createClientSessions,
   resolveMyWorkDeployment,
@@ -834,6 +841,26 @@ export interface MyWorkApplication {
    * noticed here?".
    */
   readonly stallDetection: StallDetectionSnapshot
+  /**
+   * Step 9 (`R-81в`): the path a retry after a rejection takes, and what it has done.
+   *
+   * Without it the redirect is invisible: "the successor was continued" and "the tick
+   * did nothing" would read the same from outside, which is the silence criterion 7 of
+   * this step's design forbids.
+   */
+  readonly rejectContinuation: {
+    /** Whether the review path exists — a rejection is what registers what this continues. */
+    composed(): boolean
+    /** The retained records, oldest first. */
+    entries(): readonly RejectContinuationRecord[]
+    /** A frozen snapshot of the counters, or `undefined` when nothing is composed. */
+    stats(): RejectContinuationStats | undefined
+  }
+  /**
+   * Step 9 (`R-80`): the bindings whose head the last §49 pass finished, and the ones
+   * it could only count because no witness said a head had been read.
+   */
+  readonly headRepair: { readonly headsHealed: number; readonly headsUnwitnessed: number }
   /** Bring everything up; idempotent. */
   start(): Promise<void>
   /** Take everything down; idempotent and safe to call twice. */
@@ -1014,6 +1041,26 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   let reviewQueue: ReviewQueue | undefined
   /** Step 7: the production review path, composed where the deployment named its seam. */
   let reviewLaunch: ReviewLaunch | undefined
+  /**
+   * Step 9 (`R-81в`): the path a retry after a rejection takes.
+   *
+   * Composed only where the review path is, because a rejection is what creates the
+   * registered successor it runs. Declared here rather than beside its construction so
+   * the admit sink below reads the current one, exactly as `reviewLaunch` does.
+   */
+  let rejectContinuation: RejectContinuation | undefined
+  /**
+   * Step 9 (`R-80`): what the last §49 pass did about half-finished bindings.
+   *
+   * Kept here rather than inside `lease.reconcileReport`, whose shape belongs to the
+   * lease lifecycle and is pinned; a zeroed snapshot **after an activation** means the
+   * pass ran and found nothing to finish, which is a different answer from "no pass has
+   * run" — on a passive controller, or before `start()`, it means the latter.
+   */
+  let headRepair: { readonly headsHealed: number; readonly headsUnwitnessed: number } = Object.freeze({
+    headsHealed: 0,
+    headsUnwitnessed: 0,
+  })
   /** Step 7: the integrator, composed only where the deployment named a carrier. */
   let integration: IntegrationComposition | undefined
   let teamState: TeamStateStore | undefined
@@ -1409,6 +1456,44 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
       ...(options.agentLiveness === undefined
         ? {}
         : { liveness: (agentId: string) => options.agentLiveness?.isLive(agentId) }),
+      // `R-80`: the §49 pass also finishes a binding whose head was read but never
+      // written — the window between the settle and the head write. Both halves are
+      // needed and neither is invented here: the store is what lets the pass see the
+      // population at all (a terminal attempt with an unsettled binding), and the
+      // reader is the **witness** that a head was read in the first place.
+      //
+      // The witness is the run's own report body, written before the settlement, so it
+      // survives the window. A base-pinned gate result is deliberately **not** accepted
+      // as a witness: a deployment that mounted no head reader writes exactly that, and
+      // healing it would record a head nobody read.
+      store: () => controller,
+      heads: async (attemptId: string) => {
+        const open = controller
+        if (open === undefined) return undefined
+        const witnessed = open.transaction(tx => {
+          const row = tx.get(
+            "SELECT artifact_id, hash FROM artifacts WHERE attempt_id = ? AND kind = 'worker-report' ORDER BY created_at DESC LIMIT 1",
+            attemptId,
+          )
+          if (row === undefined) return undefined
+          try {
+            const artifact = getArtifact(tx, {
+              artifactId: String(row['artifact_id']),
+              hash: String(row['hash']),
+            })
+            const body = JSON.parse(new TextDecoder().decode(artifact.bytes)) as {
+              readonly worktree?: { readonly headShaRead?: unknown }
+            }
+            const head = body.worktree?.headShaRead
+            return typeof head === 'string' && /^[0-9a-f]{40}$/.test(head) ? head : undefined
+          } catch {
+            // An unreadable or malformed witness is silence, not a licence to write:
+            // the pass counts it (`headsUnwitnessed`) instead of guessing a head.
+            return undefined
+          }
+        })
+        return witnessed
+      },
     })
     const outcome = await reconciler.reconcile()
     if (outcome.attention.length > 0) {
@@ -1483,6 +1568,21 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
         // finding A4).
         const verdict = await attemptLaunch.precheck(admission)
         if (!verdict.ok) return
+      }
+      // Step 9 (`R-81в`): a decision whose task holds the successor a rejection
+      // registered is not claimed — it is *continued*. The redirect sits after the
+      // precheck and before the routing, so the **routing's** §9 claim is never invoked
+      // for that task and the registered attempt is the one that runs. (The worker's own
+      // `saga.claim` still runs, and it is what adopts the attempt and projects the
+      // task — see FREEZE delta 5; "no claim at all" would be false.)
+      //
+      // It is guarded by the same admission gate the claim is: with the gate closed,
+      // the decision falls through to the routing, which defers it, and the task stays
+      // in `ready` with its successor — so the tick after the gate reopens continues
+      // it. Moving the task into `assigned` under a closed gate would strand it there.
+      if (rejectContinuation !== undefined && (runtime?.admitting ?? false)) {
+        const continued = await rejectContinuation.admit(admission)
+        if (continued !== undefined) return
       }
       await routingAdmit.admit(admission, plan)
       if (attemptLaunch === undefined || runtime === undefined) return
@@ -1747,6 +1847,28 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
       entries: (): readonly AttemptLaunchRecord[] => attemptLaunch?.entries() ?? Object.freeze([]),
       stats: (): AttemptLaunchStats => attemptLaunch?.stats() ?? EMPTY_ATTEMPT_LAUNCH_STATS,
     }),
+    // Step 9 (`R-81в`): reserved rather than `undefined` where the review path was not
+    // composed, so a deployment can tell "composed and idle" from "not composed at all".
+    //
+    // `composed` is derived from **both** halves on purpose: this module is torn down by
+    // `clearComposition()` alongside the review path, and an answer read from this object
+    // alone would keep saying `true` after `stop()` — the two surfaces would disagree
+    // about one question, and this one would be wrong in the optimistic direction
+    // (delta-verification finding N1). The retained records survive the teardown, as the
+    // attempts surface's do; only the "is it composed" answer follows the composition.
+    rejectContinuation: Object.freeze({
+      composed: () => rejectContinuation !== undefined && reviewLaunch !== undefined,
+      entries: (): readonly RejectContinuationRecord[] => rejectContinuation?.entries() ?? Object.freeze([]),
+      stats: (): RejectContinuationStats | undefined =>
+        rejectContinuation !== undefined && reviewLaunch !== undefined ? rejectContinuation.stats() : undefined,
+    }),
+    // Step 9 (`R-80`): the head repairs of the last §49 pass. It is not folded into
+    // `lease.reconcileReport` on purpose — that shape belongs to the lease lifecycle and
+    // is pinned in six places — and without it "a head was finished" would be
+    // indistinguishable from "the pass found nothing".
+    get headRepair(): { readonly headsHealed: number; readonly headsUnwitnessed: number } {
+      return headRepair
+    },
     integration: Object.freeze({
       // A getter, not a value: the subsystem is composed in `openStores`, long
       // after this literal is built, so a `composed` captured here would answer
@@ -1970,6 +2092,21 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                     clock,
                     ...(diagnostics ? { diagnostics: true } : {}),
                   })
+              // Step 9 (`R-81в`): the retry after a rejection. It exists only where the
+              // review path does — a rejection is what registers the successor it runs —
+              // and it is deliberately **not** routed through the §9 claim: a claim
+              // would settle the registered successor as `stale` and mint a second
+              // attempt, which is the doubling `R-81в` forbids.
+              rejectContinuation = reviewLaunch === undefined || attemptLaunch === undefined
+                ? undefined
+                : createRejectContinuation({
+                    store: () => controller,
+                    graph,
+                    attempts: () => attemptLaunch,
+                    review: () => reviewLaunch,
+                    clock,
+                    ...(diagnostics ? { diagnostics: true } : {}),
+                  })
               // Step 7: the integrator, composed where the deployment named the
               // carrier it escalates through. It is rebuilt per leadership like
               // every other subsystem, and it is the **only** path to `done`
@@ -2035,6 +2172,10 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
               )
             }
             const recovery = await recoverUnfinishedWork()
+            headRepair = Object.freeze({
+              headsHealed: recovery.headsHealed,
+              headsUnwitnessed: recovery.headsUnwitnessed,
+            })
             return Object.freeze({
               operations: recovery.operations,
               leases: leadership.staleLeasesReclaimed + recovery.leases,

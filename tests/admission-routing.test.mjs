@@ -328,7 +328,7 @@ test('a review decision is unrouted, never claimed (criterion 7)', async () => {
   const [entry] = routing.entries()
   assert.equal(entry.outcome, 'unrouted')
   assert.equal(entry.code, 'CLAIM_UNROUTED_KIND')
-  assert.equal(entry.reason, 'review-path-not-composed')
+  assert.equal(entry.reason, 'review-not-claimed-through-saga')
   assert.equal(entry.reviewId, REVIEW, 'the review the decision named is kept on the record')
   assert.equal(entry.agentId, 'Rev-1')
   assert.equal(claims.commands.length, 0, 'the §9 saga is not the review path (§6)')

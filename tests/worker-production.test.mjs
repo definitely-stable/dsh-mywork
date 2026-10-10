@@ -591,9 +591,9 @@ test('one decision runs one attempt through claim → prepare → materialize �
       // attempt's own checkout inside the claim (§19);
       'git.resolveHead',
       'worktrees.prepare',
-      // the worker asks again and adopts what the claim registered;
-      'worktrees.prepare',
-      'worktrees.resolve',
+      // and the worker asks for nothing: `R-81г` makes it adopt the durable
+      // binding the claim just wrote, so the port that names a directory from the
+      // attempt id is never asked for a second one;
       'context.materialize',
       'runtime.run',
     ],
@@ -605,8 +605,6 @@ test('one decision runs one attempt through claim → prepare → materialize �
       'claim',
       'git.resolveHead',
       'worktrees.prepare',
-      'worktrees.prepare',
-      'worktrees.resolve',
       'context.materialize',
       'runtime.run',
       'settle',
@@ -614,9 +612,15 @@ test('one decision runs one attempt through claim → prepare → materialize �
     "the criterion's sequence: claim → prepare → materialize → run → settle",
   )
 
-  const [firstPrepare, secondPrepare] = fakes.journal.filter(entry => entry.call === 'worktrees.prepare')
-  assert.equal(firstPrepare.attemptRow, 'leased', 'the claim wrote the attempt row before the checkout')
-  assert.equal(secondPrepare.attemptRow, 'leased', 'the row is still the claim\'s when the worker asks')
+  // `R-81г`: exactly one checkout is cut, and it is the claim's. The worker asks
+  // neither `prepare` — which would name a second directory derived from the attempt
+  // id — nor `resolve`, which answers from the in-process registry a restart does
+  // not have; its registration comes from the `attempt_worktree` row, which is why
+  // the run below lands in the directory that row names.
+  const prepares = fakes.journal.filter(entry => entry.call === 'worktrees.prepare')
+  assert.equal(prepares.length, 1, 'one attempt, one checkout: the worker cut none')
+  assert.equal(prepares[0].attemptRow, 'leased', 'the claim wrote the attempt row before the checkout')
+  assert.equal(fakes.count('worktrees.resolve'), 0, 'the worker adopts the durable row, not the registry')
   const ranCall = fakes.journal.find(entry => entry.call === 'runtime.run')
   assert.equal(ranCall.attemptRow, 'leased', 'the attempt was live when the run was asked for')
   assert.equal(attemptState(app), 'completed', 'and terminal once it answered: the worker settled it')

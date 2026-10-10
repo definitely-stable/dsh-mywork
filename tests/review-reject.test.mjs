@@ -119,9 +119,17 @@ async function openQueueDatabase(clock) {
   const book = await storage.openStore({ path, migrations: baseMigrations, clock: { now: () => clock.nowMs } })
   const allocator = allocatorModule.createMigrationAllocator(book, { now: () => clock.nowMs })
   const version = allocator.allocate({ key: execution.REVIEW_CLAIM_ALLOCATION_KEY })
+  // R-81а makes the reject path copy the reviewed attempt's binding to its
+  // successor, so the binding table is part of what this queue is composed with —
+  // under the version the composition root allocates, never a literal.
+  const worktreeVersion = allocator.allocate({ key: 'attempt-worktree' })
   book.close()
   const migration = execution.createReviewClaimMigration({ version })
-  const store = await storage.openStore({ path, migrations: [...baseMigrations, migration], clock: { now: () => clock.nowMs } })
+  const store = await storage.openStore({
+    path,
+    migrations: [...baseMigrations, migration, execution.createAttemptWorktreeMigration(worktreeVersion)],
+    clock: { now: () => clock.nowMs },
+  })
   return { store, migration }
 }
 
@@ -184,6 +192,18 @@ async function baseHarness() {
   const graph = fakeGraph()
   const queue = execution.createReviewQueue({ store, graph: graph.port, clock: clock.port, migration, git: fakeGit() })
   insertAttempt(store, { id: 'A-1', state: 'running', settled: true }, clock.nowMs)
+  // R-81а: the reviewed attempt owns a checkout, so a rejection has a binding to
+  // copy and every cycle below walks the continuation branch. A successor inherits
+  // the row, so the chain keeps its binding from one cycle to the next.
+  store.transaction(tx =>
+    execution.insertAttemptWorktree(tx, {
+      attemptId: 'A-1',
+      path: 'H:\\ws\\attempt-A-1',
+      branch: 'mywork/T-1-A-1',
+      baseSha: 'c'.repeat(40),
+      createdAt: clock.nowMs,
+    }),
+  )
   return { store, graph, queue, clock }
 }
 
@@ -240,10 +260,14 @@ test('a rejection asks the task for changes instead of continuing', async () => 
     assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error.message)
     assert.equal(outcome.value.claim.state, 'rejected')
     assert.equal(outcome.value.review.state, 'rejected')
-    assert.equal(outcome.value.taskState, 'changes-requested')
-    assert.deepEqual(h.graph.transitions, ['changes-requested'], 'one transition, to the side state')
-    assert.equal(h.graph.transitions.includes('ready'), false, 'a rejection never jumps back to ready')
-    assert.equal(h.graph.tasks.get('T-1').state, 'changes-requested')
+    // R-81: the rejection reopens the work, so the state the caller is told about is
+    // the one the task ended in — `ready` — and the journal shows both hops: the move
+    // to the side state, then the named writer of `changes-requested → ready` that
+    // runs after the successor's row has committed.
+    assert.equal(outcome.value.taskState, 'ready')
+    assert.equal(outcome.value.worktreeBinding, 'copied', 'the successor inherits the reviewed checkout')
+    assert.deepEqual(h.graph.transitions, ['changes-requested', 'ready'], 'the reject moves the task to the side state and back')
+    assert.equal(h.graph.tasks.get('T-1').state, 'ready')
     assert.equal(outcome.value.rejected, 1)
     assert.equal(outcome.value.loopLimit, execution.DEFAULT_MAX_REVIEW_LOOPS)
   } finally {
@@ -267,7 +291,7 @@ test('an automatic deny may request changes but an automatic allow may not', asy
     })
     assert.equal(denied.ok, true, denied.ok ? '' : denied.error.message)
     assert.equal(denied.value.claim.state, 'rejected')
-    assert.equal(denied.value.taskState, 'changes-requested')
+    assert.equal(denied.value.taskState, 'ready', 'R-81: a denial reopens the work like any other rejection')
   } finally {
     deniedHarness.store.close()
   }
@@ -444,14 +468,14 @@ test('an escalation produces a human decision request and attention', async () =
 })
 
 test('the review loop is bounded and the excess needs a human', async () => {
-  const run = async (maxAttempts, cycles) => {
+  const run = async (budget, cycles) => {
     const h = await baseHarness()
     const outcomes = []
     // The queue mints the id of the attempt a rejection creates, so the cycle
     // continues with the id it returned rather than with a guessed name.
     let attemptId = 'A-1'
     for (let cycle = 1; cycle <= cycles; cycle += 1) {
-      const next = await rejectOnce(h, { attemptId, cycle, budget: maxAttempts === undefined ? undefined : { maxAttempts } })
+      const next = await rejectOnce(h, { attemptId, cycle, budget })
       outcomes.push(next)
       if (next.attempt !== undefined) {
         // The card path puts the task back into review and settles the attempt
@@ -474,7 +498,11 @@ test('the review loop is bounded and the excess needs a human', async () => {
 
   const byDefault = await run(undefined, 3)
   try {
-    assert.deepEqual(byDefault.outcomes.map(outcome => outcome.taskState), ['changes-requested', 'changes-requested', 'needs-attention'])
+    // R-81: every cycle under the limit reopens the work, so the state the queue
+    // reports is `ready`; the cycle that reaches the limit is the only one that
+    // stops with the human, and it reports `needs-attention`.
+    assert.deepEqual(byDefault.outcomes.map(outcome => outcome.taskState), ['ready', 'ready', 'needs-attention'])
+    assert.deepEqual(byDefault.outcomes.map(outcome => outcome.worktreeBinding), ['copied', 'copied', 'absent'])
     const last = byDefault.outcomes.at(-1)
     assert.equal(last.attempt, undefined, 'the attempt over the limit is not created')
     assert.equal(last.attention.reason, 'retry-budget-exhausted')
@@ -494,14 +522,34 @@ test('the review loop is bounded and the excess needs a human', async () => {
     byDefault.h.store.close()
   }
 
-  // The §30 budget of the task is what bounds the loop, not the queue's default.
-  const byBudget = await run(2, 2)
+  // R-82: the loop is bounded by the task's `maxReviewLoops`, not by the queue's
+  // reserve and not by `maxAttempts` — a budget of one *attempt* is not a budget of
+  // one *loop* (§17 declares 8 and 4, two different quantities). The comparison
+  // itself is unchanged and counts attempt rows, so a limit of 2 is reached by the
+  // second attempt, i.e. after one completed loop.
+  const byBudget = await run({ maxReviewLoops: 2 }, 2)
   try {
-    assert.equal(byBudget.outcomes[0].taskState, 'changes-requested')
+    assert.equal(byBudget.outcomes[0].taskState, 'ready')
     assert.equal(byBudget.outcomes[1].taskState, 'needs-attention')
     assert.equal(byBudget.outcomes[1].loopLimit, 2)
-    assert.equal(byBudget.dbAttempts, 2, 'the budget of two attempts is honoured')
+    assert.equal(byBudget.dbAttempts, 2, 'the budget of two loops is honoured')
   } finally {
     byBudget.h.store.close()
+  }
+
+  // The same path under a budget that declares attempts only: `maxAttempts` is not
+  // read on this seam any more, so the reserve of 3 is what bounds the loop. This is
+  // the pin that M2 (restoring `budget.maxAttempts`) turns red.
+  const byAttemptsOnly = await run({ maxAttempts: 1 }, 2)
+  try {
+    assert.deepEqual(
+      byAttemptsOnly.outcomes.map(outcome => outcome.taskState),
+      ['ready', 'ready'],
+      'maxAttempts does not bound the review loop',
+    )
+    assert.deepEqual(byAttemptsOnly.outcomes.map(outcome => outcome.loopLimit), [3, 3], 'the reserve of 3 is in force')
+    assert.equal(byAttemptsOnly.dbAttempts, 3, 'A-1 and two successors')
+  } finally {
+    byAttemptsOnly.h.store.close()
   }
 })

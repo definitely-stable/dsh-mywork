@@ -59,6 +59,7 @@ import {
   type WorkspaceId,
   type WorktreePort,
   type WorktreeRefusal,
+  type WorktreeRegistration,
   type WorktreeRequest,
 } from '@dsh-mywork/contracts'
 import {
@@ -381,6 +382,7 @@ function requireClaim(command: ClaimCommand): void {
   if (input['leaseMs'] === 0) {
     throw new ExecutionError('invalid-input', 'dsh-mywork: leaseMs must be a positive integer')
   }
+  if (input['attemptId'] !== undefined) requireText(input['attemptId'], 'attemptId')
   requireObject(input['meta'], 'the operation identity')
 }
 
@@ -598,6 +600,50 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
   }
 
   /**
+   * The attempt a claim names, when it may be adopted (R-81).
+   *
+   * A named attempt is adoptable only while it is **live** and belongs to the same
+   * task: a terminal attempt cannot execute, and another task's attempt is not this
+   * saga's to continue. Both are refusals rather than a reason to mint a second
+   * attempt under the same `operationId` — the durable row a review queue
+   * registered *is* the attempt the continuation is supposed to run, and minting a
+   * replacement would leave the registered one `stale` and named by no saga.
+   * @param tx - transaction to read through.
+   * @param attemptId - the attempt the claim names.
+   * @param taskId - the task the claim is for.
+   * @returns the attempt, or `undefined` when it may not be adopted.
+   */
+  function adoptableAttempt(
+    tx: MyWorkTransaction,
+    attemptId: AttemptId,
+    taskId: TaskId,
+  ): AttemptRecord | undefined {
+    const named = readAttempt(tx, attemptId)
+    if (named === undefined) return undefined
+    if (named.taskId !== taskId) return undefined
+    if (isTerminalAttempt(named.state)) return undefined
+    return named
+  }
+
+  /**
+   * The refusal a claim that names an attempt nobody may adopt is answered with.
+   *
+   * `CONTRACT_MISMATCH`, not a conflict: the caller asserted an attempt identity
+   * that contradicts what the store holds, and no retry of this claim can make the
+   * named attempt adoptable. `details.reason` names the case so a caller can tell
+   * this apart from the saga's other contract mismatches without matching prose.
+   * @param attemptId - the attempt the caller named.
+   * @param taskId - the task the claim was for.
+   */
+  function notAdoptable(attemptId: AttemptId, taskId: TaskId): MyWorkError {
+    return new MyWorkError(
+      'CONTRACT_MISMATCH',
+      `dsh-mywork: attempt "${attemptId}" cannot be adopted by the claim of task "${taskId}"`,
+      { details: { attemptId, taskId, reason: 'attempt-not-adoptable' } },
+    )
+  }
+
+  /**
    * §9 step 3: create the attempt with its lease and its fence.
    *
    * Superseding a live attempt happens here, and only here. A second saga reaches
@@ -606,6 +652,10 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
    * that attempt to `stale` records a decision the backend made, rather than
    * stealing work MyWork merely believes is free. The partial unique index would
    * refuse the insert otherwise, which is the §17 invariant holding either way.
+   *
+   * The one exception is the adoption path of R-81: an intent that **names** an
+   * attempt does not mint one, it continues the named one — see
+   * {@link adoptableAttempt}.
    */
   function createAttempt(
     tx: MyWorkTransaction,
@@ -614,6 +664,17 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
     leaseMs: number,
   ): { readonly attempt: AttemptRecord; readonly superseded?: AttemptRecord } {
     const at = now()
+    if (intent.attemptId !== undefined) {
+      // R-81. The named attempt keeps its own id, fence, controller epoch, lease
+      // and agent, and — the point of the whole path — its own `operationId`: the
+      // claim intent was recorded under that same `operationId`, which is how
+      // `settle` finds the saga that owns the attempt. Superseding it here instead
+      // would leave the registered attempt `stale`, settleable by nobody, holding
+      // nothing but the record that it was thrown away.
+      const adopted = adoptableAttempt(tx, intent.attemptId, intent.taskId)
+      if (adopted === undefined) throw notAdoptable(intent.attemptId, intent.taskId)
+      return Object.freeze({ attempt: adopted })
+    }
     const superseded = readLiveAttempt(tx, intent.taskId)
     if (superseded !== undefined) {
       const moved = settleAttempt(tx, superseded.id, superseded.state, 'stale', at)
@@ -800,6 +861,14 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
         return created.attempt
       })
     } catch (error) {
+      if (error instanceof MyWorkError) {
+        // The adoption guard of R-81. Its refusal is already typed and already
+        // names its reason, and it is not retryable: the intent called for an
+        // attempt that is not there to continue. Converting it into a conflict
+        // would both lose the code the caller must act on and move the saga to
+        // `recovering`, as if a later pass could produce the attempt after all.
+        return fail(error, meta)
+      }
       if (error instanceof ExecutionError && error.code === 'conflict') {
         const failure = describe(error)
         // The state is read again rather than assumed: the transaction that threw
@@ -826,58 +895,95 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
     // the attempt and its fence are already committed, so a crash here leaves a
     // statement of what was about to happen rather than a half-written row.
     if (isolation !== undefined && baseSha !== undefined) {
-      const request: WorktreeRequest = Object.freeze({
-        workspaceId: attempt.workspaceId,
-        taskId: attempt.taskId,
-        attemptId: attempt.id,
-        baseSha,
-      })
-      const prepared = await isolation.port.prepare(request, meta)
-      if (!prepared.ok) {
-        const refusal = refusalOfFailure(prepared.error)
-        const failure = `${prepared.error.code}: ${prepared.error.message}`
-        const at = now()
-        store.transaction(tx => {
-          const current = readIntent(tx, intent.operationId)
-          if (current === undefined) return
-          // The attempt never ran, so it is revoked rather than failed: revoking
-          // releases the task's lease slot and records that the lease was taken
-          // back before any work happened, while the intent is abandoned because
-          // the claim produced no execution at all.
-          settleAttempt(tx, attempt.id, attempt.state, 'revoked', at)
-          advanceIntent(tx, current.operationId, current.state, 'abandoned', at, { failure })
-          writeSteps(tx, current.operationId, markStep(readSteps(tx, current.operationId), 'attempt', 'failed', failure))
-        })
-        return fail(
-          new MyWorkError(
-            refusal === undefined ? 'TASK_CONFLICT' : WORKTREE_REFUSAL_CODES[refusal],
-            prepared.error.message,
-            { details: { ...prepared.error.details, refusal, attemptId: attempt.id, reason: 'worktree-refused' } },
-          ),
-          meta,
+      // §19 with the row already written: the attempt already owns a checkout, so
+      // the port is **not** asked for another one. This is the continuation case of
+      // R-81 — a review queue copies the binding of the rejected attempt onto its
+      // successor (§2.10), and the successor has to work in that same directory.
+      // Asking `prepare` again would cut a second checkout and bind the attempt to a
+      // path nobody recorded, which is the state §19 exists to make impossible. What
+      // is verified instead is the base: a binding cut from a different commit is a
+      // checkout this attempt must not work in.
+      const recorded = store.transaction(tx => readAttemptWorktree(tx, attempt.id))
+      if (recorded !== undefined && recorded.baseSha !== baseSha) {
+        throw new ExecutionError(
+          'conflict',
+          `dsh-mywork: attempt "${attempt.id}" is bound to base "${recorded.baseSha}", not to the pinned base "${baseSha}"`,
+          {
+            details: {
+              attemptId: attempt.id,
+              recorded: recorded.baseSha,
+              pinned: baseSha,
+              reason: 'worktree-base-mismatch',
+            },
+          },
         )
+      }
+      let prepared: WorktreeRegistration | undefined
+      if (recorded === undefined) {
+        const request: WorktreeRequest = Object.freeze({
+          workspaceId: attempt.workspaceId,
+          taskId: attempt.taskId,
+          attemptId: attempt.id,
+          baseSha,
+        })
+        const outcome = await isolation.port.prepare(request, meta)
+        if (!outcome.ok) {
+          const refusal = refusalOfFailure(outcome.error)
+          const failure = `${outcome.error.code}: ${outcome.error.message}`
+          const at = now()
+          store.transaction(tx => {
+            const current = readIntent(tx, intent.operationId)
+            if (current === undefined) return
+            // The attempt never ran, so it is revoked rather than failed: revoking
+            // releases the task's lease slot and records that the lease was taken
+            // back before any work happened, while the intent is abandoned because
+            // the claim produced no execution at all.
+            settleAttempt(tx, attempt.id, attempt.state, 'revoked', at)
+            advanceIntent(tx, current.operationId, current.state, 'abandoned', at, { failure })
+            writeSteps(tx, current.operationId, markStep(readSteps(tx, current.operationId), 'attempt', 'failed', failure))
+          })
+          return fail(
+            new MyWorkError(
+              refusal === undefined ? 'TASK_CONFLICT' : WORKTREE_REFUSAL_CODES[refusal],
+              outcome.error.message,
+              { details: { ...outcome.error.details, refusal, attemptId: attempt.id, reason: 'worktree-refused' } },
+            ),
+            meta,
+          )
+        }
+        prepared = outcome.value
       }
       store.transaction(tx => {
         const existing = readAttemptWorktree(tx, attempt.id)
         if (existing !== undefined) {
           // The same fact arriving twice (a saga resumed after a crash between the
-          // checkout and its row). It is verified rather than duplicated: a binding
-          // that disagreed would mean the attempt is about to work in a checkout
-          // nobody recorded, which is the state §19 exists to make impossible.
-          if (existing.path !== prepared.value.path || existing.baseSha !== prepared.value.baseSha) {
+          // checkout and its row, or the row an adopted attempt already carried). It
+          // is verified rather than duplicated: a binding that disagreed would mean
+          // the attempt is about to work in a checkout nobody recorded, which is the
+          // state §19 exists to make impossible. When the row was already there the
+          // port was never called, so there is no prepared registration to compare
+          // against — the base check above is the one that ran.
+          if (prepared !== undefined && (existing.path !== prepared.path || existing.baseSha !== prepared.baseSha)) {
             throw new ExecutionError(
               'conflict',
-              `dsh-mywork: attempt "${attempt.id}" is bound to "${existing.path}", not to "${prepared.value.path}"`,
-              { details: { attemptId: attempt.id, recorded: existing.path, prepared: prepared.value.path } },
+              `dsh-mywork: attempt "${attempt.id}" is bound to "${existing.path}", not to "${prepared.path}"`,
+              { details: { attemptId: attempt.id, recorded: existing.path, prepared: prepared.path } },
             )
           }
           return
         }
+        if (prepared === undefined) {
+          throw new ExecutionError(
+            'conflict',
+            `dsh-mywork: the worktree binding of attempt "${attempt.id}" disappeared while it was being prepared`,
+            { details: { attemptId: attempt.id, reason: 'worktree-binding-vanished' } },
+          )
+        }
         insertAttemptWorktree(tx, {
           attemptId: attempt.id,
-          path: prepared.value.path,
-          branch: prepared.value.branch,
-          baseSha: prepared.value.baseSha,
+          path: prepared.path,
+          branch: prepared.branch,
+          baseSha: prepared.baseSha,
           createdAt: now(),
         })
       })
@@ -999,6 +1105,20 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
     async claim(command: ClaimCommand): Promise<Result<ClaimOutcome>> {
       requireClaim(command)
       const meta = command.meta
+      const namedAttemptId = command.attemptId
+      if (namedAttemptId !== undefined) {
+        // R-81 precondition, checked before §9 step 1 writes anything. An intent
+        // that names an attempt nobody may adopt would otherwise be recorded,
+        // advanced to `claimed`, and only then refuse — leaving that `operationId`
+        // unfinished for good (`claim-unfinished`) with no attempt to settle and no
+        // recovery to run, because the refusal is deliberate rather than a fault.
+        // The authoritative check is repeated inside the attempt transaction; this
+        // one exists so the common refusal leaves no durable residue.
+        const adoptable = store.transaction(tx =>
+          adoptableAttempt(tx, namedAttemptId, command.taskId),
+        )
+        if (adoptable === undefined) return fail(notAdoptable(namedAttemptId, command.taskId), meta)
+      }
       const existing = store.transaction(tx => readIntent(tx, meta.operationId))
       if (existing !== undefined) {
         // The operation id names an operation, not a slot: answering a different
@@ -1110,7 +1230,22 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
       }
 
       store.transaction(tx => {
-        advanceIntent(tx, intent.operationId, 'recorded', 'claimed', now())
+        // R-81: the attempt this claim continues is written onto the intent **here**,
+        // and not at the insert above, because `insertIntent` writes `attempt_id` as
+        // NULL by construction — the identity of §9 step 3 is step 3's to record. This
+        // advance is the last commit before that step, so the attempt transaction
+        // reads the named identity back from the durable row rather than from an
+        // argument, and a crash between the two leaves an intent that still says
+        // which attempt it was going to continue. On the ordinary path nothing is
+        // written and the column keeps the NULL the insert gave it.
+        advanceIntent(
+          tx,
+          intent.operationId,
+          'recorded',
+          'claimed',
+          now(),
+          namedAttemptId === undefined ? {} : { attemptId: namedAttemptId },
+        )
         writeSteps(tx, intent.operationId, markStep(readSteps(tx, intent.operationId), 'claim', 'applied'))
       })
 

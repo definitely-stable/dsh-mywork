@@ -149,7 +149,8 @@ export interface AdmissionRoutingStats {
   readonly deferred: number
   /** Decisions refused, whatever the code: the graph, the contract, the path, or the saga. */
   readonly refused: number
-  /** Decisions with no composed path in this slice: `kind:'review'`. */
+  /** Decisions left unrouted: `kind:'review'`, whose path belongs to `ReviewQueue.claimReview`
+   * rather than to the §9 saga (a claim would move the task against a live worker attempt). */
   readonly unrouted: number
   /** Decisions the ADR020 gate held. Equal to `deferred` while the gate is its only source. */
   readonly heldByGate: number
@@ -206,7 +207,9 @@ const CODE_CLAIM_PATH_UNAVAILABLE = 'CLAIM_PATH_UNAVAILABLE'
 /** Code recorded when the routing itself, or the saga it called, failed by throwing. */
 const CODE_CLAIM_FAILED = 'CLAIM_FAILED'
 
-/** Code recorded for a decision whose kind has no composed path in this slice. */
+/** Code recorded for a decision left unrouted: `kind:'review'`, which is
+ * `ReviewQueue.claimReview`'s work, not the §9 saga's — a claim would move the task
+ * against a live worker attempt. */
 const CODE_CLAIM_UNROUTED_KIND = 'CLAIM_UNROUTED_KIND'
 
 /** Canonical §42 code recorded when the graph answered a task this router cannot use. */
@@ -215,8 +218,13 @@ const CODE_CONTRACT_MISMATCH = 'CONTRACT_MISMATCH'
 /** Reason recorded when the gate is closed. */
 const REASON_ADMISSION_HELD = 'admission-held'
 
-/** Reason recorded for a review decision: the review path is not composed here. */
-const REASON_REVIEW_PATH_NOT_COMPOSED = 'review-path-not-composed'
+/**
+ * Reason recorded for a review decision: the review path is composed, and it belongs to
+ * `ReviewQueue.claimReview` rather than to the §9 saga — a claim would take the task away
+ * from a live worker, since a live attempt and a live review of one task are mutually
+ * exclusive (`packages/execution/src/review-queue.ts:1780-1791`).
+ */
+const REASON_REVIEW_NOT_CLAIMED_THROUGH_SAGA = 'review-not-claimed-through-saga'
 
 /** Reason recorded when the saga accepted the claim. */
 const REASON_CLAIM_ACCEPTED = 'claim-accepted'
@@ -482,14 +490,15 @@ export function createAdmissionRouting(deps: AdmissionRoutingDeps): AdmissionRou
     }
     if (!open) return { outcome: 'deferred', reason: REASON_ADMISSION_HELD }
 
-    // Step 2: only worker work has a composed path in this slice (design §6). A
-    // review is stated as unrouted rather than pushed through a claim that would
-    // move the task and hold a lease against a live review.
+    // Step 2: only worker work is routed through the §9 saga in this slice (design §6). A
+    // review is stated as unrouted rather than pushed through a claim that would move the
+    // task and hold a lease against a live worker attempt — the review path is composed and
+    // owned by `ReviewQueue.claimReview` (`packages/execution/src/review-queue.ts:1780-1791`).
     if (admission.kind !== 'worker') {
       return {
         outcome: 'unrouted',
         code: CODE_CLAIM_UNROUTED_KIND,
-        reason: REASON_REVIEW_PATH_NOT_COMPOSED,
+        reason: REASON_REVIEW_NOT_CLAIMED_THROUGH_SAGA,
       }
     }
 

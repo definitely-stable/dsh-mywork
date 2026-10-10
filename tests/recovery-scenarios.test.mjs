@@ -758,9 +758,14 @@ test('(g) memory degrades explicitly, and recovery neither consults nor fabricat
     assert.equal(spy.healthCalls, 1)
 
     // There is no channel from a memory observation into the recovery report: the
-    // outcome has exactly the four declared fields, and every escalation names a
-    // catalogued reason.
-    assert.deepEqual(Object.keys(outcome).sort(), ['attention', 'entries', 'leases', 'operations'])
+    // outcome carries the §6 numbers, the two `R-80` binding counters, and nothing
+    // else — the set below is closed, so a seventh, undeclared field still fails —
+    // and every escalation names a catalogued reason.
+    assert.deepEqual(
+      Object.keys(outcome).sort(),
+      ['attention', 'entries', 'headsHealed', 'headsUnwitnessed', 'leases', 'operations'],
+      'no memory observation reaches the recovery report: the fields are exactly the declared ones',
+    )
     assert.ok(contracts.NEEDS_ATTENTION_REASONS.includes(outcome.attention[0].reason))
     assert.ok(
       !contracts.NEEDS_ATTENTION_REASONS.includes('memory-degraded'),

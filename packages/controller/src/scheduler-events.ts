@@ -95,9 +95,14 @@ export const SCHEDULER_EVENT_PRODUCERS: Readonly<Record<SchedulerEventType, Sche
     'task.ready': {
       kind: 'none',
       why:
-        'PRODUCER-UNREACHABLE: readiness is derived by the Beads backend, not written by MyWork — '
-        + '`packages/beads-adapter/src/mapping.ts:130` maps `open` to `ready` — and every write goes through '
-        + '`packages/beads-adapter/src/adapter.ts:584`; no caller anywhere in `packages/**` targets `ready`.',
+        'PRODUCER-UNREACHABLE: the `ready` transition now has a production writer — the reject flow reopens the '
+        + 'task (`R-81б`, `packages/execution/src/review-queue.ts:2367`) — and removal of the falsifier\'s finding '
+        + '`X2` is exactly this sentence rather than the old one, which said no caller anywhere targets `ready`. '
+        + 'What is still absent is a production *namer* of the event: a `producer` verdict is held to an anchor '
+        + 'line that carries the event literal in code, and `task.ready` is named only by the contracts union '
+        + '(`packages/contracts/src/scheduler.ts:123`) and by this inventory — readiness itself is derived by the '
+        + 'Beads backend (`packages/beads-adapter/src/mapping.ts:130` maps `open` to `ready`). Recorded as a '
+        + 'vocabulary limitation, not a missing path.',
     },
     'dependency.closed': {
       kind: 'producer',
@@ -130,7 +135,7 @@ export const SCHEDULER_EVENT_PRODUCERS: Readonly<Record<SchedulerEventType, Sche
         + 'binds the session the runtime reported as an idle instance — the transition is the `bind` with '
         + "`resource: 'idle'` in `packages/controller/src/attempt-launch.ts`, and the correspondence it is "
         + 'recorded through is what the anchor here names',
-      at: 'packages/controller/src/attempt-launch.ts:90',
+      at: 'packages/controller/src/attempt-launch.ts:103',
     },
     'agent.failed': {
       kind: 'producer',
@@ -139,7 +144,7 @@ export const SCHEDULER_EVENT_PRODUCERS: Readonly<Record<SchedulerEventType, Sche
         + '`packages/execution/src/worker.ts:628` settling through `saga.settle`, declared at '
         + '`packages/execution/src/service.ts:989`): a run that fails settles the attempt as `failed`, and the '
         + 'launch records the event that settlement produces',
-      at: 'packages/controller/src/attempt-launch.ts:91',
+      at: 'packages/controller/src/attempt-launch.ts:104',
     },
     'config.changed': {
       kind: 'none',

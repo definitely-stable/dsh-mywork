@@ -68,7 +68,8 @@ import { ExecutionError } from './errors.ts'
 import { assertGatesSatisfied, REVIEW_ADMISSION_REFUSAL, type GateAdmission } from './gates-admission.ts'
 import type { ClaimSaga } from './service.ts'
 import { readAttempt, requireCounter, requireObject, requireText } from './store.ts'
-import { settleAttemptWorktree } from './worktree-store.ts'
+import { readAttemptWorktree, settleAttemptWorktree } from './worktree-store.ts'
+import { ATTEMPT_WORKTREE_TABLE } from './worktree-schema.ts'
 
 /** Identifier prefix of the context snapshot one attempt owns. */
 export const CONTEXT_SNAPSHOT_ARTIFACT_PREFIX = 'context-snapshot-'
@@ -185,6 +186,17 @@ export interface WorkerAdmission {
   readonly claimant: string
   /** Agent the attempt is created for (§17). */
   readonly agentId: string
+  /**
+   * Attempt this run executes, when it is already registered by a durable row
+   * (R-81: the continuation of a rejected review, whose attempt the review queue
+   * recorded before any worker was asked to run it).
+   *
+   * Absent on the ordinary path — then §9's claim saga mints the attempt itself.
+   * When it is present the identity is forwarded to the saga, which continues
+   * that attempt instead of superseding it, so the durable `operationId` the
+   * queue wrote on the attempt keeps naming the saga that settles it.
+   */
+  readonly attemptId?: AttemptId
   /** Task revision the caller observed when it decided to admit. */
   readonly expectedRevision: Revision
   /** Lease window asked for, in milliseconds. */
@@ -405,6 +417,35 @@ function outcomeOfState(state: AttemptState): AttemptRunOutcomeKind | undefined 
   return undefined
 }
 
+/**
+ * The worktree as the `worker-report` body states it, with the head that was read
+ * (`R-80`).
+ *
+ * The `worktree` reference is **derived**: {@link worktreeRefOf} answers `headSha`
+ * as `registration.headSha ?? registration.baseSha`, so inside it a deployment
+ * that mounted no head reader and one that read a head that happens to be the base
+ * are the same document. `R-80` needs them apart: the reconciliation pass may
+ * write a head into `attempt_worktree` only when a witness says one was *read*,
+ * and this body is where that witness lives.
+ *
+ * `headShaRead` is therefore its own field, present exactly when `readHead`
+ * answered, and it carries the same SHA that the settlement hands
+ * `settleAttemptWorktree` — one reading, two statements that cannot drift. It is
+ * added to the **report body only**: the report a caller receives keeps the
+ * `WorktreeRef` shape (`AttemptRunReport.worktree`), because the pin and the
+ * reading are one value there and naming the seam twice would invite them to
+ * disagree.
+ * @param worktree - the attempt's worktree, as the pin states it.
+ * @param headSha - the head the reader answered; absent when none was read.
+ */
+function reportWorktree(
+  worktree: WorktreeRef,
+  headSha: string | undefined,
+): WorktreeRef & { readonly headShaRead?: string } {
+  if (headSha === undefined) return worktree
+  return Object.freeze({ ...worktree, headShaRead: headSha })
+}
+
 /** The worktree as the run request states it. */
 function worktreeRefOf(registration: WorktreeRegistration): WorktreeRef {
   return Object.freeze({
@@ -553,6 +594,11 @@ export function createWorker(deps: WorkerDeps): Worker {
    * A report that could not be written is not a reason to keep the attempt live:
    * the failure is carried back to the caller and into the settlement's reason
    * instead, because losing the explanation is worse than losing the report.
+   *
+   * The body is also the durable witness of `R-80`: it is written **before** the
+   * settlement, so a process that stops between the settlement and the head write
+   * leaves the head it read in an artifact addressed by the attempt. See
+   * {@link reportWorktree} for why that reading needs a field of its own.
    */
   function writeReport(
     input: SettlementInput,
@@ -568,7 +614,7 @@ export function createWorker(deps: WorkerDeps): Worker {
       ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
       ...(input.reason === undefined ? {} : { reason: input.reason }),
       frozen: input.frozen,
-      ...(input.worktree === undefined ? {} : { worktree: input.worktree }),
+      ...(input.worktree === undefined ? {} : { worktree: reportWorktree(input.worktree, input.headSha) }),
       artifactRefs: input.artifactRefs,
     }
     try {
@@ -682,13 +728,98 @@ export function createWorker(deps: WorkerDeps): Worker {
     return fail(error, base.meta)
   }
 
-  /** Prepare the attempt's worktree, treating an existing registration as this attempt's. */
+  /**
+   * The registration of one attempt, from its durable binding (`R-81г`, §19).
+   *
+   * **One attempt owns exactly one directory**, and the `attempt_worktree` row is
+   * the statement of which one: it is written after the checkout exists and before
+   * any work is handed to a worker (`worktree-store.ts`). A row that disagrees with
+   * the admission's base is therefore not a case with a preferred side — it means
+   * the attempt about to work is not the attempt the binding describes, and §19's
+   * whole point is that no such run happens. It is raised as this layer's typed
+   * `ExecutionError('conflict')` and travels into the `Result` the caller branches
+   * on: `runAttempt` answers with a `Result` and settles the attempt as failed
+   * through it, so *throwing* the conflict would leave a live attempt holding the
+   * task's slot instead of a settlement that names what happened.
+   * A store that keeps **no** `attempt_worktree` table holds no bindings to adopt:
+   * the worker's deps do not require that schema — it is the saga that asserts it
+   * (`assertAttemptWorktreeSchema`) — and a deployment whose saga is not this
+   * package's keeps the port path it had before this seam existed. The catalogue is
+   * asked in the same transaction as the row, so "no table" and "no row" are one
+   * answer rather than two.
+   * @param admission - the scheduler's decision, which pins the base commit.
+   * @param attemptId - attempt whose binding is read.
+   * @param meta - operation identity of the call that will report it.
+   * @returns the registration, or `undefined` when the attempt has no binding yet;
+   * a failed `Result` when the binding and the admission disagree.
+   */
+  function adoptDurableBinding(
+    admission: WorkerAdmission,
+    attemptId: AttemptId,
+    meta: OperationMeta,
+  ): Result<WorktreeRegistration | undefined> {
+    const row = store.transaction(tx => {
+      const kept = tx.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", ATTEMPT_WORKTREE_TABLE)
+      return kept === undefined ? undefined : readAttemptWorktree(tx, attemptId)
+    })
+    if (row === undefined) return ok(undefined, meta)
+    if (row.baseSha !== admission.baseSha) {
+      const conflict = new ExecutionError(
+        'conflict',
+        `dsh-mywork: attempt "${attemptId}" is bound to the checkout "${row.path}" cut from ${row.baseSha}, `
+          + `and the admission pins ${admission.baseSha}; the attempt is not the one the binding describes`,
+        { details: { attemptId, path: row.path, recorded: row.baseSha, admission: admission.baseSha } },
+      )
+      // The code travels with its details so a caller keeps the typed vocabulary of
+      // this layer, while the refusal itself stays a `Result` failure.
+      return fail(
+        new MyWorkError('TASK_CONFLICT', conflict.message, {
+          details: { ...conflict.details, code: conflict.code, reason: 'worktree-base-mismatch' },
+        }),
+        meta,
+      )
+    }
+    return ok(
+      Object.freeze({
+        attemptId,
+        workspaceId: admission.workspaceId,
+        taskId: admission.taskId,
+        path: row.path,
+        branch: row.branch,
+        baseSha: row.baseSha,
+      }),
+      meta,
+    )
+  }
+
+  /**
+   * Prepare the attempt's worktree: adopt the durable binding when there is one,
+   * and ask the port only when there is not (`R-81г`).
+   *
+   * The row comes **first**, and its presence ends the question: the claim saga
+   * writes it in the same cycle, before the launch (`service.ts`), and the review
+   * queue writes a copy of the reviewed attempt's row for the successor of a
+   * rejection (`review-queue.ts`). In both cases the directory named by the row is
+   * the one the attempt owns, so asking `prepare` again would let the port name a
+   * *second* directory — derived from the attempt id, as the adapter derives it —
+   * and the run would happen somewhere the durable row does not describe. That is
+   * the §19 "two truths about one attempt" the schema exists to forbid, and it is
+   * why this is a guarantee of the composition rather than a policy of the port:
+   * the row is a durable fact about a directory that exists, while a registry is an
+   * in-memory snapshot a restart does not have.
+   *
+   * An attempt with **no** row keeps the previous path exactly: `prepare`, and a
+   * `WORKTREE_ALREADY_REGISTERED` answer adopted through `resolve`.
+   */
   async function prepareWorktree(
     admission: WorkerAdmission,
     attemptId: AttemptId,
     meta: OperationMeta,
     options: WorkerRunOptions,
   ): Promise<Result<WorktreeRegistration>> {
+    const adopted = adoptDurableBinding(admission, attemptId, meta)
+    if (!adopted.ok) return adopted
+    if (adopted.value !== undefined) return ok(adopted.value, meta)
     const prepared = await call('worktrees.prepare', meta, () =>
       worktrees.prepare(
         {
@@ -1019,6 +1150,13 @@ export function createWorker(deps: WorkerDeps): Worker {
           workspaceId: admission.workspaceId,
           claimant: admission.claimant,
           agentId: admission.agentId,
+          // Absent on the ordinary path, and then the saga mints the attempt itself.
+          // A resume that names the attempt the review queue registered adopts it,
+          // which is what makes that attempt settleable at all (R-81). Spread rather
+          // than passed as `undefined` because this repository compiles under
+          // `exactOptionalPropertyTypes`: an optional field is absent or present, and
+          // "present but undefined" is a third thing the contract does not have.
+          ...(admission.attemptId === undefined ? {} : { attemptId: admission.attemptId }),
           expectedRevision: admission.expectedRevision,
           leaseMs: admission.leaseMs,
           meta,

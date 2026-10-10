@@ -176,6 +176,27 @@ export {
   type LiveAgentRef,
 } from './agent-liveness.ts'
 
+/**
+ * Step 9 (`R-81в`): the path the retry after a rejection takes.
+ *
+ * The module is reached through this barrel only — `tsdown` bundles what the entry
+ * reaches, so an unexported module is absent from `lib/index.js` rather than merely
+ * private, and a consumer could not tell the difference from a missing feature.
+ */
+export {
+  CONTINUATION_OPERATION_PREFIX,
+  REJECT_CONTINUATION_CAPACITY,
+  REJECT_CONTINUATION_CODES,
+  REJECT_CONTINUATION_CORRELATION_ID,
+  REJECT_OPERATION_PREFIX,
+  createRejectContinuation,
+  type RejectContinuation,
+  type RejectContinuationDeps,
+  type RejectContinuationOutcome,
+  type RejectContinuationRecord,
+  type RejectContinuationStats,
+} from './reject-continuation.ts'
+
 /** The deployment modes, the client layer, and the one graceful shutdown (E-44). */
 export {
   MYWORK_DEPLOYMENT_MODES,
@@ -300,6 +321,7 @@ export {
   type AttemptLaunchRecord,
   type AttemptLaunchRequest,
   type AttemptLaunchStats,
+  type AttemptResumeRequest,
 } from './attempt-launch.ts'
 /**
  * The step-7 composition of the integrator: the three ports the module declares,

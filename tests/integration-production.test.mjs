@@ -1525,13 +1525,25 @@ test('a rejection produces review.rejected and reopens the task instead of appro
   assert.equal(queue.reviewOf(claim.review_id).state, 'rejected')
   assert.deepEqual(
     pieces.graph.journal(),
-    ['ready->assigned', 'assigned->executing', 'executing->awaiting-review', 'awaiting-review->reviewing', 'reviewing->changes-requested'],
-    'the entry hop is the module\'s, the exit is the queue\'s, and both are legal domain edges',
+    [
+      'ready->assigned',
+      'assigned->executing',
+      'executing->awaiting-review',
+      'awaiting-review->reviewing',
+      'reviewing->changes-requested',
+      'changes-requested->ready',
+    ],
+    'step 9 (`R-81б`): the queue is the named writer of the retry edge, so the exit is two hops, not one',
   )
-  assert.equal(pieces.graph.task().state, 'changes-requested')
-  assert.equal(core.canTransitionTask('changes-requested', 'ready'), true, 'so the task can be run again')
+  assert.equal(pieces.graph.task().state, 'ready', 'the rejection leaves the task executable again')
+  assert.equal(core.canTransitionTask('changes-requested', 'ready'), true, 'the domain still allows the retry edge')
   assert.equal(core.canTransitionTask('changes-requested', 'done'), false, 'and a rejection is never a closure')
   assert.deepEqual(integrationRows(app), [], 'nothing was integrated')
+  assert.equal(
+    rawRows(app, 'SELECT attempt_id FROM attempt_worktree ORDER BY created_at, attempt_id').length,
+    2,
+    '`R-81а`: the successor carries the reviewed attempt\'s own checkout, which is what makes the retry runnable',
+  )
 
   process.stdout.write(
     `integration-production reject: event=${String(ruled.event)} state=${pieces.graph.task().state} `

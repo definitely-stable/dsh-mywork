@@ -10,12 +10,16 @@
  * - a saga that stopped before the row was written leaves an attempt with no
  *   binding — nothing was handed to a worker, so a reconciler may abandon it or
  *   repeat the creation;
- * - a binding whose `head_sha` is `NULL` is an attempt that has not settled, which
- *   is why `settleAttemptWorktree` is the only writer of the head.
+ * - a binding whose `head_sha` is `NULL` is an attempt whose head is not written
+ *   down: one that has not settled, or — the window `R-80` closes — one that
+ *   settled and whose process stopped before this module was reached. The head has
+ *   exactly one writer, `settleAttemptWorktree`, and a caller that arrives late may
+ *   only repeat a head some witness says was **read** (`listUnsettledHeads`,
+ *   `reconcile.ts`).
  * @module
  */
 
-import type { SqlExecutor } from '@dsh-mywork/storage'
+import type { SqlExecutor, SqlReader } from '@dsh-mywork/storage'
 import type { AttemptId, EpochMs, WorkspaceId } from '@dsh-mywork/contracts'
 
 import { ExecutionError } from './errors.ts'
@@ -196,6 +200,49 @@ export function listAttemptWorktrees(executor: SqlExecutor, workspaceId?: Worksp
           `SELECT worktree.* FROM ${ATTEMPT_WORKTREE_TABLE} AS worktree
              JOIN attempt ON attempt.attempt_id = worktree.attempt_id
             WHERE attempt.workspace_id = ?
+            ORDER BY worktree.created_at, worktree.attempt_id`,
+          workspaceId,
+        )
+  return Object.freeze(rows.map(row => toRecord(row as unknown as WorktreeRow)))
+}
+
+/**
+ * Bindings whose attempt is already terminal and whose head was never written
+ * (§19, `R-80`).
+ *
+ * The two crash windows of this module's header meet here. The settlement of an
+ * attempt and the write of its head are two transactions in two modules with only
+ * an `await` between them (`worker.ts`, `settle`), so a process that stopped in
+ * that gap leaves the state this predicate names exactly: an attempt that
+ * finished, and a binding that still says it is running. Reading the population is
+ * what lets the recovery pass close that window; the write stays
+ * {@link settleAttemptWorktree}, whose `settled_at IS NULL` guard makes a second
+ * attempt to repair the same row a compare-and-set rather than a rewrite.
+ *
+ * The predicate is deliberately three-sided: `attempt.settled_at IS NOT NULL` is
+ * what excludes a live attempt — a head read while the work is still going on is
+ * not a head to write down — and `worktree.settled_at IS NULL` is what makes a
+ * repeated pass find nothing.
+ *
+ * The workspace is not a column of this table: it belongs to the attempt, and the
+ * join is what keeps one truth about it instead of two copies that can disagree.
+ * @param executor - read surface to read through.
+ * @param workspaceId - workspace to list; every workspace when absent.
+ */
+export function listUnsettledHeads(executor: SqlReader, workspaceId?: WorkspaceId): readonly AttemptWorktreeRecord[] {
+  const rows =
+    workspaceId === undefined
+      ? executor.all(
+          `SELECT worktree.* FROM ${ATTEMPT_WORKTREE_TABLE} AS worktree
+             JOIN attempt ON attempt.attempt_id = worktree.attempt_id
+            WHERE attempt.settled_at IS NOT NULL AND worktree.head_sha IS NULL AND worktree.settled_at IS NULL
+            ORDER BY worktree.created_at, worktree.attempt_id`,
+        )
+      : executor.all(
+          `SELECT worktree.* FROM ${ATTEMPT_WORKTREE_TABLE} AS worktree
+             JOIN attempt ON attempt.attempt_id = worktree.attempt_id
+            WHERE attempt.workspace_id = ? AND attempt.settled_at IS NOT NULL
+              AND worktree.head_sha IS NULL AND worktree.settled_at IS NULL
             ORDER BY worktree.created_at, worktree.attempt_id`,
           workspaceId,
         )

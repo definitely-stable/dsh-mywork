@@ -10,15 +10,15 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "build": "pnpm -r run build",
-    "typecheck": "pnpm -r run typecheck",
+    "build": "corepack pnpm -r run build",
+    "typecheck": "corepack pnpm -r run typecheck",
     "smoke": "node scripts/smoke.mjs",
     "test": "node scripts/run-tests.mjs \"tests/**/*.test.mjs\"",
-    "check": "pnpm run typecheck && pnpm run build && pnpm run smoke && pnpm run test && pnpm run check:plan && pnpm run check:ledgers",
+    "check": "corepack pnpm -r run typecheck && corepack pnpm -r run build && node scripts/smoke.mjs && node scripts/run-tests.mjs \"tests/**/*.test.mjs\" && node scripts/check-plan-citations.mjs && node scripts/ledger-sync.mjs --strict --scope repository-only",
     "check:plan": "node scripts/check-plan-citations.mjs",
     "check:ledgers": "node scripts/ledger-sync.mjs --strict --scope repository-only",
-    "pack:local": "pnpm run build && node scripts/pack.mjs",
-    "verify:profile": "pnpm run build && node scripts/verify-profile.mjs"
+    "pack:local": "corepack pnpm -r run build && node scripts/pack.mjs",
+    "verify:profile": "corepack pnpm -r run build && node scripts/verify-profile.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.0.2",

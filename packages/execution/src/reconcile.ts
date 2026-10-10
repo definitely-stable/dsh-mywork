@@ -20,6 +20,16 @@
  * escalated to `needs-attention` by the caller, and a human decides what happens
  * next — no second attempt is created here.
  *
+ * Since `R-80` the pass also **finishes** one thing, and the distinction is the
+ * whole of why that is not a violation of the rule above: a binding whose attempt
+ * already settled, and whose process stopped before the head write, is closed with
+ * the head a witness says was read. Nothing is started — the settlement is durable
+ * before the pass looks at it, the timestamp is the settlement's own, and the
+ * statement is the same `settleAttemptWorktree` the worker would have made. What
+ * separates the two is that the pass may not *observe* the head itself: without a
+ * witness that says one was read it writes nothing and counts the binding in
+ * `headsUnwitnessed`.
+ *
  * ## What one pass does, in order
  *
  * 1. **Live attempts** (`saga.liveAttempts`) are considered against two facts and
@@ -32,6 +42,11 @@
  *    which chooses its own branch (`complete` / `create-attempt` /
  *    `revoke-claim` / `abandon-intent`) from what it observes. The pass never
  *    makes that choice itself and never reads the graph.
+ * 3. **Unsettled bindings of settled attempts** (`listUnsettledHeads`) are closed
+ *    through `settleAttemptWorktree` when a witness says a head was read, and
+ *    counted otherwise. This step runs last because it is the only one that
+ *    depends on what the two before it left behind: an attempt this same pass
+ *    settled is part of the population it considers.
  *
  * The order is not cosmetic, and it is the one thing here that had to be probed
  * rather than reasoned about. `revoke` refuses a saga that is already terminal
@@ -95,7 +110,11 @@
  * still exists) or `agent-gone` (it does not). The durable attempt row says which
  * mechanism ran: `revoked` for an open saga, `timed-out` for a terminal one.
  * `skipped` — the pass deliberately did nothing: `lease-live`, `liveness-unknown`,
- * or `epoch-unavailable`.
+ * `epoch-unavailable`, or — `R-80` — `head-unwitnessed` /
+ * `head-witness-unreadable` for a binding it could not repair, and
+ * `head-already-settled` for one another activation repaired first.
+ * `recovered` — the saga answered `ok`; for the binding step (`R-80`) the pass
+ * itself finished the completion and `why` is `head-restored`.
  * `refused` — the saga answered `Result` with `ok: false`; `why` is its error
  * code, and the pass carries on rather than raising.
  *
@@ -104,21 +123,38 @@
  * did not observe is exactly what this module exists not to do. A throw
  * therefore propagates, and the activation that called the pass fails closed.
  *
+ * There is one deliberate exception, and it is not a hole in that rule: a throw
+ * from the **witness reader** (`heads`) is absorbed per binding. That call does
+ * not decide anything — its whole meaning is "a witness says a head was read" —
+ * and its failure is a fact the pass can state truthfully: no witness spoke. The
+ * alternative, failing the activation, would turn a report artifact that aged out
+ * of retention (or a reader whose evidence is unreadable) into an outage that also
+ * blocks the revocations of step 1, which have nothing to do with it. The pass
+ * writes nothing on that answer, and it is not silent: the binding lands in
+ * `headsUnwitnessed` and in `entries`.
+ *
  * `operations` counts the sagas this pass settled, `leases` the attempts it had
- * revoked; both are zero on a second pass over unchanged state. `entries` and
- * `attention` stay in this layer — the controller's lifecycle only ever sees the
- * two numbers.
+ * revoked, `headsHealed` the bindings it finished, `headsUnwitnessed` the ones it
+ * could not; all four are zero on a second pass over unchanged state. `entries`
+ * and `attention` stay in this layer — the controller's lifecycle only ever sees
+ * the numbers.
  * @module
  */
 
 import type {
+  AttemptId,
   AttemptRecord,
   ClaimRecoveryAction,
   ClockPort,
   PlanDecision,
   WorkspaceId,
 } from '@dsh-mywork/contracts'
+import { GIT_SHA_LENGTH } from '@dsh-mywork/contracts'
+import type { MyWorkStore } from '@dsh-mywork/storage'
+
 import type { ClaimSaga } from './service.ts'
+import { readAttempt } from './store.ts'
+import { listUnsettledHeads, settleAttemptWorktree } from './worktree-store.ts'
 
 /** What one pass decided about one saga or one attempt. */
 export interface RecoveryEntry {
@@ -154,17 +190,53 @@ export interface RecoveryAttention {
  * `operations` and `leases` are the two numbers the controller's lifecycle
  * publishes and the only shape an activation report may carry; the entries and
  * the attention list stay in this layer.
+ *
+ * `headsHealed` and `headsUnwitnessed` are the two numbers `R-80` adds, and they
+ * are additive: a caller that reads only the first two is unaffected. They are
+ * both here — and not just the first — because a pass that cannot repair a binding
+ * has to be able to say so: silence about a window is the one outcome the design
+ * forbids.
  */
 export interface RecoveryOutcome {
   /** Unfinished sagas this pass settled. */
   readonly operations: number
   /** Live attempts this pass revoked. */
   readonly leases: number
+  /** Bindings this pass finished by writing the head a witness had read. */
+  readonly headsHealed: number
+  /**
+   * Bindings the pass could not repair because no witness said a head was read.
+   *
+   * Counted, never written: §49 may not invent a head, and the negative control of
+   * `R-80` is exactly a deployment whose attempts settle without one.
+   */
+  readonly headsUnwitnessed: number
   /** One entry per saga or attempt the pass considered. */
   readonly entries: readonly RecoveryEntry[]
   /** Tasks the pass wants escalated. */
   readonly attention: readonly RecoveryAttention[]
 }
+
+/**
+ * Reader of the head a witness says was **read** for one attempt (`R-80`).
+ *
+ * A resolver in the same form as `gate-runner`'s `HeadReader`: an async function
+ * from an identifier to the reading, not an object with a method. It exists
+ * because the answer is not derivable from the state this module reads — the
+ * report of the attempt (`worker-report-<attemptId>`, whose body carries
+ * `worktree.headShaRead` exactly when a reader answered) is evidence, and reading
+ * evidence is the composition's business, not the pass's.
+ *
+ * An answer of `undefined` is the statement "no witness says a head was read" —
+ * the ordinary case of a deployment that mounts no head reader — and the pass
+ * repairs nothing on it. A reader that throws, or that answers something which is
+ * not a git object name, is **not** a crash of the pass: an unreadable witness is
+ * a witness that does not speak, so the binding is counted in
+ * `headsUnwitnessed` and named in `entries` instead (see `witnessFor`). The
+ * direction of that choice is deliberate — the pass refuses to write on doubt —
+ * and the count is what keeps it from being silent.
+ */
+export type ReconcileHeadReader = (attemptId: AttemptId) => Promise<string | undefined>
 
 /** Everything one pass reads or writes through. */
 export interface ReconcilerDeps {
@@ -188,6 +260,21 @@ export interface ReconcilerDeps {
   readonly epoch?: () => number | undefined
   /** Restrict the pass to one workspace; absent means every workspace. */
   readonly workspaceId?: WorkspaceId
+  /**
+   * Resolver of the store the bindings are read and written through (`R-80`).
+   *
+   * Optional and additive, resolved per pass for the same reason `epoch` is a
+   * function: the composition opens its store with the activation, so a value
+   * captured when the reconciler was built could name a store that is no longer
+   * the one this pass may write to. A pass composed without it has no population
+   * to observe and counts no heads — that is the pre-`R-80` pass, not a silent one.
+   */
+  readonly store?: () => MyWorkStore | undefined
+  /**
+   * Reader of the witnessed head (`R-80`); absent means this deployment has no
+   * witness seam mounted and every unsettled binding is counted as unwitnessed.
+   */
+  readonly heads?: ReconcileHeadReader
 }
 
 /** One recovery pass. */
@@ -230,6 +317,26 @@ const GONE_REASON = 'the attempt lease expired with no successor and the agent n
  * not be.
  */
 const SETTLEMENT_CORRELATION_PREFIX = 'recovery:'
+
+/**
+ * A git object name — the same reading of "a head" the worker makes, so a witness
+ * that answers anything else is not mistaken for one.
+ */
+const HEAD_SHA_PATTERN = new RegExp(`^[0-9a-f]{${GIT_SHA_LENGTH}}$`)
+
+/**
+ * What a witness says about one binding (`R-80`).
+ *
+ * `head` is present exactly when a usable reading exists, and `why` is the stable
+ * token the binding's entry carries either way — the step has no answer that is
+ * not reported.
+ */
+interface HeadWitness {
+  /** Head to write, as the witness answered it. */
+  readonly head?: string
+  /** Token of the entry this binding earns. */
+  readonly why: 'head-restored' | 'head-unwitnessed' | 'head-witness-unreadable'
+}
 
 /** One entry, frozen so a caller cannot rewrite the pass's own report. */
 function entry(
@@ -362,6 +469,102 @@ export function createReconciler(deps: ReconcilerDeps): ClaimReconciler {
     return 1
   }
 
+  /**
+   * The head a witness says was read for one attempt (`R-80`).
+   *
+   * Three answers, and the difference between them is the whole gate: a head, or
+   * the reason no head may be written. `undefined` is the *silence* of a deployment
+   * that mounts no witness — an answer, not a failure — and it is counted apart from
+   * a reader that threw or answered something which is not a git object name. The
+   * reader is asked once per binding and outside any transaction:
+   * `MyWorkStore.transaction` takes a synchronous body, and reading evidence is I/O
+   * this pass does not own.
+   *
+   * Neither of the two failures is allowed to become an exception of the pass: see
+   * the module comment for why the direction is "count it" rather than "fail
+   * closed" here. They are distinguished in the report because "this deployment
+   * mounts no witness" and "this witness could not be read" are different
+   * operational facts.
+   * @param attemptId - attempt whose binding is being repaired.
+   * @returns the head to write, or the token naming why none may be.
+   */
+  async function witnessFor(attemptId: AttemptId): Promise<HeadWitness> {
+    const reader = deps.heads
+    // No reader mounted is the same statement to this step as a reader that
+    // answers nothing: no witness says a head was read.
+    if (reader === undefined) return Object.freeze({ why: 'head-unwitnessed' })
+    let answered: unknown
+    try {
+      answered = await reader(attemptId)
+    } catch {
+      return Object.freeze({ why: 'head-witness-unreadable' })
+    }
+    // Silence is the ordinary answer of a deployment with no head reader: no
+    // witness says a head was read. It is a statement, not a failure.
+    if (answered === undefined) return Object.freeze({ why: 'head-unwitnessed' })
+    // Anything else that is not a git object name is a reader that did not answer
+    // the question it was asked.
+    if (typeof answered !== 'string' || !HEAD_SHA_PATTERN.test(answered)) {
+      return Object.freeze({ why: 'head-witness-unreadable' })
+    }
+    return Object.freeze({ head: answered, why: 'head-restored' })
+  }
+
+  /**
+   * Finish every binding whose attempt settled without a written head (`R-80`).
+   *
+   * The population is `listUnsettledHeads`, and the write is the same statement
+   * the worker's own settlement makes, so a repaired binding is
+   * indistinguishable from one written in the moment: `settleAttemptWorktree`
+   * decides whether it is the first writer (its `settled_at IS NULL` guard), and
+   * the stamp is `attempt.settled_at` — the settlement's own reading, never the
+   * pass's clock. A repeated pass therefore finds an empty population and changes
+   * nothing.
+   *
+   * The two refusals are what the step owes the reader of its report: a binding
+   * nobody witnessed and one another activation finished first are counted and
+   * named, because the pass may not repair either one silently.
+   * @param store - the store the pass resolved for this activation.
+   * @param entries - report being built.
+   * @returns how many bindings were finished, and how many could not be.
+   */
+  async function healUnsettledHeads(
+    store: MyWorkStore,
+    entries: RecoveryEntry[],
+  ): Promise<{ readonly healed: number; readonly unwitnessed: number }> {
+    const population = store.transaction(tx => listUnsettledHeads(tx, deps.workspaceId))
+    let healed = 0
+    let unwitnessed = 0
+    for (const row of population) {
+      // The attempt is read first because it answers two questions at once: it
+      // names the entry, and its settlement stamp is what the binding is finished
+      // with. The join in the population query already proved that a row exists —
+      // an attempt that vanished under it is not a state this pass may repair, and
+      // there is nothing to name in a report either.
+      const attempt = store.transaction(tx => readAttempt(tx, row.attemptId))
+      const settledAt = attempt?.settledAt
+      if (attempt === undefined || settledAt === undefined) continue
+      const witness = await witnessFor(row.attemptId)
+      const head = witness.head
+      if (head === undefined) {
+        unwitnessed += 1
+        entries.push(entry('attempt', attempt.operationId, attempt.taskId, 'skipped', witness.why))
+        continue
+      }
+      // The guarded statement is the compare-and-set: `false` means the binding is
+      // no longer unsettled — another activation reached it between the population
+      // read and this write — and the pass did not do the work it is counting.
+      const written = store.transaction(tx => settleAttemptWorktree(tx, row.attemptId, head, settledAt))
+      if (!written) {
+        entries.push(entry('attempt', attempt.operationId, attempt.taskId, 'skipped', 'head-already-settled'))
+        continue
+      }
+      healed += 1
+      entries.push(entry('attempt', attempt.operationId, attempt.taskId, 'recovered', witness.why))
+    }
+    return Object.freeze({ healed, unwitnessed })
+  }
+
   return {
     async reconcile(): Promise<RecoveryOutcome> {
       // One reading of the clock and one of the leadership for the whole pass:
@@ -405,9 +608,25 @@ export function createReconciler(deps: ReconcilerDeps): ClaimReconciler {
         entries.push(entry('claim', intent.operationId, intent.taskId, 'recovered', result.value.state))
       }
 
+      // Last, the bindings of attempts that already ended (`R-80`). This step
+      // starts nothing: the settlement it completes is durable before the pass
+      // looks, and it is read after the two steps above so an attempt this very
+      // pass settled is part of the population it considers rather than a window
+      // left for the next activation.
+      const store = deps.store?.()
+      let headsHealed = 0
+      let headsUnwitnessed = 0
+      if (store !== undefined) {
+        const heads = await healUnsettledHeads(store, entries)
+        headsHealed = heads.healed
+        headsUnwitnessed = heads.unwitnessed
+      }
+
       return Object.freeze({
         operations,
         leases,
+        headsHealed,
+        headsUnwitnessed,
         entries: Object.freeze(entries),
         attention: Object.freeze(attention),
       })

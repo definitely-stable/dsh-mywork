@@ -107,15 +107,25 @@ import {
   transitionReview,
   type AutoReviewRuling,
 } from '@dsh-mywork/core'
-import { putArtifact } from '@dsh-mywork/evidence'
-import type { Migration, MyWorkStore, MyWorkTransaction } from '@dsh-mywork/storage'
+import { getArtifact, isEvidenceError, putArtifact } from '@dsh-mywork/evidence'
+import type { Migration, MyWorkStore, MyWorkTransaction, SqlExecutor } from '@dsh-mywork/storage'
 
 import { ExecutionError } from './errors.ts'
 import { assertGatesSatisfied, readGateResults, type GateAdmission } from './gates-admission.ts'
 import { allocateFence, assertClaimSchema, insertAttempt, readAttempt, readLiveAttempt } from './store.ts'
+import { insertAttemptWorktree, readAttemptWorktree } from './worktree-store.ts'
 import { REVIEW_CLAIM_TABLE } from './review-schema.ts'
 
-/** Reviews a task may consume before the loop needs a human (§30, E-24). */
+/**
+ * The queue's **reserve** review-loop count, used only when no budget declared a
+ * limit (§30, E-24).
+ *
+ * It is not the canon and must not be read as one: §17 declares 4 review loops
+ * (`budget-defaults.ts`), and a task that declared a budget is bounded by that
+ * budget alone ({@link resolveReviewLoopLimit}). This number stands for the one
+ * question a budget cannot answer — what a deployment does when a caller stated
+ * no limits at all.
+ */
 export const DEFAULT_MAX_REVIEW_LOOPS = 3
 
 /**
@@ -262,9 +272,12 @@ export interface ReviewQueueDeps {
    */
   readonly git?: GitPort
   /**
-   * Review loops a task may consume when its §30 budget declares none. The
-   * `BudgetLimits.maxAttempts` of the task is what a caller should pass instead;
-   * this is the fallback of a deployment that declared no limit at all.
+   * Review loops a task may consume when its §30 budget declares none.
+   *
+   * The `BudgetLimits.maxReviewLoops` of the task is what a caller should pass
+   * instead; this is the **reserve** of a deployment that declared no limit at all,
+   * not a statement of the §17 canon (4 review loops; 8 attempts — the two are
+   * different quantities and `maxAttempts` bounds the latter, never the former).
    */
   readonly maxReviewLoops?: number
 }
@@ -514,7 +527,11 @@ export interface ReviewRejectionOutcome {
   readonly claim: ReviewClaim
   /** The review contract value the machine accepted. */
   readonly review: Review
-  /** State the task was moved to: `changes-requested`, or `needs-attention` at the limit. */
+  /**
+   * State the task stands in when the reject returns: `ready` — the rejection
+   * reopened the work and registered a successor — or `needs-attention` at the loop
+   * limit, where a human decides instead and no successor exists.
+   */
   readonly taskState: TaskState
   /** The new attempt, when one was created. */
   readonly attempt?: AttemptRecord
@@ -522,6 +539,14 @@ export interface ReviewRejectionOutcome {
   readonly fence?: FenceToken
   /** Identity and directory the next attempt reuses, unchanged. */
   readonly worktree: ReviewWorktree
+  /**
+   * What became of the reviewed attempt's durable checkout binding (R-81): the
+   * successor was registered with a copy of that row, or no row was written for it
+   * at all — because the reviewed attempt held none, or because the loop limit was
+   * reached and there is no successor. The queue never invents a directory, so
+   * `'absent'` is a fact to report rather than a failure to hide.
+   */
+  readonly worktreeBinding: 'copied' | 'absent'
   /**
    * §22.3 plan of the session the new attempt gets: a new one, carrying the
    * findings and the checkpoint and **never** the transcript.
@@ -549,7 +574,10 @@ export interface RejectReviewCommand extends ReviewRevisionCommand {
   readonly controllerEpoch: ControllerEpoch
   /** Lease window of the new attempt, in milliseconds. */
   readonly leaseMs: number
-  /** The task's §30 limits; `maxAttempts` bounds the review loops. */
+  /**
+   * The task's §30 limits. `maxReviewLoops` bounds the review loops; `maxAttempts`
+   * bounds the attempts of the task and is not read on this seam (R-82).
+   */
   readonly budget?: BudgetLimits
   /** Reason the human request carries above the limit; defaults to `retry-budget-exhausted`. */
   readonly attentionReason?: NeedsAttentionReason
@@ -749,8 +777,32 @@ function parseStored<T>(what: string, column: string, text: string): T {
   }
 }
 
-/** Reject a value that is not an artifact reference of the declared shape. */
-function readArtifactRef(value: unknown, field: string, meta: OperationMeta): Result<ArtifactRef> {
+/**
+ * Accept an artifact reference that is both well-shaped **and** really stored (R-79).
+ *
+ * Shape is not authenticity. A reference that only passed a shape check can name an
+ * artifact nobody ever wrote, or bytes stored under a different hash, and the review
+ * would then rest on a package that cannot be reconstructed afterwards. The test is
+ * the evidence layer's own admission test — `getArtifact` — so existence, hash
+ * agreement, and byte integrity are decided by the owner of the artifacts table
+ * rather than by a second opinion kept here.
+ *
+ * The refusal stays inside the frozen vocabulary: `CONTRACT_MISMATCH` carrying the
+ * offending `field` and one of two reasons. There is no new §42 code, and the
+ * evidence layer's own codes stay local to it (`evidence/errors.ts`): a reference the
+ * store cannot hand over is "not stored", one whose bytes disagree with their hash is
+ * a "hash mismatch", and a failure of the store itself is not a verdict about the
+ * reference and is left to propagate.
+ *
+ * The transaction belongs to the caller: `store.transaction` neither nests nor
+ * survives an `await` (`storage/src/store.ts`), and this read has to be part of the
+ * same unit of work as the row it guards.
+ * @param tx - the already-open transaction of the calling operation.
+ * @param value - the caller's reference, of unknown shape.
+ * @param field - evidence field the reference came from, for the refusal.
+ * @param meta - operation identity.
+ */
+function readArtifactRef(tx: SqlExecutor, value: unknown, field: string, meta: OperationMeta): Result<ArtifactRef> {
   if (typeof value !== 'object' || value === null) {
     return refuse('CONTRACT_MISMATCH', `dsh-mywork: ${field} must be an artifact reference`, { field }, meta)
   }
@@ -761,7 +813,20 @@ function readArtifactRef(value: unknown, field: string, meta: OperationMeta): Re
   if (typeof ref.hash !== 'string' || ref.hash.trim() === '') {
     return refuse('CONTRACT_MISMATCH', `dsh-mywork: ${field}.hash must be a non-empty string`, { field }, meta)
   }
-  return ok(Object.freeze({ artifactId: ref.artifactId, hash: ref.hash }), meta)
+  const accepted: ArtifactRef = Object.freeze({ artifactId: ref.artifactId, hash: ref.hash })
+  try {
+    getArtifact(tx, accepted)
+  } catch (error) {
+    if (!isEvidenceError(error)) throw error
+    const reason = error.code === 'hash-mismatch' ? 'artifact-hash-mismatch' : 'artifact-not-stored'
+    return refuse(
+      'CONTRACT_MISMATCH',
+      `dsh-mywork: ${field} names artifact "${accepted.artifactId}", which the store cannot hand over for review: ${error.message}`,
+      { field, reason },
+      meta,
+    )
+  }
+  return ok(accepted, meta)
 }
 
 /** Reject a value that is not a reviewed artifact (head SHA plus diff hash). */
@@ -991,16 +1056,21 @@ export function readReviewVerdictDraft(value: unknown, meta: OperationMeta): Res
 /**
  * The review loops a task may consume.
  *
- * The §30 budget of the task is the authority: `maxAttempts` counts the attempts
- * of one task, and a review loop that creates an attempt is exactly what it
- * bounds. A deployment that declared no limit falls back to the queue's own
- * default, and the number is reported in the outcome so no caller has to guess
+ * The §30 budget of the task is the authority, and on this seam the number is
+ * `maxReviewLoops`: how many reviews a task may burn is not how many attempts it
+ * may make. §17 declares them separately — 8 attempts, 4 review loops — so reading
+ * `maxAttempts` here made a budget of one attempt mean one review loop. Attempts
+ * are bounded by the claim path that creates them; this function answers only for
+ * the loop.
+ *
+ * A budget that declares no `maxReviewLoops` falls through to the deployment's own
+ * reserve, and the number is reported in the outcome so no caller has to guess
  * which limit applied.
  * @param budget - the task's §30 limits, when the caller read them.
- * @param fallback - the deployment's own default, when it stated one.
+ * @param fallback - the deployment's own reserve, when it stated one.
  */
 export function resolveReviewLoopLimit(budget: BudgetLimits | undefined, fallback: number | undefined): number {
-  const declared = budget?.maxAttempts
+  const declared = budget?.maxReviewLoops
   if (declared !== undefined) return declared
   return fallback ?? DEFAULT_MAX_REVIEW_LOOPS
 }
@@ -1165,8 +1235,20 @@ export function createReviewQueue(deps: ReviewQueueDeps): ReviewQueue {
     return Object.freeze({ ...rest, fingerprint })
   }
 
-  /** Assemble the evidence package, refusing any incomplete input (E-22). */
+  /**
+   * Assemble the evidence package, refusing any incomplete input (E-22).
+   *
+   * Every reference is admitted through {@link readArtifactRef} against the caller's
+   * open transaction, so an incomplete input includes a reference that is not backed
+   * by stored bytes (R-79): a package a reviewer could not re-read is not evidence.
+   * @param tx - the already-open transaction that will write the claim row.
+   * @param claim - the claim the package belongs to.
+   * @param input - the references the caller offers.
+   * @param assembledAt - clock reading the package is frozen at.
+   * @param meta - operation identity.
+   */
   function assembleEvidence(
+    tx: SqlExecutor,
     claim: ReviewClaim,
     input: ReviewEvidenceInput,
     assembledAt: EpochMs,
@@ -1174,21 +1256,21 @@ export function createReviewQueue(deps: ReviewQueueDeps): ReviewQueue {
   ): Result<ReviewEvidencePackage> {
     const reviewed = readReviewedArtifact(input?.reviewed, 'evidence.reviewed', meta)
     if (!reviewed.ok) return fail(reviewed.error, meta)
-    const diff = readArtifactRef(input?.diff, 'evidence.diff', meta)
+    const diff = readArtifactRef(tx, input?.diff, 'evidence.diff', meta)
     if (!diff.ok) return fail(diff.error, meta)
-    const workerReport = readArtifactRef(input?.workerReport, 'evidence.workerReport', meta)
+    const workerReport = readArtifactRef(tx, input?.workerReport, 'evidence.workerReport', meta)
     if (!workerReport.ok) return fail(workerReport.error, meta)
-    const contextSnapshot = readArtifactRef(input?.contextSnapshot, 'evidence.contextSnapshot', meta)
+    const contextSnapshot = readArtifactRef(tx, input?.contextSnapshot, 'evidence.contextSnapshot', meta)
     if (!contextSnapshot.ok) return fail(contextSnapshot.error, meta)
     const gates: ArtifactRef[] = []
     for (const [index, gate] of (input?.gates ?? []).entries()) {
-      const ref = readArtifactRef(gate, `evidence.gates[${index}]`, meta)
+      const ref = readArtifactRef(tx, gate, `evidence.gates[${index}]`, meta)
       if (!ref.ok) return fail(ref.error, meta)
       gates.push(ref.value)
     }
     let checkpoint: ArtifactRef | undefined
     if (input?.checkpoint !== undefined) {
-      const ref = readArtifactRef(input.checkpoint, 'evidence.checkpoint', meta)
+      const ref = readArtifactRef(tx, input.checkpoint, 'evidence.checkpoint', meta)
       if (!ref.ok) return fail(ref.error, meta)
       checkpoint = ref.value
     }
@@ -1694,7 +1776,7 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
           const stored = evidenceOfClaim(tx, claim)
           // The offered package is assembled at the stored instant, so a retry of
           // the same request compares its content rather than its assembling time.
-          const offered = assembleEvidence(claim, command.evidence, stored?.assembledAt ?? at, meta)
+          const offered = assembleEvidence(tx, claim, command.evidence, stored?.assembledAt ?? at, meta)
           if (!offered.ok) return fail(offered.error, meta)
           if (stored === undefined || stored.fingerprint !== offered.value.fingerprint) {
             return refuse(
@@ -1724,7 +1806,7 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
           requestedAt: at,
           updatedAt: at,
         })
-        const evidence = assembleEvidence(claim, command.evidence, at, meta)
+        const evidence = assembleEvidence(tx, claim, command.evidence, at, meta)
         if (!evidence.ok) return fail(evidence.error, meta)
         tx.run(
           `INSERT INTO ${REVIEW_CLAIM_TABLE}
@@ -2145,7 +2227,12 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
       })
       const handoff = buildHandoff(claim, command.findings, evidence?.checkpoint, at)
 
-      return store.transaction(tx => {
+      // The explicit type argument is load-bearing and is erased at runtime: the
+      // callback returns a different object literal on each branch (the loop limit,
+      // and the registered successor), and without a contextual
+      // `Result<ReviewRejectionOutcome>` the two literals infer `unknown`, which the
+      // spread below cannot accept and the return type cannot name.
+      const settled = store.transaction<Result<ReviewRejectionOutcome>>(tx => {
         assertSchema(tx)
         const stored = readClaim(tx, claim.reviewId)
         if (stored === undefined) {
@@ -2182,6 +2269,9 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
               review: rejected.value.review,
               taskState: targetState,
               worktree: command.worktree,
+              // The limit was reached, so no successor exists and no row was written
+              // for one: the field reports a missing successor binding, never a copy.
+              worktreeBinding: 'absent' as const,
               handoff,
               attention,
               rejected: rejectedCount(tx, stored.taskId),
@@ -2201,10 +2291,40 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
           fence: allocateFence(tx, stored.taskId, at),
           controllerEpoch: command.controllerEpoch,
           leaseExpiresAt: at + command.leaseMs,
-          operationId: meta.operationId,
+          // The operation this successor is claimed and settled under, and therefore
+          // the id the §9 saga derives its audit artifacts from (`record` composes
+          // `${auditId}-artifact`, `service.ts`). That derivation caps the id: the
+          // longest audit suffix is `-recovered-complete-XXXXXXXX` (28), so
+          // `operationId + 37 <= 64` (`evidence/src/metadata.ts:37-40`). The review's
+          // own operation id is `review-reject:<reviewId>` — 52 characters, because a
+          // review id is `R-<uuid>` and not a bare uuid — and the
+          // continuation died on the saga's very first durable write; twelve
+          // characters of the review id keep the key deterministic (a repeat of the
+          // same rejection is the same operation) and recognisable, because the
+          // `review-reject:` prefix the continuation is found by does not move.
+          operationId: `review-reject:${stored.reviewId.replace(/-/g, '').slice(0, 12)}`,
           createdAt: at,
         })
         insertAttempt(tx, attempt)
+        // R-81а: the successor is registered with the checkout of the attempt it
+        // replaces, so the continuation runs in the same directory rather than in a
+        // freshly invented one. The copy is taken from the durable row — the command
+        // is not asked, because a `ReviewWorktree` carries no branch — and it is
+        // written after `insertAttempt`, never before: `attempt_worktree.attempt_id`
+        // is a foreign key and `PRAGMA foreign_keys = ON` (`storage/src/sql.ts`) makes
+        // the order load-bearing. A reviewed attempt that holds no row leaves the
+        // successor without one: the queue does not fabricate a directory, and the
+        // outcome says so.
+        const reviewedBinding = readAttemptWorktree(tx, stored.attemptId)
+        if (reviewedBinding !== undefined) {
+          insertAttemptWorktree(tx, {
+            attemptId: attempt.id,
+            path: reviewedBinding.path,
+            branch: reviewedBinding.branch,
+            baseSha: reviewedBinding.baseSha,
+            createdAt: at,
+          })
+        }
         return ok(
           Object.freeze({
             claim: settledClaim(tx, stored.reviewId, 'was rejected'),
@@ -2213,6 +2333,7 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
             attempt,
             fence: attempt.fence,
             worktree: command.worktree,
+            worktreeBinding: reviewedBinding === undefined ? ('absent' as const) : ('copied' as const),
             session: freshSessionPlan(),
             handoff,
             rejected: rejectedCount(tx, stored.taskId),
@@ -2221,6 +2342,44 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
           meta,
         )
       })
+      if (!settled.ok) return fail(settled.error, meta)
+      // A1 (falsification): the hop below belongs to the non-exhausted branch only.
+      // At the limit the task stands in `needs-attention`, no successor exists, and
+      // moving it to `ready` would silently withdraw the human escalation `E-24` (ж)
+      // requires. The domain allows `needs-attention → ready`, so nothing but this
+      // guard stops it.
+      if (exhausted) return settled
+      // A successor with no binding row has nothing to be continued into — a worker
+      // would refuse it with `NO_WORKTREE` — so the task is not handed back to the
+      // scheduler on that branch either. It stays in `changes-requested` carrying
+      // `worktreeBinding: 'absent'`, which is the honest statement that this reject
+      // could not be prepared for a retry.
+      if (settled.value.worktreeBinding === 'absent') return settled
+
+      // R-81б: the named writer of `changes-requested → ready`. It runs **after** the
+      // transaction above has committed, and that order is load-bearing: a scheduler
+      // tick that saw the task in `ready` while the successor row was still
+      // uncommitted would claim the task and fall over `attempt_task_live_lease`
+      // (§17: one live attempt per task) after the task had already moved, leaving a
+      // rejected review whose continuation can never start. The hop goes through
+      // `moveTask`, which is what makes it idempotent — it returns the task untouched
+      // when it already stands in `ready` — and its compare-and-set reads the revision
+      // hop (1) produced, since nothing else moves a task out of `changes-requested`.
+      const reopened = await moveTask(claim.taskId, 'ready', meta)
+      if (!reopened.ok) {
+        // The reject is committed and the successor is registered, but the task was
+        // not reopened. This is reported as a refusal rather than as a success that
+        // pretends the loop continues: no pass enumerates `changes-requested` (the
+        // port offers only `ready()`/`blocked()`), so the limitation is named here
+        // and in the report rather than hidden.
+        return refuse(
+          'ADAPTER_UNAVAILABLE',
+          `dsh-mywork: review "${claim.reviewId}" was rejected and its successor is registered, but task "${claim.taskId}" could not be moved back to "ready": ${reopened.error.message}`,
+          { taskId: claim.taskId, reviewId: claim.reviewId, reason: 'continuation-not-moved' },
+          meta,
+        )
+      }
+      return ok(Object.freeze({ ...settled.value, taskState: 'ready' as const }), meta)
     },
 
     async escalateReview(command: EscalateReviewCommand): Promise<Result<ReviewEscalationOutcome>> {

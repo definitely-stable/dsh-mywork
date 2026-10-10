@@ -217,6 +217,19 @@ export interface ClaimCommand {
   readonly agentId: string
   /** How long the issued lease stays valid, from the moment it is issued. */
   readonly leaseMs: number
+  /**
+   * Live attempt of this task that the claim adopts instead of minting its own
+   * (R-81: the continuation of a rejected review, whose attempt the review queue
+   * already registered durably).
+   *
+   * Absent on the ordinary path, where §9's saga mints the attempt itself. When it
+   * is present, the named attempt must be live and must belong to `taskId`; the
+   * saga continues that attempt rather than superseding it, so the durable
+   * `operationId` the queue recorded for it keeps naming the saga that settles it.
+   * A named attempt that does not exist, is terminal, or belongs to another task is
+   * a `CONTRACT_MISMATCH` — never a silent mint.
+   */
+  readonly attemptId?: AttemptId
   /** Operation identity of the saga (§9). */
   readonly meta: OperationMeta
 }
