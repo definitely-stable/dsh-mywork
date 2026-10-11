@@ -2,13 +2,14 @@
  * R-84 budget of the operation identity: the `evidenceIdentifier` funnel and the
  * `operationIdentityRefusal` precondition (FREEZE-opid.md §2).
  *
- * The funnel lives module-local in `packages/execution/src/service.ts`, so every
- * observation here is taken from the outside: through the public saga API and
- * from the database the saga wrote. Nothing reimplements the funnel — a test that
- * computed the expected folded identity itself would be a restatement of the code
- * rather than evidence about it. What the tests assert about a folded identity is
- * its observable shape, its size, and the head it kept; all three are readable
- * from the row without hashing anything.
+ * The funnel lives in the package's own `evidence-id.ts` module — module-local to
+ * `packages/execution` until step 11, shared by `service.ts` and `worker.ts` since
+ * then — so every observation here is taken from the outside: through the public
+ * saga API and from the database the saga wrote. Nothing reimplements the funnel —
+ * a test that computed the expected folded identity itself would be a restatement
+ * of the code rather than evidence about it. What the tests assert about a folded
+ * identity is its observable shape, its size, and the head it kept; all three are
+ * readable from the row without hashing anything.
  *
  * The budget arithmetic the tests exercise (FREEZE-opid.md §1): the worst audit
  * branch is `-recovered-complete-XXXXXXXX` (28 characters) and the artifact suffix

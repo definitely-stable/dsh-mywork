@@ -25,7 +25,7 @@
  * @module
  */
 
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 
 import {
   ATTEMPT_TERMINAL_STATES,
@@ -75,6 +75,7 @@ import { appendAuditEntry, putArtifact } from '@dsh-mywork/evidence'
 import type { MyWorkStore, MyWorkTransaction } from '@dsh-mywork/storage'
 
 import { ExecutionError } from './errors.ts'
+import { EVIDENCE_ID_SHAPE, evidenceIdentifier } from './evidence-id.ts'
 import {
   advanceIntent,
   allocateFence,
@@ -358,60 +359,6 @@ function markStep(
 function describe(error: unknown): string {
   if (error instanceof Error) return `${error.name}: ${error.message}`
   return String(error)
-}
-
-/** Longest identifier the evidence store accepts (`packages/evidence/src/metadata.ts:40`). */
-const EVIDENCE_ID_LIMIT = 64
-
-/** Identifier shape the store accepts (`packages/evidence/src/metadata.ts:37`). */
-const EVIDENCE_ID_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/
-
-/** Characters of the readable head a folded identifier keeps. */
-const FOLDED_HEAD_LENGTH = 12
-
-/** Hex characters of the 128-bit digest a folded identifier carries. */
-const FOLDED_DIGEST_LENGTH = 32
-
-/** Head used when the composition cannot contribute a readable one. */
-const FOLDED_HEAD_FALLBACK = 'evidence'
-
-/**
- * The identity the evidence store will accept for a composed one.
- *
- * The store caps identifiers at {@link EVIDENCE_ID_LIMIT} characters and refuses
- * anything outside {@link EVIDENCE_ID_SHAPE}, so a composition the saga builds
- * from a caller's operation id is not automatically one the store takes: the
- * recovery branch alone appends 28 characters, and `-artifact` nine more. A
- * composition that already satisfies both is returned **byte for byte**, so every
- * identity this layer minted before the funnel existed keeps its exact value; a
- * longer one is folded to a readable head plus a digest of the **full**
- * composition. The digest is taken over the whole composition rather than over
- * the head, because the head is exactly what two recoveries of one operation
- * share — folding on the head would merge the two facts into one audit row.
- *
- * The postcondition is checked here rather than trusted: a fold that produced an
- * identity the store refuses is a defect in this function, not a refusal the
- * caller can act on, so it throws here instead of letting the value fail several
- * frames later inside a transaction that then rolls back.
- * @param composed - the identity as composed by the caller.
- * @throws {ExecutionError} `invalid-input` when the folded identity is not one the store accepts.
- */
-function evidenceIdentifier(composed: string): string {
-  if (composed.length <= EVIDENCE_ID_LIMIT && EVIDENCE_ID_SHAPE.test(composed)) return composed
-  const replaced = [...composed.slice(0, FOLDED_HEAD_LENGTH)]
-    .map(character => (/[A-Za-z0-9._:-]/.test(character) ? character : '-'))
-    .join('')
-  const head = replaced === '' || !/^[A-Za-z0-9]/.test(replaced) ? FOLDED_HEAD_FALLBACK : replaced
-  const digest = createHash('sha256').update(composed).digest('hex').slice(0, FOLDED_DIGEST_LENGTH)
-  const folded = `${head}-${digest}`
-  if (folded.length > EVIDENCE_ID_LIMIT || !EVIDENCE_ID_SHAPE.test(folded)) {
-    throw new ExecutionError(
-      'invalid-input',
-      `dsh-mywork: the identity composed from "${composed.length}" characters cannot be folded into one the evidence store accepts`,
-      { details: { composed: composed.length, folded: folded.length } },
-    )
-  }
-  return folded
 }
 
 /**

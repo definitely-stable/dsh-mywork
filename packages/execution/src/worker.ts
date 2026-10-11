@@ -65,6 +65,7 @@ import type { ArtifactStore } from '@dsh-mywork/evidence'
 import type { MyWorkStore } from '@dsh-mywork/storage'
 
 import { ExecutionError } from './errors.ts'
+import { evidenceIdentifier } from './evidence-id.ts'
 import { assertGatesSatisfied, REVIEW_ADMISSION_REFUSAL, type GateAdmission } from './gates-admission.ts'
 import type { ClaimSaga } from './service.ts'
 import { readAttempt, requireCounter, requireObject, requireText } from './store.ts'
@@ -102,7 +103,7 @@ const TERMINAL_STATE_FOR: Readonly<Record<AttemptRunOutcomeKind, 'completed' | '
  * @param attemptId - attempt the snapshot was frozen for.
  */
 export function contextSnapshotArtifactId(attemptId: AttemptId): string {
-  return `${CONTEXT_SNAPSHOT_ARTIFACT_PREFIX}${attemptId}`
+  return evidenceIdentifier(`${CONTEXT_SNAPSHOT_ARTIFACT_PREFIX}${attemptId}`)
 }
 
 /**
@@ -110,7 +111,7 @@ export function contextSnapshotArtifactId(attemptId: AttemptId): string {
  * @param attemptId - attempt the report describes.
  */
 export function workerReportArtifactId(attemptId: AttemptId): string {
-  return `${WORKER_REPORT_ARTIFACT_PREFIX}${attemptId}`
+  return evidenceIdentifier(`${WORKER_REPORT_ARTIFACT_PREFIX}${attemptId}`)
 }
 
 /**
@@ -125,7 +126,7 @@ export function workerReportArtifactId(attemptId: AttemptId): string {
  * @param gateId - identifier of the gate inside its policy.
  */
 export function gateResultArtifactId(attemptId: AttemptId, gateId: string): string {
-  return `${GATE_RESULT_ARTIFACT_PREFIX}${attemptId}-${gateId}`
+  return evidenceIdentifier(`${GATE_RESULT_ARTIFACT_PREFIX}${attemptId}-${gateId}`)
 }
 
 /** What one attempt asks the context fabric to freeze (§21.7, §35). */
