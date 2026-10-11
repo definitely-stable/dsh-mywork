@@ -25,7 +25,7 @@
  * @module
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 import {
   ATTEMPT_TERMINAL_STATES,
@@ -360,6 +360,77 @@ function describe(error: unknown): string {
   return String(error)
 }
 
+/** Longest identifier the evidence store accepts (`packages/evidence/src/metadata.ts:40`). */
+const EVIDENCE_ID_LIMIT = 64
+
+/** Identifier shape the store accepts (`packages/evidence/src/metadata.ts:37`). */
+const EVIDENCE_ID_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/
+
+/** Characters of the readable head a folded identifier keeps. */
+const FOLDED_HEAD_LENGTH = 12
+
+/** Hex characters of the 128-bit digest a folded identifier carries. */
+const FOLDED_DIGEST_LENGTH = 32
+
+/** Head used when the composition cannot contribute a readable one. */
+const FOLDED_HEAD_FALLBACK = 'evidence'
+
+/**
+ * The identity the evidence store will accept for a composed one.
+ *
+ * The store caps identifiers at {@link EVIDENCE_ID_LIMIT} characters and refuses
+ * anything outside {@link EVIDENCE_ID_SHAPE}, so a composition the saga builds
+ * from a caller's operation id is not automatically one the store takes: the
+ * recovery branch alone appends 28 characters, and `-artifact` nine more. A
+ * composition that already satisfies both is returned **byte for byte**, so every
+ * identity this layer minted before the funnel existed keeps its exact value; a
+ * longer one is folded to a readable head plus a digest of the **full**
+ * composition. The digest is taken over the whole composition rather than over
+ * the head, because the head is exactly what two recoveries of one operation
+ * share — folding on the head would merge the two facts into one audit row.
+ *
+ * The postcondition is checked here rather than trusted: a fold that produced an
+ * identity the store refuses is a defect in this function, not a refusal the
+ * caller can act on, so it throws here instead of letting the value fail several
+ * frames later inside a transaction that then rolls back.
+ * @param composed - the identity as composed by the caller.
+ * @throws {ExecutionError} `invalid-input` when the folded identity is not one the store accepts.
+ */
+function evidenceIdentifier(composed: string): string {
+  if (composed.length <= EVIDENCE_ID_LIMIT && EVIDENCE_ID_SHAPE.test(composed)) return composed
+  const replaced = [...composed.slice(0, FOLDED_HEAD_LENGTH)]
+    .map(character => (/[A-Za-z0-9._:-]/.test(character) ? character : '-'))
+    .join('')
+  const head = replaced === '' || !/^[A-Za-z0-9]/.test(replaced) ? FOLDED_HEAD_FALLBACK : replaced
+  const digest = createHash('sha256').update(composed).digest('hex').slice(0, FOLDED_DIGEST_LENGTH)
+  const folded = `${head}-${digest}`
+  if (folded.length > EVIDENCE_ID_LIMIT || !EVIDENCE_ID_SHAPE.test(folded)) {
+    throw new ExecutionError(
+      'invalid-input',
+      `dsh-mywork: the identity composed from "${composed.length}" characters cannot be folded into one the evidence store accepts`,
+      { details: { composed: composed.length, folded: folded.length } },
+    )
+  }
+  return folded
+}
+
+/**
+ * Why the operation identity cannot root an evidence identifier, or `undefined`
+ * when it can.
+ *
+ * One arm only — the alphabet. Length is deliberately *not* refused here: it is
+ * the one attribute {@link evidenceIdentifier} absorbs without losing the
+ * operation's identity (deterministically, and uniquely by digest), while an
+ * alphabet the store refuses cannot be folded without renaming the operation,
+ * which is the caller's decision and not this layer's. A length arm would also be
+ * dead by construction: it could only feed the worst composition *through* the
+ * funnel, whose whole contract is to answer something the store accepts.
+ * @param operationId - the identity the caller named.
+ */
+function operationIdentityRefusal(operationId: string): string | undefined {
+  return EVIDENCE_ID_SHAPE.test(operationId) ? undefined : 'operation-id-not-usable'
+}
+
 /** Whether an attempt reached a state from which it can no longer settle. */
 function isTerminalAttempt(state: AttemptRecord['state']): boolean {
   return ATTEMPT_TERMINAL_STATES.includes(state)
@@ -449,7 +520,8 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
       readonly detail: Readonly<Record<string, unknown>>
     },
   ): void {
-    const artifactId = `${input.auditId}-artifact`
+    const auditId = evidenceIdentifier(input.auditId)
+    const artifactId = evidenceIdentifier(`${auditId}-artifact`)
     putArtifact(
       tx,
       {
@@ -468,7 +540,7 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
     )
     appendAuditEntry(tx, {
       schema: AUDIT_SCHEMA,
-      auditId: input.auditId,
+      auditId,
       type: input.auditType,
       workspaceId: input.workspaceId,
       correlationId: input.correlationId,
@@ -481,7 +553,10 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
       event: input.event,
       workspaceId: input.workspaceId,
       correlationId: input.correlationId,
-      eventId: input.auditId,
+      // The same identity the audit row carries: the event and the fact it
+      // announces must be findable by one id, and the funnel is what makes that
+      // id one the store accepts.
+      eventId: auditId,
     })
   }
 
@@ -688,7 +763,18 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
     }
     const fence = allocateFence(tx, intent.taskId, at)
     const attempt: AttemptRecord = Object.freeze({
-      id: `attempt-${intent.operationId}`,
+      // The attempt's identity is composed from the operation id, and `record`
+      // writes it into the audit row's own `attemptId` column — which the evidence
+      // store validates with the same limit and shape as any other identifier
+      // (`packages/evidence/src/metadata.ts:327` → `readId` at `:112`). An
+      // unbounded `attempt-<operationId>` therefore throws inside step 3 of a
+      // claim, long before any worker sees it: measured, a 97-character scheduler
+      // key composed a 105-character attempt id and the claim died with
+      // `invalid-input`, `details.length` 105. Folding the mint keeps the attempt
+      // id and the audit row's reference to it the same string — which is what
+      // makes the row name the attempt it is about — and leaves every id that
+      // already fits (operation ids up to 56 characters) byte for byte.
+      id: evidenceIdentifier(`attempt-${intent.operationId}`),
       taskId: intent.taskId,
       workspaceId: intent.workspaceId,
       agentId,
@@ -1105,6 +1191,20 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
     async claim(command: ClaimCommand): Promise<Result<ClaimOutcome>> {
       requireClaim(command)
       const meta = command.meta
+      // R-84: the identity this operation will be recorded under is checked before
+      // the first write, so an operation whose id cannot root an evidence
+      // identifier is refused as a typed `Result` rather than by a throw from
+      // inside the first transaction — where the caller would have to guess which
+      // of the five steps had already landed.
+      const identityRefusal = operationIdentityRefusal(meta.operationId)
+      if (identityRefusal !== undefined) {
+        return fail(
+          new MyWorkError('CONTRACT_MISMATCH', `dsh-mywork: the operation "${meta.operationId}" is not a usable identifier`, {
+            details: { operationId: meta.operationId, reason: identityRefusal },
+          }),
+          meta,
+        )
+      }
       const namedAttemptId = command.attemptId
       if (namedAttemptId !== undefined) {
         // R-81 precondition, checked before §9 step 1 writes anything. An intent
@@ -1401,6 +1501,22 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
         correlationId: intent.correlationId,
         controllerEpoch: intent.controllerEpoch,
       })
+      // R-84: the same precondition `claim` checks, and the reason it is read from
+      // the durable intent rather than from the request: the identity under guard
+      // is the one this branch's rows would carry, and the meta a refusal answers
+      // with has to be the operation's own. A row that predates the claim-side
+      // check is exactly the case this exists for — the funnel would happily fold
+      // such an id, and folding it would record a fact under an operation name
+      // nobody can correlate.
+      const identityRefusal = operationIdentityRefusal(intent.operationId)
+      if (identityRefusal !== undefined) {
+        return fail(
+          new MyWorkError('CONTRACT_MISMATCH', `dsh-mywork: the operation "${intent.operationId}" is not a usable identifier`, {
+            details: { operationId: intent.operationId, reason: identityRefusal },
+          }),
+          meta,
+        )
+      }
       if (isTerminalIntent(intent.state)) return ok(outcomeOf(intent), meta)
 
       const observed = await readTask(intent.taskId)

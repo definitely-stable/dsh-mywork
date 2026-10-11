@@ -138,6 +138,14 @@ function notExercised(member, meta) {
  * @param options.worktreeRoot - directory the fake registrations live under; never
  *   created, because nothing in the pipeline touches the filesystem through these
  *   ports.
+ * @param options.worktreePathFor - how one registration names its directory:
+ *   `request => join(worktreeRoot, request.attemptId)` by default. A suite whose
+ *   pin is "the run happens in the directory `attempt_worktree` names" has to pass
+ *   its own function, because the default makes the durable row and a directory
+ *   re-derived from the attempt id the **same string** — a pin that cannot redden
+ *   under the regression it exists to catch (the falsifier's measurement, §7.4 of
+ *   the step's design). The knob is additive: every other consumer keeps the
+ *   default shape.
  * @returns the ports, the recorded calls, and the requests each port received.
  */
 export function createAttemptFakes(options = {}) {
@@ -147,6 +155,7 @@ export function createAttemptFakes(options = {}) {
   const reason = options.reason
   const materializeFailure = options.materializeFailure
   const worktreeRoot = options.worktreeRoot ?? join(tmpdir(), 'dsh-mywork-attempt-fakes')
+  const worktreePathFor = options.worktreePathFor ?? (request => join(worktreeRoot, request.attemptId))
 
   /** Every call, in the order the composition made it. */
   const journal = []
@@ -189,7 +198,7 @@ export function createAttemptFakes(options = {}) {
         attemptId: request.attemptId,
         workspaceId: request.workspaceId,
         taskId: request.taskId,
-        path: join(worktreeRoot, request.attemptId),
+        path: worktreePathFor(request),
         branch: `mywork/${request.taskId}-${request.attemptId}`,
         baseSha: request.baseSha,
       })

@@ -155,7 +155,7 @@ export function insertIntent(executor: ClaimExecutor, intent: ClaimIntent): void
          (operation_id, correlation_id, workspace_id, task_id, claimant, controller_epoch,
           base_revision, state, attempt_id, fence, holder, failure, decided_by, decision_reason,
           agent_id, lease_ms, recorded_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?)`,
       intent.operationId,
       intent.correlationId,
       intent.workspaceId,
@@ -164,6 +164,7 @@ export function insertIntent(executor: ClaimExecutor, intent: ClaimIntent): void
       intent.controllerEpoch,
       intent.baseRevision,
       intent.state,
+      intent.attemptId ?? null,
       intent.agentId ?? null,
       intent.leaseMs ?? null,
       intent.recordedAt,

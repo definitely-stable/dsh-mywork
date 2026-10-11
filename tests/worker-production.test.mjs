@@ -49,7 +49,7 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -97,7 +97,7 @@ const START_MS = 1_000
 const WORKSPACE_ID = 'W-1'
 
 /** The shared checkout the isolation is configured with; no fake touches it. */
-const REPOSITORY = 'H:\\Repo\\DSH-MyWork'
+const REPOSITORY = repoRoot
 
 /** The decision's operation key (§7): task, revision read from the graph, agent. */
 const OPERATION_ID = 'scheduler-claim:T-1:r1:Neo-1'
@@ -472,15 +472,26 @@ async function preparedHome(clock, instanceId, options = {}) {
  * inside `worktrees.prepare` and inside `runtime.run`, and answers with the
  * attempt's durable state at that instant. The application is read through a
  * thunk because it does not exist yet when its fakes are built.
+ *
+ * The directory a registration names is deliberately **not** derived from the
+ * attempt id (`worktreePathFor` below): with the fixture's default
+ * (`join(worktreeRoot, attemptId)`) the durable row the claim writes and a
+ * directory re-derived from the id are the same string, so the path pin in the
+ * pipeline test could not redden under the `R-81г` regression it exists to catch
+ * (design §7.4).
  * @param readApp - thunk answering the application under test.
  * @param home - the home the fake worktree paths live under (never created).
  * @param answers - what the ports answer: `sessionId`, `outcome`, `reason`,
  *   `materializeFailure` (see {@link createAttemptFakes}).
  */
 function fakesFor(readApp, home, answers = {}) {
+  const worktreeRoot = join(home, 'worktrees')
+  /** How many registrations this fixture made; an ordinal, never the attempt id. */
+  let ordinal = 0
   return createAttemptFakes({
     observeAttempt: () => attemptState(readApp()),
-    worktreeRoot: join(home, 'worktrees'),
+    worktreeRoot,
+    worktreePathFor: () => join(worktreeRoot, `binding-${(ordinal += 1)}`),
     ...answers,
   })
 }
@@ -633,7 +644,31 @@ test('one decision runs one attempt through claim → prepare → materialize �
   assert.equal(request.runId, `${contracts.ATTEMPT_RUN_ID_PREFIX}${ATTEMPT_ID}`)
   const registration = fakes.registrations.get(ATTEMPT_ID)
   assert.notEqual(registration, undefined, 'the fake prepared exactly one worktree for the attempt')
-  assert.equal(request.worktree.path, registration.path, 'the session runs in the attempt\'s checkout')
+
+  // ---- Criterion 2, the durable half: the run happens where the row says. ----
+  //
+  // The pin is the row `attempt_worktree`, never `registration.path`: the
+  // registration is a value this fixture produced, so comparing the run request
+  // with it asserts nothing about the composition. And the row is only an
+  // independent target because the fixture names the directory so that it is NOT
+  // derivable from the attempt id — with `join(worktreeRoot, attemptId)` a
+  // re-derived directory and the row are the same string, which is the
+  // tautology the falsifier measured (design §7.4). The guard below keeps that
+  // premise from being lost silently.
+  const durableWorktrees = worktreeRows(app)
+  assert.equal(durableWorktrees.length, 1, 'the claim wrote exactly one binding')
+  const durablePath = durableWorktrees[0].path
+  assert.notEqual(
+    basename(durablePath),
+    ATTEMPT_ID,
+    'the fixture must not name the durable directory after the attempt id, or the pin below is vacuous',
+  )
+  assert.equal(registration.path, durablePath, 'the claim pinned the checkout the port prepared')
+  assert.equal(
+    request.worktree.path,
+    durablePath,
+    'the session runs in the directory the durable binding names, not one derived from the attempt id',
+  )
   assert.equal(request.worktree.baseSha, FAKE_BASE_SHA)
   assert.equal(request.scope.agentPreset, workerBlueprint().preset, 'the blueprint\'s own preset')
   assert.equal(
@@ -649,7 +684,11 @@ test('one decision runs one attempt through claim → prepare → materialize �
   assert.equal(materialized.attemptId, ATTEMPT_ID)
   assert.equal(materialized.taskId, 'T-1')
   assert.equal(materialized.workspaceId, WORKSPACE_ID)
-  assert.equal(materialized.worktreePath, registration.path)
+  assert.equal(
+    materialized.worktreePath,
+    durablePath,
+    'the context is materialized in the directory the durable binding names too',
+  )
   assert.deepEqual({ ...materialized.frozen }, { ...fakes.runRequests[0].frozen })
 
   // The durable half: one claim, one attempt, one checkout, settled as completed.
@@ -665,7 +704,7 @@ test('one decision runs one attempt through claim → prepare → materialize �
     'exactly one attempt, settled by the run',
   )
   assert.deepEqual(
-    worktreeRows(app),
+    durableWorktrees,
     [{
       attempt_id: ATTEMPT_ID,
       path: registration.path,

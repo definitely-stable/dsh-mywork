@@ -86,7 +86,7 @@ function fakeClock(start = 1_000) {
 
 const meta = (operationId = 'op-1') => core.defineOperationMeta({ operationId, correlationId: 'corr-1' })
 
-function fakeGraph(initialState = 'awaiting-review', onTransition) {
+function fakeGraph(initialState = 'awaiting-review', onTransition, refusal) {
   const tasks = new Map([
     ['T-1', Object.freeze({ id: 'T-1', workspaceId: 'W-1', title: 'Task 1', description: '', state: initialState, revision: 1, dependsOn: [] })],
   ])
@@ -112,6 +112,16 @@ function fakeGraph(initialState = 'awaiting-review', onTransition) {
       },
       doctor: async () => [],
       transition: async command => {
+        // A graph that cannot make the move did not issue the edge, so the refusal is
+        // raised **before** the hop is recorded. A fixture that pushed first would make
+        // "the `changes-requested → ready` edge was not issued" unobservable, and the
+        // R-81б refusal it feeds (`review-queue.ts:2375-2380`) unprovable.
+        if (refusal !== undefined && refusal.to === command.to) {
+          throw new core.MyWorkError(
+            refusal.code ?? 'ADAPTER_UNAVAILABLE',
+            `dsh-mywork: the graph refuses to move "${command.id}" to "${command.to}"`,
+          )
+        }
         transitions.push(command.to)
         if (onTransition !== undefined) await onTransition(command)
         const task = tasks.get(command.id)
@@ -221,12 +231,14 @@ const WRAPPED_WORKTREE = Object.freeze({
  * `bound: false` leaves the reviewed attempt without an `attempt_worktree` row — the
  * honest branch R-81а must report rather than paper over. `onTransition` is called
  * from the fake graph before every hop, which is how the ordering of the
- * continuation against the committed successor row is observed.
+ * continuation against the committed successor row is observed. `refusal` makes one
+ * named hop fail the way a graph fails it — inside `transition`, before the edge is
+ * recorded — which is the only way into the R-81б refusal (`review-queue.ts:2375-2380`).
  */
 async function baseHarness(options = {}) {
   const clock = fakeClock()
   const { store, migration } = await openQueueDatabase(clock)
-  const graph = fakeGraph('awaiting-review', options.onTransition)
+  const graph = fakeGraph('awaiting-review', options.onTransition, options.refusal)
   const queue = execution.createReviewQueue({ store, graph: graph.port, clock: clock.port, migration, git: fakeGit() })
   insertAttempt(store, { id: 'A-1', state: 'running', settled: true }, clock.nowMs)
   if (options.bound !== false) {
@@ -274,10 +286,10 @@ async function startReview(h, attemptId) {
   return { reviewId, revision: began.value.claim.revision }
 }
 
-/** One rejection, with the budget under test. */
-async function rejectOnce(h, { attemptId, cycle, budget, newAttemptId }) {
+/** One rejection whose `Result` is handed back exactly as the queue answered it. */
+async function rejectOutcome(h, { attemptId, cycle, budget, newAttemptId }) {
   const { reviewId, revision } = await startReview(h, attemptId)
-  const outcome = await h.queue.rejectReview({
+  const result = await h.queue.rejectReview({
     reviewId,
     expectedRevision: revision,
     actor: REVIEWER,
@@ -289,8 +301,20 @@ async function rejectOnce(h, { attemptId, cycle, budget, newAttemptId }) {
     ...(newAttemptId === undefined ? {} : { newAttemptId }),
     meta: meta(`op-reject-${cycle}`),
   })
-  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error.message)
-  return outcome.value
+  return { reviewId, result }
+}
+
+/**
+ * One rejection, with the budget under test.
+ *
+ * Every case that drives a branch expected to succeed reads the value here; the
+ * `continuation-not-moved` case reads {@link rejectOutcome} instead, because a
+ * refusal is the outcome it is asserting on.
+ */
+async function rejectOnce(h, options) {
+  const { result } = await rejectOutcome(h, options)
+  assert.equal(result.ok, true, result.ok ? '' : result.error.message)
+  return result.value
 }
 
 /** Drive the reject-loop `cycles` times, resetting the board between cycles. */
@@ -440,6 +464,49 @@ test('R-81б: the task is reopened only after the successor row has committed', 
     assert.equal(probes[0].path, WRAPPED_WORKTREE.path)
     assert.equal(h.graph.tasks.get('T-1').state, 'ready')
     assert.equal(outcome.taskState, 'ready', 'the outcome reports the state the task ended in')
+  } finally {
+    h.store.close()
+  }
+})
+
+test('R-81б: a ready hop the graph refuses is a typed continuation-not-moved, and nothing is launched', async () => {
+  // The positive control this branch never had. Its only other entry is a graph that
+  // fails the one hop the queue owns (`review-queue.ts:2368`), so the fixture refuses
+  // that hop *before* recording it — which is what makes "the edge was not issued" a
+  // measurement rather than a reading of the fixture's own bookkeeping.
+  const h = await baseHarness({ refusal: { to: 'ready' } })
+  try {
+    const { reviewId, result } = await rejectOutcome(h, { attemptId: 'A-1', cycle: 1, newAttemptId: 'A-2' })
+
+    // 1. The refusal is typed, and it names the continuation it is about.
+    assert.equal(result.ok, false, 'a task that cannot be reopened is reported, never swallowed as a green reject')
+    assert.equal(result.error.code, 'ADAPTER_UNAVAILABLE', 'the failure of the hop travels as the seam\'s own code')
+    assert.deepEqual(
+      { reason: result.error.details.reason, taskId: result.error.details.taskId, reviewId: result.error.details.reviewId },
+      { reason: 'continuation-not-moved', taskId: 'T-1', reviewId },
+      'the details name the branch, the task and the review — not a generic adapter failure',
+    )
+    assert.match(result.error.message, /could not be moved back to "ready"/, 'and the message says which hop failed')
+    assert.match(result.error.message, /the graph refuses to move "T-1" to "ready"/, 'the graph\'s own reason travels inside it')
+
+    // 2. The rejection itself committed and the successor is registered: the refusal is
+    //    about the reopen, never a reclassification of the reject (§2.1, R-81а).
+    const stored = h.store.transaction(tx => tx.get('SELECT state FROM review_claim WHERE review_id = ?', reviewId))
+    assert.equal(stored.state, 'rejected', 'the review was rejected before the reopen was attempted')
+    const successor = successorBinding(h, 'A-2')
+    assert.notEqual(successor, undefined, 'the successor owns its copy of the reviewed checkout')
+    assert.equal(successor.path, WRAPPED_WORKTREE.path)
+    assert.equal(successor.head_sha, null)
+
+    // 3. Nothing was launched: the successor stands `created` (never leased), the task
+    //    is exactly where the reject left it, and the `ready` edge was never issued.
+    assert.deepEqual(
+      h.queue.attemptsOf('T-1').map(attempt => [attempt.id, attempt.state]),
+      [['A-1', 'completed'], ['A-2', 'created']],
+      'the registered successor was not started by a rejection that could not be continued',
+    )
+    assert.deepEqual(h.graph.transitions, ['changes-requested'], 'the `changes-requested → ready` edge was not issued')
+    assert.equal(h.graph.tasks.get('T-1').state, 'changes-requested', 'and the task stayed where the reject left it')
   } finally {
     h.store.close()
   }

@@ -1114,3 +1114,277 @@ test('a process killed after the graph claim is recoverable without a second exe
     store.close()
   }
 })
+
+// ---------------------------------------------------------------------------
+// G. Every audit branch, on a scheduler key of real length (D7)
+// ---------------------------------------------------------------------------
+
+/**
+ * The planner's own key shape, at 36 characters — the **longest** operation id
+ * whose every audit identity is still readable: the worst branch,
+ * `-recovered-complete-XXXXXXXX`, appends 28 characters, and 36 + 28 = 64, exactly
+ * the store's limit. The branch suffix therefore stays visible in `audit_id`,
+ * which is what lets each case below assert *which* branch wrote its row instead
+ * of inferring it from the audit `type` — three of these branches share a type
+ * with another one (`-superseded` and `-abandoned`, `-settled-completed` and
+ * `-recovered-complete-*`, `-revoked` and `-revoked-by-decision`).
+ *
+ * The key is still long enough for the funnel to be exercised: the artifacts of
+ * `-revoked-by-decision` (65) and of the recovery branch (73) fold.
+ */
+const SCHEDULER_KEY = 'scheduler-claim:T-1:r1:Neo-1-agent11'
+
+/** A second key of the same shape, for the saga that legitimately takes the task over. */
+const SCHEDULER_KEY_TAKEOVER = 'scheduler-claim:T-1:r1:Neo-2-agent22'
+
+/** Every audit row one task carries: the fields a branch is identified by. */
+function auditRows(store, taskId) {
+  return store.transaction(tx =>
+    tx.all('SELECT audit_id, artifact_id, attempt_id, type FROM audit_events WHERE task_id = ? ORDER BY position', taskId),
+  )
+}
+
+/** The shape and size the evidence store accepts (`packages/evidence/src/metadata.ts:37-40`). */
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/
+const MAX_ID_LENGTH = 64
+
+/** Assert every identity one task's rows carry is one the evidence store accepted. */
+function assertWithinBudget(rows) {
+  for (const row of rows) {
+    assert.ok(row.audit_id.length <= MAX_ID_LENGTH && ID_PATTERN.test(row.audit_id), `audit id out of budget: ${row.audit_id}`)
+    assert.ok(
+      row.artifact_id.length <= MAX_ID_LENGTH && ID_PATTERN.test(row.artifact_id),
+      `artifact id out of budget: ${row.artifact_id}`,
+    )
+  }
+}
+
+test('D7: every audit branch of the saga is reachable on a real-length scheduler key', async () => {
+  // FREEZE-opid.md §2.5 D7. `record` is the saga's only writer of evidence, so
+  // every branch it is called from has to answer on a real scheduler key. Each
+  // case below drives one branch through the fixtures the suite already uses and
+  // asserts the row's own identity, so losing the branch reddens that case instead
+  // of silently changing which audit type is recorded.
+  assert.equal(SCHEDULER_KEY.length, 36, 'the longest key whose every audit id stays readable (64 - 28)')
+  assert.equal(SCHEDULER_KEY_TAKEOVER.length, 36)
+  const covered = []
+
+  // 1. `-recorded`, `-attempt`, `-completed`: one ordinary claim.
+  {
+    const { store, graph, saga } = await sagaFixture()
+    try {
+      graph.addTask('T-1')
+      const claimed = unwrap(await saga.claim(claimCommand({ meta: meta({ operationId: SCHEDULER_KEY }) })))
+      assert.equal(claimed.state, 'completed')
+      const rows = auditRows(store, 'T-1')
+      assert.deepEqual(rows.map(row => row.type), ['claim.recorded', 'attempt.assigned', 'claim.recorded'])
+      assert.deepEqual(
+        rows.map(row => row.audit_id),
+        ['-recorded', '-attempt', '-completed'].map(branch => `${SCHEDULER_KEY}${branch}`),
+        'each of the three rows names its own branch',
+      )
+      assert.equal(rows[0].attempt_id, null, 'the intent row predates the attempt')
+      assert.equal(rows[1].attempt_id, claimed.attemptId)
+      assert.equal(rows[2].attempt_id, claimed.attemptId)
+      assertWithinBudget(rows)
+      covered.push('recorded', 'attempt', 'completed')
+    } finally {
+      store.close()
+    }
+  }
+
+  // 2. `-recovered-complete-XXXXXXXX`: the crash window between projection and completion.
+  {
+    const { store, saga } = await sagaFixture()
+    try {
+      const claimed = unwrap(await saga.claim(claimCommand({ meta: meta({ operationId: SCHEDULER_KEY }) })))
+      store.transaction(tx => tx.run('UPDATE claim_intent SET state = ? WHERE operation_id = ?', 'attempted', SCHEDULER_KEY))
+      const recovered = unwrap(await saga.recover({
+        operationId: SCHEDULER_KEY,
+        action: 'recover',
+        decision: { decidedBy: 'operator', reason: 'crash between projection and completion', at: 3_000 },
+      }))
+      assert.equal(recovered.state, 'recovered')
+      assert.equal(recovered.reconciliation.action, 'complete')
+      const rows = auditRows(store, 'T-1')
+      assert.equal(rows.length, 4, 'the recovery writes the fourth fact')
+      assert.equal(rows[3].type, 'claim.recovered')
+      assert.match(
+        rows[3].audit_id,
+        /-recovered-complete-[0-9a-f]{8}$/,
+        `the recovery branch must name itself and carry a unique tail: ${rows[3].audit_id}`,
+      )
+      assert.equal(rows[3].attempt_id, claimed.attemptId)
+      assertWithinBudget(rows)
+      covered.push('recovered-complete')
+    } finally {
+      store.close()
+    }
+  }
+
+  // 3. `-settled-<to>`: the attempt settles after the saga already completed.
+  {
+    const { store, clock, saga } = await sagaFixture()
+    try {
+      const claimed = unwrap(await saga.claim(claimCommand({ meta: meta({ operationId: SCHEDULER_KEY }) })))
+      clock.advance(2_000)
+      const settled = unwrap(await saga.settle({
+        authority: { attemptId: claimed.attemptId, expectedRevision: 1, controllerEpoch: 3, expectedFence: claimed.fence, at: 2_000 },
+        to: 'completed',
+        meta: meta({ operationId: `${SCHEDULER_KEY}-settle` }),
+      }))
+      assert.equal(settled.state, 'completed')
+      const rows = auditRows(store, 'T-1')
+      assert.equal(rows.length, 4)
+      assert.equal(rows[3].type, 'claim.recovered', 'a settlement is its own fact')
+      assert.ok(
+        rows.at(-1).audit_id.endsWith('-settled-completed'),
+        `the settlement branch must name itself, not share a type with the recovery branch: ${rows.at(-1).audit_id}`,
+      )
+      assert.equal(rows[3].attempt_id, claimed.attemptId)
+      assertWithinBudget(rows)
+      covered.push('settled-completed')
+    } finally {
+      store.close()
+    }
+  }
+
+  // 4. `-revoked-by-decision`: an operator revokes the operation explicitly.
+  {
+    const { store, saga } = await sagaFixture({
+      onTransition: async () => {
+        throw new core.MyWorkError('ADAPTER_UNAVAILABLE', 'board down')
+      },
+    })
+    try {
+      const claimed = unwrap(await saga.claim(claimCommand({ meta: meta({ operationId: SCHEDULER_KEY }) })))
+      assert.equal(claimed.state, 'attempted')
+      const revoked = unwrap(await saga.revoke({
+        operationId: SCHEDULER_KEY,
+        action: 'revoke',
+        decision: { decidedBy: 'operator', reason: 'the worker is gone', at: 4_000 },
+      }))
+      assert.equal(revoked.state, 'revoked')
+      const rows = auditRows(store, 'T-1')
+      assert.equal(rows[rows.length - 1].type, 'attempt.revoked')
+      assert.ok(
+        rows.at(-1).audit_id.endsWith('-revoked-by-decision'),
+        `the explicit revoke must name itself, not share a type with the recovery revoke: ${rows.at(-1).audit_id}`,
+      )
+      assert.equal(rows[rows.length - 1].attempt_id, claimed.attemptId)
+      assertWithinBudget(rows)
+      covered.push('revoked-by-decision')
+    } finally {
+      store.close()
+    }
+  }
+
+  // 5. `-revoked`: recovery finds an attempt whose claim the graph has moved on.
+  {
+    const { store, graph, saga } = await sagaFixture()
+    try {
+      const claimed = unwrap(await saga.claim(claimCommand({ meta: meta({ operationId: SCHEDULER_KEY }) })))
+      graph.tasks.get('T-1').assignee = 'worker-2'
+      store.transaction(tx => tx.run('UPDATE claim_intent SET state = ? WHERE operation_id = ?', 'attempted', SCHEDULER_KEY))
+      const recovered = unwrap(await saga.recover({
+        operationId: SCHEDULER_KEY,
+        action: 'recover',
+        decision: { decidedBy: 'operator', reason: 'the claim moved to another worker', at: 4_000 },
+      }))
+      assert.equal(recovered.state, 'revoked')
+      assert.equal(recovered.reconciliation.action, 'revoke-claim')
+      const rows = auditRows(store, 'T-1')
+      assert.equal(rows[rows.length - 1].type, 'attempt.revoked')
+      assert.ok(
+        rows.at(-1).audit_id.endsWith('-revoked'),
+        `the recovery revoke must name itself, not share a type with the explicit revoke: ${rows.at(-1).audit_id}`,
+      )
+      assert.equal(rows[rows.length - 1].attempt_id, claimed.attemptId)
+      assertWithinBudget(rows)
+      covered.push('revoked')
+    } finally {
+      store.close()
+    }
+  }
+
+  // 6. `-abandoned`: the claim never took effect, so there is nothing to revoke.
+  {
+    const { store, graph, saga } = await sagaFixture({
+      onClaim: async () => {
+        throw new core.MyWorkError('ADAPTER_UNAVAILABLE', 'graph unreachable')
+      },
+    })
+    try {
+      const failed = await saga.claim(claimCommand({ meta: meta({ operationId: SCHEDULER_KEY }) }))
+      assert.equal(failed.ok, false)
+      graph.tasks.get('T-1').assignee = undefined
+      const recovered = unwrap(await saga.recover({
+        operationId: SCHEDULER_KEY,
+        action: 'recover',
+        decision: { decidedBy: 'operator', at: 3_000 },
+      }))
+      assert.equal(recovered.state, 'abandoned')
+      assert.equal(recovered.reconciliation.action, 'abandon-intent')
+      const rows = auditRows(store, 'T-1')
+      assert.equal(rows[rows.length - 1].type, 'claim.recovered')
+      assert.ok(
+        rows.at(-1).audit_id.endsWith('-abandoned'),
+        `the abandon branch must name itself, not share a type with the superseded one: ${rows.at(-1).audit_id}`,
+      )
+      assert.equal(rows[rows.length - 1].attempt_id, null)
+      assertWithinBudget(rows)
+      covered.push('abandoned')
+    } finally {
+      store.close()
+    }
+  }
+
+  // 7. `-superseded`: a newer saga holds the task, so this one closes its own intent.
+  {
+    let boardDown = true
+    const { store, graph, saga, clock } = await sagaFixture({
+      onTransition: async () => {
+        if (boardDown) throw new core.MyWorkError('ADAPTER_UNAVAILABLE', 'board down')
+      },
+    })
+    try {
+      const first = unwrap(await saga.claim(claimCommand({ meta: meta({ operationId: SCHEDULER_KEY }) })))
+      assert.equal(first.state, 'attempted')
+      const task = graph.tasks.get('T-1')
+      task.assignee = undefined
+      task.state = 'ready'
+      boardDown = false
+      clock.advance(1_000)
+      unwrap(await saga.claim(claimCommand({
+        claimant: 'worker-2',
+        meta: meta({ operationId: SCHEDULER_KEY_TAKEOVER }),
+        expectedRevision: task.revision,
+      })))
+      clock.advance(1_000)
+      const recovered = unwrap(await saga.recover({
+        operationId: SCHEDULER_KEY,
+        action: 'recover',
+        decision: { decidedBy: 'reconciler', reason: 'a newer saga owns the task', at: 5_000 },
+      }))
+      assert.equal(recovered.state, 'abandoned', 'a superseded saga closes its own intent')
+      assert.equal(recovered.attemptId, undefined, 'and names no attempt it does not own')
+      const rows = auditRows(store, 'T-1')
+      assert.equal(rows[rows.length - 1].type, 'claim.recovered')
+      assert.ok(
+        rows.at(-1).audit_id.endsWith('-superseded'),
+        `the superseded branch must name itself, not share a type with the abandon branch: ${rows.at(-1).audit_id}`,
+      )
+      assert.equal(rows[rows.length - 1].attempt_id, null)
+      assertWithinBudget(rows)
+      covered.push('superseded')
+    } finally {
+      store.close()
+    }
+  }
+
+  assert.deepEqual(
+    covered,
+    ['recorded', 'attempt', 'completed', 'recovered-complete', 'settled-completed', 'revoked-by-decision', 'revoked', 'abandoned', 'superseded'],
+    'every audit branch the freeze names must be reached on a real-length key',
+  )
+})

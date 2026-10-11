@@ -115,23 +115,41 @@
  * `head-already-settled` for one another activation repaired first.
  * `recovered` — the saga answered `ok`; for the binding step (`R-80`) the pass
  * itself finished the completion and `why` is `head-restored`.
- * `refused` — the saga answered `Result` with `ok: false`; `why` is its error
- * code, and the pass carries on rather than raising.
+ * `refused` — the saga answered `Result` with `ok: false`, or the call itself
+ * threw (the second exception below); `why` is its error code — or `claim-threw`
+ * when the throw carried none — and the pass carries on rather than raising.
  *
  * A thrown error is **not** a typed refusal: `ok: false` is an answer, a throw
  * is a call that did not complete, and inventing an entry for a fact the pass
  * did not observe is exactly what this module exists not to do. A throw
  * therefore propagates, and the activation that called the pass fails closed.
  *
- * There is one deliberate exception, and it is not a hole in that rule: a throw
- * from the **witness reader** (`heads`) is absorbed per binding. That call does
- * not decide anything — its whole meaning is "a witness says a head was read" —
- * and its failure is a fact the pass can state truthfully: no witness spoke. The
- * alternative, failing the activation, would turn a report artifact that aged out
- * of retention (or a reader whose evidence is unreadable) into an outage that also
- * blocks the revocations of step 1, which have nothing to do with it. The pass
- * writes nothing on that answer, and it is not silent: the binding lands in
- * `headsUnwitnessed` and in `entries`.
+ * There are two deliberate exceptions, and neither is a hole in that rule. The
+ * first is a throw from the **witness reader** (`heads`), absorbed per binding.
+ * That call does not decide anything — its whole meaning is "a witness says a head
+ * was read" — and its failure is a fact the pass can state truthfully: no witness
+ * spoke. The alternative, failing the activation, would turn a report artifact
+ * that aged out of retention (or a reader whose evidence is unreadable) into an
+ * outage that also blocks the revocations of step 1, which have nothing to do with
+ * it. The pass writes nothing on that answer, and it is not silent: the binding
+ * lands in `headsUnwitnessed` and in `entries`.
+ *
+ * The second is a throw from the **`recover` call** of one still-open saga,
+ * absorbed per intent. The rule above is what makes the exception necessary
+ * rather than merely convenient: a throw leaves the intent open, so the next
+ * activation meets the same intent and throws in the same place — a pass that
+ * propagated would not fail once, it would keep the controller from ever
+ * activating again. One intent's refusal also has no business stopping the lease
+ * revocations or the other intents, which owe nothing to it. What is absorbed is
+ * exactly that one call, and any throw it raises — including an infrastructure
+ * refusal such as a closed store or a transaction that could not begin — while
+ * everything outside it keeps the rule: a throw from `openIntents`, from the
+ * reads, from the lease steps or from the head-healing step below still rejects
+ * the pass. Nothing is invented and nothing is hidden: the entry names the code
+ * the throw carried (`claim-threw` when it carried none), `operations` does not
+ * grow, the intent stays open, and the pass writes nothing on that path. There is
+ * no escalation to hang the entry on either — `entries` never leave this layer,
+ * which is why the entry *is* the whole report (defect `R-89`).
  *
  * `operations` counts the sagas this pass settled, `leases` the attempts it had
  * revoked, `headsHealed` the bindings it finished, `headsUnwitnessed` the ones it
@@ -144,9 +162,11 @@
 import type {
   AttemptId,
   AttemptRecord,
+  ClaimOutcome,
   ClaimRecoveryAction,
   ClockPort,
   PlanDecision,
+  Result,
   WorkspaceId,
 } from '@dsh-mywork/contracts'
 import { GIT_SHA_LENGTH } from '@dsh-mywork/contracts'
@@ -308,6 +328,15 @@ const ALIVE_REASON = 'the attempt lease expired with no successor and the agent 
 const GONE_REASON = 'the attempt lease expired with no successor and the agent no longer exists'
 
 /**
+ * Token a thrown `recover` earns when the throw carries no usable code.
+ *
+ * Deliberately not a code from the contract's closed set: the pass did not observe
+ * a typed refusal, and dressing one up as a refusal the saga never produced is the
+ * fabrication this module exists not to commit.
+ */
+const CLAIM_THREW = 'claim-threw'
+
+/**
  * Correlation the pass records on a settlement of its own.
  *
  * A terminal saga is not in `openIntents`, and no method of the saga façade
@@ -347,6 +376,28 @@ function entry(
   why: string,
 ): RecoveryEntry {
   return Object.freeze({ kind, operationId, taskId, action, why })
+}
+
+/**
+ * The code a value thrown by `recover` carries, or {@link CLAIM_THREW} when it
+ * carries none.
+ *
+ * The read is structural rather than `instanceof`, for the same reason
+ * `refusalShape` in `service.ts` is: every package here bundles its own
+ * dependencies, so an error raised inside the saga's bundle is not an instance of
+ * the class this module imported, and an `instanceof` test would report a named
+ * refusal as anonymous. A value that is not an object, or whose `code` is not a
+ * non-empty string, is named by the fallback token instead of a code this module
+ * guessed.
+ * @param error - value thrown by the saga's `recover`.
+ * @returns the code to record on the intent's entry.
+ */
+function thrownCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null) {
+    const { code } = error as { readonly code?: unknown }
+    if (typeof code === 'string' && code.length > 0) return code
+  }
+  return CLAIM_THREW
 }
 
 /**
@@ -595,11 +646,24 @@ export function createReconciler(deps: ReconcilerDeps): ClaimReconciler {
       // `recover` finishes through its own branch, and which is read fresh so the
       // sagas the lease pass just took away are no longer in it.
       for (const intent of deps.saga.openIntents(deps.workspaceId)) {
-        const result = await deps.saga.recover({
-          operationId: intent.operationId,
-          action: RECOVER,
-          decision: decision(at, RECOVER_REASON),
-        })
+        // The one call of this pass whose failure is absorbed instead of
+        // propagated — the second deliberate exception of the module comment. The
+        // catch is deliberately this narrow: a throw from the read above, from the
+        // lease step, or from the healing step below still rejects the pass.
+        let result: Result<ClaimOutcome>
+        try {
+          result = await deps.saga.recover({
+            operationId: intent.operationId,
+            action: RECOVER,
+            decision: decision(at, RECOVER_REASON),
+          })
+        } catch (error) {
+          // The saga left this intent open, and the pass may not finish it. The
+          // refusal is named, counted as nothing, and the remaining intents — and
+          // the revocations that already ran — are not held hostage by it.
+          entries.push(entry('claim', intent.operationId, intent.taskId, 'refused', thrownCode(error)))
+          continue
+        }
         if (!result.ok) {
           entries.push(entry('claim', intent.operationId, intent.taskId, 'refused', result.error.code))
           continue
