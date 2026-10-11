@@ -316,7 +316,12 @@ test('the reason comes from the catalogue rather than from the call site (E-47б
     contracts.NEEDS_ATTENTION_REASONS.includes(execution.STALL_REASON),
     `${execution.STALL_REASON} must be a value of the closed catalogue`,
   )
-  assert.equal(contracts.NEEDS_ATTENTION_REASONS.at(-1), execution.STALL_REASON)
+  // Not "the last value" any more: step 11 (§F-1) appended a ninth reason after
+  // this one. The property that matters is that `attempt-stalled` kept the place
+  // it was appended at — a stored card names the value, and a reordering would
+  // re-interpret the cards that already name one of the seven below it.
+  assert.equal(contracts.NEEDS_ATTENTION_REASONS.indexOf(execution.STALL_REASON), 7)
+  assert.equal(contracts.NEEDS_ATTENTION_REASONS[7], 'attempt-stalled')
 
   const findings = oneSilentFinding()
   assert.equal(findings.length, 1, 'the fixture must produce exactly one finding')
@@ -365,7 +370,7 @@ test('the reason comes from the catalogue rather than from the call site (E-47б
   assert.equal(Object.hasOwn(shared.commands[0].meta, 'attemptId'), false)
 })
 
-test('the catalogue grew by exactly one value, appended after the previous seven (E-47в, criterion 10)', () => {
+test('the catalogue grew by appends only, after the previous seven (E-47в, criterion 10)', () => {
   // The seven reasons a stored card could already name, in the order they were
   // stored in. A reordering would re-interpret what an existing card says.
   const before = [
@@ -377,12 +382,23 @@ test('the catalogue grew by exactly one value, appended after the previous seven
     'dependency-unresolvable-after-void',
     'lease-lost-without-successor',
   ]
-  assert.deepEqual([...contracts.NEEDS_ATTENTION_REASONS], [...before, 'attempt-stalled'])
-  assert.equal(contracts.NEEDS_ATTENTION_REASONS.length, before.length + 1, 'the catalogue grew by exactly one')
-  assert.equal(new Set(contracts.NEEDS_ATTENTION_REASONS).size, before.length + 1, 'no value was duplicated')
+  // Step 5 appended its value after the seven; step 11 (§F-1, `R-89`) appended a
+  // ninth after it. Both keep their place — the seven because a stored card names
+  // one of them by value, `attempt-stalled` because step 5 stored it there.
+  assert.deepEqual(
+    [...contracts.NEEDS_ATTENTION_REASONS],
+    [...before, 'attempt-stalled', 'claim-recovery-refused'],
+  )
+  assert.equal(contracts.NEEDS_ATTENTION_REASONS.length, before.length + 2, 'one append per step, and no other change')
+  assert.equal(new Set(contracts.NEEDS_ATTENTION_REASONS).size, before.length + 2, 'no value was duplicated')
   for (const reason of before) {
     assert.notEqual(reason, execution.STALL_REASON, 'the new reason is not a reuse of an existing one')
   }
+  assert.notEqual(
+    execution.STALL_REASON,
+    'claim-recovery-refused',
+    'the two appends name two different conditions: a silent attempt, and a refused intent',
+  )
   // Anti-vacuum: the list is the catalogue's own and not an empty scan target.
   assert.ok(contracts.NEEDS_ATTENTION_REASONS.every(reason => typeof reason === 'string' && reason.length > 0))
 })

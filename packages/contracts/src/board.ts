@@ -370,6 +370,8 @@ export type NeedsAttentionReason =
   | 'lease-lost-without-successor'
   /** A live attempt produced no activity for longer than the stall threshold (§50). */
   | 'attempt-stalled'
+  /** A claim intent could not be recovered: the saga refused and the intent stays open. */
+  | 'claim-recovery-refused'
 
 /** Every trigger, so "no path enters `needs-attention` without a reason" is checkable. */
 export const NEEDS_ATTENTION_REASONS: readonly NeedsAttentionReason[] = Object.freeze([
@@ -381,4 +383,5 @@ export const NEEDS_ATTENTION_REASONS: readonly NeedsAttentionReason[] = Object.f
   'dependency-unresolvable-after-void',
   'lease-lost-without-successor',
   'attempt-stalled',
+  'claim-recovery-refused',
 ])

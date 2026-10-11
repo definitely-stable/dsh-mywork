@@ -147,9 +147,13 @@
  * reads, from the lease steps or from the head-healing step below still rejects
  * the pass. Nothing is invented and nothing is hidden: the entry names the code
  * the throw carried (`claim-threw` when it carried none), `operations` does not
- * grow, the intent stays open, and the pass writes nothing on that path. There is
- * no escalation to hang the entry on either — `entries` never leave this layer,
- * which is why the entry *is* the whole report (defect `R-89`).
+ * grow, the intent stays open, and this pass writes nothing durable on that path.
+ * A refusal does not stay inside the report either (`R-89`): it earns an
+ * `attention` record as well, which the controller escalates to `needs-attention`
+ * under the catalogue value `claim-recovery-refused`. That write is the escalator's,
+ * not this pass's — the pass owes the request, and a pass that swallowed a refusal
+ * *and* named nobody would leave the poisoned intent for every later activation to
+ * meet in silence. `entries` still never leave this layer; the request does.
  *
  * `operations` counts the sagas this pass settled, `leases` the attempts it had
  * revoked, `headsHealed` the bindings it finished, `headsUnwitnessed` the ones it
@@ -165,6 +169,7 @@ import type {
   ClaimOutcome,
   ClaimRecoveryAction,
   ClockPort,
+  NeedsAttentionReason,
   PlanDecision,
   Result,
   WorkspaceId,
@@ -194,12 +199,12 @@ export interface RecoveryEntry {
 export interface RecoveryAttention {
   /** Task to escalate. */
   readonly taskId: string
-  /** Saga whose attempt was taken away. */
+  /** Saga the escalation is about: the attempt taken away, or the refused intent. */
   readonly operationId: string
-  /** Attempt that was revoked, when the pass revoked one. */
+  /** Attempt the record names, when the pass knows one: revoked, or the intent's own. */
   readonly attemptId?: string
   /** Reason from the closed catalogue (`contracts/src/board.ts`). */
-  readonly reason: 'lease-lost-without-successor'
+  readonly reason: NeedsAttentionReason
   /** Human-readable detail of the trigger. */
   readonly detail: string
 }
@@ -337,6 +342,16 @@ const GONE_REASON = 'the attempt lease expired with no successor and the agent n
 const CLAIM_THREW = 'claim-threw'
 
 /**
+ * The catalogue value a refused claim intent escalates with (`R-89`).
+ *
+ * A named constant rather than a literal at the call site, in the form
+ * `STALL_REASON` uses (`stall.ts:37`): the value belongs to the contract, so a
+ * rename in the catalogue breaks this annotation instead of escalating a reason
+ * no reader of the board knows.
+ */
+const RECOVERY_REFUSAL_REASON: NeedsAttentionReason = 'claim-recovery-refused'
+
+/**
  * Correlation the pass records on a settlement of its own.
  *
  * A terminal saga is not in `openIntents`, and no method of the saga façade
@@ -398,6 +413,35 @@ function thrownCode(error: unknown): string {
     if (typeof code === 'string' && code.length > 0) return code
   }
   return CLAIM_THREW
+}
+
+/**
+ * The escalation request one refused intent earns, beside its `entries` record
+ * (`R-89`).
+ *
+ * The two refusal branches of the recovery loop below differ only in where the
+ * token comes from — a throw, or a `Result` — and the record a human reads must
+ * not differ with them, so both build it here: the same task, the same operation,
+ * the attempt only when the intent has one, and the same token the entry carries
+ * (`why` there, `detail` here). An intent the pass could not settle is exactly the
+ * fact a human has to see, and `entries` never leave this layer.
+ * @param intent - the intent whose recovery was refused.
+ * @param code - the refusal token: `thrownCode(error)`, or `result.error.code`.
+ * @returns the frozen request the controller's escalator carries.
+ */
+function refusalAttention(
+  intent: { readonly operationId: string; readonly taskId: string; readonly attemptId?: string },
+  code: string,
+): RecoveryAttention {
+  return Object.freeze({
+    taskId: intent.taskId,
+    operationId: intent.operationId,
+    // Absent, not empty: an intent that never reached §9 step 3 has no attempt to
+    // name, and the escalator's own metadata omits the field for the same reason.
+    ...(intent.attemptId === undefined ? {} : { attemptId: intent.attemptId }),
+    reason: RECOVERY_REFUSAL_REASON,
+    detail: `the recovery of "${intent.operationId}" was refused with ${code}`,
+  })
 }
 
 /**
@@ -660,12 +704,17 @@ export function createReconciler(deps: ReconcilerDeps): ClaimReconciler {
         } catch (error) {
           // The saga left this intent open, and the pass may not finish it. The
           // refusal is named, counted as nothing, and the remaining intents — and
-          // the revocations that already ran — are not held hostage by it.
-          entries.push(entry('claim', intent.operationId, intent.taskId, 'refused', thrownCode(error)))
+          // the revocations that already ran — are not held hostage by it. It is
+          // also escalated (see the module comment): the entry states the refusal
+          // for this layer, the request carries it to a human.
+          const code = thrownCode(error)
+          entries.push(entry('claim', intent.operationId, intent.taskId, 'refused', code))
+          attention.push(refusalAttention(intent, code))
           continue
         }
         if (!result.ok) {
           entries.push(entry('claim', intent.operationId, intent.taskId, 'refused', result.error.code))
+          attention.push(refusalAttention(intent, result.error.code))
           continue
         }
         operations += 1

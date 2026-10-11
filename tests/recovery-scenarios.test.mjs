@@ -459,7 +459,24 @@ test('(b) an attempt whose agent no longer exists is revoked, escalated, and its
     assert.deepEqual(asked, ['Neo-1'], 'the predicate was consulted — so the zero below is a decision, not a gap')
     assert.equal(outcome.leases, 0)
     assert.deepEqual(attemptTags(outcome), ['attempt:skipped:liveness-unknown'])
-    assert.deepEqual(outcome.attention, [], 'an unknown agent is not escalated as a lost lease')
+
+    // This control is about the **lease** path, so it is read on that path: an
+    // unknown liveness escalates nothing as a lost lease. Step 11 (`R-89`) gives
+    // the same pass a second, unrelated producer — the open intent whose `recover`
+    // the still-unreachable board refuses — so the list is no longer empty, and
+    // asserting it empty would have tested the board outage rather than the
+    // liveness rule this negative control exists for.
+    assert.deepEqual(
+      outcome.attention.filter(request => request.reason === 'lease-lost-without-successor'),
+      [],
+      'an unknown agent is not escalated as a lost lease',
+    )
+    assert.equal(outcome.attention.length, 1, 'exactly one escalation here, and it is the refused intent, not the attempt')
+    assert.equal(outcome.attention[0].reason, 'claim-recovery-refused')
+    assert.equal(outcome.attention[0].operationId, 'op-1')
+    assert.equal(outcome.attention[0].attemptId, unknown.attempt.id, 'the record names the intent’s own attempt')
+    assert.match(outcome.attention[0].detail, /ADAPTER_UNAVAILABLE/, 'and the outage that refused it')
+
     assert.equal(attemptRows(unknown.store, 'T-1')[0].settled_at, null, 'settled_at is untouched')
     assert.equal(liveCount(unknown.store, 'T-1'), 1, 'and the task keeps its live attempt')
     assert.equal(unknown.graph.tasks.get('T-1').state, 'ready', 'the task state is untouched too')

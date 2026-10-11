@@ -600,7 +600,7 @@ test('the panel states and needs-attention catalogue are closed and exhaustive',
   assert.notEqual(contracts.BOARD_PANEL_STATES.indexOf('empty'), -1)
   assert.notEqual(contracts.BOARD_PANEL_STATES.indexOf('unavailable'), -1)
 
-  assert.equal(contracts.NEEDS_ATTENTION_REASONS.length, 8)
+  assert.equal(contracts.NEEDS_ATTENTION_REASONS.length, 9)
   assert.deepEqual([...contracts.NEEDS_ATTENTION_REASONS], [
     'reconciliation-divergence',
     'adapter-unavailable-with-live-attempt',
@@ -613,6 +613,11 @@ test('the panel states and needs-attention catalogue are closed and exhaustive',
     // seven reasons above keep their order, because a stored card names one of them
     // by value and a reordering would re-interpret what a card already says.
     'attempt-stalled',
+    // Appended by step 11 (§F-1, `R-89`): the saga refused the recovery of one
+    // claim intent, and the intent stays open, so the pass escalates it to a human
+    // instead of reporting it in `entries` alone. The eight values above keep their
+    // order for the same reason: a stored card names one of them by value.
+    'claim-recovery-refused',
   ])
   for (const reason of contracts.NEEDS_ATTENTION_REASONS) {
     assert.equal(typeof reason, 'string')

@@ -20,6 +20,11 @@
  *   (`claim-threw`) is pinned on throws that carry no usable code, which is how an
  *   infrastructure refusal — a closed store, a transaction that could not begin —
  *   is named without being dressed up as a code the saga never produced.
+ * - **D7, step 11 (`R-89`)** — the refusal is not only an entry: it is also one
+ *   `attention` record naming the same intent and the same refusal token, so the
+ *   controller's escalation wiring has something to carry. The catalogue value is
+ *   asserted here rather than assumed, because the escalator carries a `reason`
+ *   without validating it against the catalogue.
  * - **D8** — the negative control that keeps the catch from being a blanket
  *   swallow: a throw from `openIntents` (either call) and from the lease step
  *   still rejects the pass, with the very value that was thrown.
@@ -34,7 +39,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { adapterTesting, execution } from './lib/fixtures.mjs'
+import { adapterTesting, contracts, execution } from './lib/fixtures.mjs'
 
 /** Reading of the injected clock; the pass takes one and cites it on every decision. */
 const NOW_MS = 1_000
@@ -157,7 +162,26 @@ test('D7: a saga whose recover throws is refused by name, and the other intents 
   // `R-84`. Everything below is about the report being honest, not merely present.
   assert.equal(outcome.operations, 2, 'the two healthy sagas were settled, and the refusal was not counted as one')
   assert.equal(outcome.leases, 0)
-  assert.deepEqual(outcome.attention, [])
+
+  // Step 11 (`R-89`): the refusal does not stay inside `entries`. The pass names it
+  // in `attention` too, so the layer above has something to escalate — the isolated
+  // refusal of `R-84` is the fact, and this is the fact becoming visible to a human.
+  // Exactly one record, naming the poisoned intent and the appended catalogue value.
+  assert.equal(outcome.attention.length, 1, 'one poisoned intent, one escalation request')
+  assert.deepEqual(
+    {
+      taskId: outcome.attention[0].taskId,
+      operationId: outcome.attention[0].operationId,
+      reason: outcome.attention[0].reason,
+    },
+    { taskId: 'T-poisoned', operationId: 'op-poisoned', reason: 'claim-recovery-refused' },
+  )
+  assert.ok(
+    contracts.NEEDS_ATTENTION_REASONS.includes(outcome.attention[0].reason),
+    'the reason is a catalogue value, not free text',
+  )
+  assert.match(outcome.attention[0].detail, /invalid-input/, 'and the sentence names the code the throw carried')
+
   assert.deepEqual(
     outcome.entries.map(tag),
     ['claim:recovered:completed', 'claim:refused:invalid-input', 'claim:recovered:completed'],
@@ -210,6 +234,10 @@ test('D7: a saga whose recover throws is refused by name, and the other intents 
     assert.deepEqual(answered.entries.map(tag), ['claim:refused:claim-threw'], `${label}: named by the fallback`)
     assert.equal(answered.operations, 0, `${label}: a throw is not a settled saga`)
     assert.equal(answered.entries[0].operationId, 'op-bare', `${label}: and the entry still names the intent`)
+    // The escalation carries the same fallback token rather than a code the layer
+    // guessed, so the sentence a human reads agrees with the report (step 11, §F-2).
+    assert.equal(answered.attention.length, 1, `${label}: the refusal is escalated too`)
+    assert.match(answered.attention[0].detail, /claim-threw/, `${label}: the record carries the same token`)
   }
 })
 

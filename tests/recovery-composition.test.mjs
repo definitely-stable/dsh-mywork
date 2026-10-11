@@ -1121,12 +1121,19 @@ test('an activation survives one poisoned intent and still settles the healthy o
   assert.deepEqual(recoveredAuditRows(app, `op-${POISON_TASK}`), [], 'no recovery of it was recorded')
 
   // (b) The refusal, by name. The entries never leave the reconciliation layer —
-  // the activation publishes `operations`, not the report (`app.ts:1423-1427`,
-  // defect `R-89`) — so the code is read one layer down, over the very saga and
-  // store the activation just used: the same `recover` call, the same evidence
-  // validator, and the same intent the activation could not settle. `operations
-  // === 2` above is what makes this "exactly one refusal": three were open, two
-  // were settled and recorded, so the one left is the one that was refused.
+  // the activation publishes `operations`, not the report (`app.ts:1423-1427`) —
+  // so the code is read one layer down, over the very saga and store the
+  // activation just used: the same `recover` call, the same evidence validator,
+  // and the same intent the activation could not settle. `operations === 2` above
+  // is what makes this "exactly one refusal": three were open, two were settled
+  // and recorded, so the one left is the one that was refused.
+  //
+  // Since step 11 the refusal is **also** an `attention` record, and the
+  // activation escalates it to `needs-attention` (defect `R-89`, closed there;
+  // its own test is `tests/recovery-escalation.test.mjs`). This suite pins the
+  // refusal and the isolation, deliberately **not** the escalation — the
+  // composition-level escalation is named as a coverage gap in
+  // `evidence/runtime-composition-idfamily-slice.md` rather than asserted here.
   const pass = await execution
     .createReconciler({ saga: app.saga, clock, decidedBy: 'w-recover-2' })
     .reconcile()
