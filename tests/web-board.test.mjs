@@ -1,0 +1,330 @@
+/**
+ * The read-only board surface of `@dsh-mywork/web` (stage 5, first slice):
+ * lanes (B-04/B-05), layout thresholds (B-30), the data feed (B-15 client
+ * half), dictionaries and the theme bridge (B-29), cards and banners
+ * (B-31/B-33), and the plugin lifecycle (B-26).
+ *
+ * Pure modules are imported from their TypeScript sources (Node strips the
+ * types); the page itself is exercised through the BUILT bundle, loaded the
+ * way the page module system loads it.
+ */
+
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import test from 'node:test'
+import { pathToFileURL } from 'node:url'
+import {
+  baselineRequire,
+  clientBundlePath,
+  elementsWith,
+  fakeClientContext,
+  fakeFeed,
+  loadClientBundle,
+  render,
+  repoRoot,
+  snapshotWith,
+  textOf,
+  webDir,
+} from './lib/web-bundle.mjs'
+
+const source = path => import(pathToFileURL(join(webDir, 'src', 'client', path)).href)
+const contracts = await import(pathToFileURL(join(repoRoot, 'packages', 'contracts', 'lib', 'index.js')).href)
+const lanes = await source('board/lanes.ts')
+const layout = await source('board/layout.ts')
+const feedModule = await source('feed.ts')
+const locales = await source('locales.ts')
+const styles = await source('styles.ts')
+
+// ---------------------------------------------------------------- B-04 / B-05
+
+test('B-04: seven lanes in flow order, and every one of the sixteen states lands in exactly one', () => {
+  assert.deepEqual([...lanes.BOARD_LANES], ['queue', 'ready', 'active', 'review', 'error', 'done', 'closed'])
+  assert.equal(contracts.TASK_STATES.length, 16, 'guard: the state corpus is the full sixteen')
+  assert.deepEqual(Object.keys(lanes.LANE_BY_STATE).sort(), [...contracts.TASK_STATES].sort(), 'the table is total')
+  const counts = Object.fromEntries(lanes.BOARD_LANES.map(lane => [lane, 0]))
+  for (const state of contracts.TASK_STATES) {
+    const lane = lanes.laneOfState(state)
+    assert.ok(lanes.BOARD_LANES.includes(lane), `${state} renders in a real lane`)
+    counts[lane] += 1
+  }
+  assert.deepEqual(counts, { queue: 3, ready: 1, active: 2, review: 4, error: 3, done: 1, closed: 2 })
+})
+
+test('B-04: needs-attention is an exception and blocked is queued work (ADR-030 §3)', () => {
+  assert.equal(lanes.laneOfState('needs-attention'), 'error')
+  assert.equal(lanes.laneOfState('blocked'), 'queue')
+  // Both share one contract zone; that zone is the only one the lanes split.
+  assert.equal(contracts.ZONE_BY_STATE['needs-attention'], contracts.ZONE_BY_STATE.blocked)
+  const lanesByZone = new Map()
+  for (const state of contracts.TASK_STATES) {
+    const zone = contracts.ZONE_BY_STATE[state]
+    if (!lanesByZone.has(zone)) lanesByZone.set(zone, new Set())
+    lanesByZone.get(zone).add(lanes.laneOfState(state))
+  }
+  const split = [...lanesByZone].filter(([, set]) => set.size > 1).map(([zone]) => zone)
+  assert.deepEqual(split, ['blocked'], 'blocked is the one zone that splits across lanes')
+})
+
+test('B-05: the lanes cover exactly the nine contract zones minus ideas', () => {
+  const covered = new Set(lanes.BOARD_LANES.flatMap(lane => lanes.zonesOfLane(lane, contracts.ZONE_BY_STATE)))
+  assert.deepEqual([...covered].sort(), contracts.BOARD_ZONES.filter(zone => zone !== 'ideas').sort())
+  assert.equal(covered.has('ideas'), false, 'ideas hold Idea entities, never task cards')
+  // Flow and exits partition the lanes.
+  assert.deepEqual([...lanes.FLOW_LANES, ...lanes.EXIT_LANES].sort(), [...lanes.BOARD_LANES].sort())
+})
+
+// ---------------------------------------------------------------------- B-30
+
+test('B-30: the strip takes over at 1099 px and the list below 640 px', () => {
+  assert.equal(layout.BOARD_STRIP_MAX_WIDTH_PX, 1100)
+  assert.equal(layout.layoutForWidth(1100), 'columns')
+  assert.equal(layout.layoutForWidth(1099), 'strip')
+  assert.equal(layout.layoutForWidth(640), 'strip')
+  assert.equal(layout.layoutForWidth(639), 'list')
+  // The stylesheet is generated from the same thresholds, on the panel's width.
+  assert.match(styles.BOARD_CSS, /@container mw-board \(max-width: 1099\.98px\)/)
+  assert.match(styles.BOARD_CSS, /@container mw-board \(max-width: 639\.98px\)/)
+})
+
+// ---------------------------------------------------------------------- B-29
+
+test('B-29: the bundle carries no colour literal, and every bridged token has a fallback', () => {
+  const shipped = readFileSync(clientBundlePath, 'utf8')
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(shipped), false, 'no hex literal in the bundle')
+  assert.equal(/\b(?:rgba?|hsla?)\(/.test(shipped), false, 'no rgb()/hsl() literal in the bundle')
+  const bridged = [...styles.BOARD_CSS.matchAll(/(--mw-[a-z0-9-]+):\s*var\((--dsw-[a-z0-9-]+|--ds-[a-z0-9-]+)([^;]*);/g)]
+  assert.ok(bridged.length >= 20, `expected the host bridge, found ${bridged.length} tokens`)
+  for (const [, name, host, rest] of bridged) {
+    assert.ok(rest.trimStart().startsWith(','), `${name} must carry a fallback for ${host}`)
+  }
+  // The bridge sits on the panel root: the host defines its aliases on body.
+  assert.equal(/:root\s*\{/.test(styles.BOARD_CSS), false, 'tokens must not be declared on :root')
+})
+
+test('B-29: motion and contrast preferences are honoured by the stylesheet', () => {
+  assert.match(styles.BOARD_CSS, /@media \(prefers-reduced-motion: reduce\)[\s\S]*animation: none !important/)
+  assert.match(styles.BOARD_CSS, /@media \(prefers-contrast: more\)/)
+  assert.match(styles.BOARD_CSS, /@media \(forced-colors: active\)/)
+})
+
+test('B-29: ru and en dictionaries carry the same closed key set, none empty', () => {
+  const { en, ru } = locales.DICTIONARIES
+  assert.deepEqual(Object.keys(ru).sort(), Object.keys(en).sort())
+  for (const [key, value] of [...Object.entries(en), ...Object.entries(ru)]) {
+    assert.ok(typeof value === 'string' && value.trim() !== '', `${key} has words`)
+  }
+  for (const lane of lanes.BOARD_LANES) assert.ok(`lane.${lane}` in en, `lane ${lane} is named`)
+  for (const reason of contracts.NEEDS_ATTENTION_REASONS) assert.ok(`attention.${reason}` in en, `trigger ${reason} is named`)
+  const t = locales.staticTranslate('ru-RU')
+  assert.equal(t('status.revision', { n: 12 }), 'Ревизия 12')
+  assert.equal(locales.staticTranslate('en')('lane.active'), 'In progress')
+})
+
+// --------------------------------------------------------------- feed (B-15)
+
+/** A scripted browser environment for the feed. */
+function scriptedEnvironment(answers) {
+  const streams = []
+  const timers = []
+  const env = {
+    fetches: 0,
+    streams,
+    timers,
+    fetch: async () => {
+      env.fetches += 1
+      const answer = answers.shift() ?? answers.last
+      if (answer instanceof Error) throw answer
+      return { ok: answer.status === 200, status: answer.status, json: async () => answer.body }
+    },
+    openStream: url => {
+      const stream = { url, closed: false, onopen: null, onmessage: null, onerror: null, close() { this.closed = true } }
+      streams.push(stream)
+      return stream
+    },
+    now: () => 5_000,
+    setInterval: () => 'interval',
+    clearInterval: () => {},
+    setTimeout: (callback, ms) => {
+      const timer = { callback, ms, cleared: false }
+      timers.push(timer)
+      return timer
+    },
+    clearTimeout: timer => {
+      if (timer !== undefined) timer.cleared = true
+    },
+  }
+  return env
+}
+
+/** Let every pending read settle. */
+const flush = () => new Promise(done => setTimeout(done, 0))
+
+const envelope = snapshot => ({ status: 200, body: { ok: true, value: snapshot } })
+
+test('feed: a frame with the held cursor never refetches; a new cursor refetches once', async () => {
+  const env = scriptedEnvironment([envelope(snapshotWith([['T-1', 'ready']])), envelope(snapshotWith([['T-1', 'executing']], { boardRevision: 8, cursor: 'e.8' }))])
+  const feed = feedModule.createBoardFeed(env)
+  feed.start()
+  await flush()
+  assert.equal(env.fetches, 1, 'starting reads once')
+  assert.equal(env.streams[0].url, 'api/mywork/v1/events', 'the stream URL is document-relative')
+  assert.equal(feed.getState().snapshot.cursor, 'e.7')
+
+  env.streams[0].onmessage({ data: JSON.stringify({ boardRevision: 7, cursor: 'e.7', panelState: 'ready' }) })
+  await flush()
+  assert.equal(env.fetches, 1, 'the same cursor costs no request')
+  assert.equal(feed.getState().link, 'live')
+
+  env.streams[0].onmessage({ data: JSON.stringify({ boardRevision: 8, cursor: 'e.8', panelState: 'ready' }) })
+  await flush()
+  assert.equal(env.fetches, 2, 'a new cursor costs exactly one request')
+  assert.equal(feed.getState().snapshot.boardRevision, 8)
+  env.streams[0].onmessage({ data: 'not json' })
+  assert.equal(env.fetches, 2, 'garbage frames are ignored')
+  feed.stop()
+  assert.equal(env.streams[0].closed, true)
+})
+
+test('feed: concurrent refreshes coalesce, and a first failure reads as offline', async () => {
+  const env = scriptedEnvironment([{ status: 403, body: { ok: false } }, envelope(snapshotWith([]))])
+  const feed = feedModule.createBoardFeed(env)
+  feed.start()
+  await flush()
+  assert.equal(feed.getState().link, 'offline', 'no snapshot and a refused read: offline, never an empty board')
+  assert.equal(feed.getState().failureStatus, 403)
+  await Promise.all([feed.refresh(), feed.refresh(), feed.refresh()])
+  assert.equal(env.fetches, 3, 'three overlapping refreshes cost one read plus one follow-up, not three')
+  assert.equal(feed.getState().snapshot.panelState, 'empty')
+  assert.equal(feed.getState().failureStatus, undefined, 'a good read clears the failure')
+  feed.stop()
+})
+
+test('feed: the stream stays open for a grace period after the last view unmounts', async () => {
+  const env = scriptedEnvironment([envelope(snapshotWith([]))])
+  const feed = feedModule.createBoardFeed(env)
+  const release = feed.retain()
+  assert.equal(env.streams.length, 1, 'mounting opens the stream')
+  release()
+  release()
+  const grace = env.timers.find(timer => timer.ms === feedModule.RELEASE_GRACE_MS)
+  assert.ok(grace !== undefined, 'the release schedules a delayed stop, once')
+  const again = feed.retain()
+  assert.equal(grace.cleared, true, 'remounting within the grace cancels the stop')
+  assert.equal(env.streams.length, 1, 'and reuses the open stream')
+  again()
+  const last = env.timers.filter(timer => timer.ms === feedModule.RELEASE_GRACE_MS).at(-1)
+  last.callback()
+  assert.equal(env.streams[0].closed, true, 'after the grace the stream closes')
+})
+
+test('feed: only a well-formed envelope is a snapshot', () => {
+  assert.equal(feedModule.snapshotOf({ ok: false }), undefined)
+  assert.equal(feedModule.snapshotOf({ ok: true, value: { boardRevision: '1' } }), undefined)
+  assert.ok(feedModule.snapshotOf({ ok: true, value: snapshotWith([]) }) !== undefined)
+  assert.equal(feedModule.frameOf('{"cursor":"x"}'), undefined)
+})
+
+// ------------------------------------------------------- the page (B-31/B-33)
+
+/** Mount the built page over one feed state and render it. */
+function page(state, options = {}) {
+  const { require, cleanups } = baselineRequire()
+  const exports = loadClientBundle().factory(require)
+  const context = fakeClientContext(options)
+  const feed = fakeFeed(state)
+  exports.mountBoard(context, feed)
+  const main = context.registrations.find(entry => entry.options.name === 'main')
+  const instance = main.options.store.create()
+  const tree = render({
+    type: main.component,
+    props: { useStore: selector => selector(instance.getSnapshot()), actions: instance.actions, ...main.options.inject() },
+  })
+  return { tree, feed, context, cleanups, instance }
+}
+
+test('B-31: every card renders once, in its lane, with its exact state as a machine word', () => {
+  const states = contracts.TASK_STATES.map((state, index) => [`T-${index}`, state])
+  const { tree } = page({ link: 'live', now: 2_000_000, snapshot: snapshotWith(states) })
+  const cards = elementsWith(tree, 'data-mw-card')
+  assert.equal(cards.length, 16)
+  assert.equal(new Set(cards.map(card => card.props['data-mw-card'])).size, 16, 'no card renders twice')
+  for (const laneNode of elementsWith(tree, 'data-mw-lane').filter(node => node.type === 'section')) {
+    for (const card of elementsWith(laneNode, 'data-mw-card')) {
+      assert.equal(lanes.laneOfState(card.props['data-mw-state']), laneNode.props['data-mw-lane'])
+    }
+  }
+  const live = cards.filter(card => card.props['data-mw-live'] !== undefined).map(card => card.props['data-mw-state']).sort()
+  assert.deepEqual(live, ['executing', 'integrating', 'reviewing'], 'only work in motion animates')
+})
+
+test('B-31: an attention card names its concrete trigger; others carry none', () => {
+  const snapshot = snapshotWith([
+    ['T-1', 'needs-attention', { attention: { reason: 'attempt-stalled', originState: 'executing' } }],
+    ['T-2', 'blocked'],
+  ])
+  const { tree } = page({ link: 'live', now: 2_000_000, snapshot })
+  const flagged = elementsWith(tree, 'data-mw-attention')
+  assert.equal(flagged.length, 1)
+  assert.equal(flagged[0].props['data-mw-attention'], 'attempt-stalled')
+  assert.match(textOf(flagged[0]), /stopped making progress/)
+})
+
+test('B-33: a degraded snapshot shows its age, marks stale lanes and offers a reachable retry', async () => {
+  const snapshot = snapshotWith([['T-1', 'ready']], {
+    panelState: 'degraded',
+    degraded: { reason: 'adapter-unavailable', detail: 'bd exited 1', snapshotAt: 2_000_000 - 14 * 60_000, staleZones: ['ready'] },
+  })
+  const { tree, feed } = page({ link: 'reconnecting', now: 2_000_000, snapshot })
+  const banners = elementsWith(tree, 'data-mw-banner')
+  assert.equal(banners.length, 1)
+  assert.equal(banners[0].props['data-mw-banner'], 'degraded')
+  assert.match(textOf(banners[0]), /14 min ago/, 'the banner says when the cards are from')
+  const retry = elementsWith(banners[0], 'onClick').find(node => node.type === 'button')
+  assert.ok(retry !== undefined, 'the banner is reachable by Tab through a real button')
+  retry.props.onClick()
+  assert.equal(feed.calls.refresh, 1)
+  const stale = elementsWith(tree, 'data-mw-stale').map(node => node.props['data-mw-lane'])
+  assert.deepEqual(stale, ['ready'], 'only the lanes fed by a stale zone are marked')
+})
+
+test('B-33: unavailable, offline, empty and loading never look alike', () => {
+  const stateOf = feedState => {
+    const { tree } = page(feedState)
+    return {
+      panel: tree.props['data-mw-panel-state'],
+      board: elementsWith(tree, 'data-mw-board-state').map(node => node.props['data-mw-board-state'])[0],
+      cards: elementsWith(tree, 'data-mw-card').length,
+    }
+  }
+  assert.deepEqual(stateOf({ link: 'live', now: 1, snapshot: snapshotWith([], { panelState: 'unavailable', zones: [] }) }), { panel: 'unavailable', board: 'unavailable', cards: 0 })
+  assert.deepEqual(stateOf({ link: 'offline', now: 1 }), { panel: 'unavailable', board: 'offline', cards: 0 })
+  assert.deepEqual(stateOf({ link: 'live', now: 1, snapshot: snapshotWith([]) }), { panel: 'empty', board: 'empty', cards: 0 })
+  assert.deepEqual(stateOf({ link: 'connecting', now: 1 }), { panel: 'loading', board: undefined, cards: 0 })
+})
+
+test('B-26: the page retains the feed while mounted, and unloading removes every registration', () => {
+  const { feed, context, cleanups } = page({ link: 'live', now: 1, snapshot: snapshotWith([['T-1', 'ready']]) })
+  assert.equal(feed.calls.retain, 1, 'mounting retains the feed')
+  for (const cleanup of cleanups) cleanup()
+  assert.equal(feed.calls.release, 1, 'unmounting releases it')
+  context.disposeAll()
+  assert.ok(context.registrations.every(entry => entry.live === false), 'no registration survives the unload')
+  assert.equal(feed.calls.stop, 1, 'the stream closes with the plugin')
+})
+
+test('B-29: the locale service supplies the words when the page has one', () => {
+  const registered = []
+  const locale = {
+    register: (ns, dictionaries) => {
+      registered.push([ns, Object.keys(dictionaries).sort()])
+      return () => {}
+    },
+    bind: () => key => (key === 'board.title' ? 'Доска' : key),
+  }
+  const { tree, context } = page({ link: 'live', now: 1, snapshot: snapshotWith([['T-1', 'ready']]) }, { locale })
+  assert.deepEqual(registered, [['dsh-mywork.web', ['en', 'ru', 'zh']]])
+  assert.equal(tree.props['aria-label'], 'Доска', 'a bound word wins')
+  const row = context.registrations.find(entry => entry.options.name === 'sidebar.panellist')
+  assert.equal(row.options.label(), 'My Work', 'an unresolved key falls back to the dictionary, never the raw key')
+})

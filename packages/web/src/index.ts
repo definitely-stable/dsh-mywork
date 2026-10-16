@@ -16,11 +16,9 @@ export const name = '@dsh-mywork/web'
 /**
  * Mount the host half for one composition row.
  *
- * Deliberately empty. This package owns no host service yet, and a placeholder
- * service would be a second source of truth for the board: the board's host
- * face (routes, transport, projection) arrives with the surface steps (`B-*`),
- * and this is the function they extend. A row that mounts this package is
- * therefore valid and silent — which is exactly what F-58 needs from the host
- * side, since the registration this step proves happens in the browser half.
+ * Deliberately empty. The board's host face — the projection and its HTTP/SSE
+ * routes — lives in the controller, which owns the task graph it projects
+ * (ADR-029); a second host service here would be a second source of truth for
+ * the board. A row that mounts this package is valid and silent.
  */
 export function apply(): void {}

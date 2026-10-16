@@ -1,4 +1,10 @@
 {
   "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["es2024", "dom", "dom.iterable"],
+    "paths": {
+      "@dsh-mywork/contracts": ["../contracts/src/index.ts"]
+    }
+  },
   "include": ["src", "tsdown.config.ts"]
 }

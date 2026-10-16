@@ -31,6 +31,23 @@ const packageDir = join(repoRoot, 'packages', 'web')
 const clientBundlePath = join(packageDir, 'lib', 'client.js')
 
 /**
+ * The page module table's baseline words (`packages/client/web/src/platform.ts`
+ * PLATFORM_MODULES in the platform); the package declares no
+ * `dsh.client.external`, so nothing else may be required.
+ */
+const BASELINE_MODULES = [
+  'react',
+  'react/jsx-runtime',
+  'react-dom',
+  'react-dom/client',
+  '@deepseek-ai/cordis',
+  '@deepseek-ai/dsh-client-store',
+  '@deepseek-ai/dsh-client-ui-slots',
+  '@deepseek-ai/dsh-client-ui-primitives',
+  '@deepseek-ai/dsh-client-ui-dockkit',
+]
+
+/**
  * Read one package manifest, refusing to test a package that is not there.
  * @param dir - directory name under `packages/`.
  * @returns the parsed manifest.
@@ -152,16 +169,24 @@ test('the browser half survives the full build as a classic script', () => {
   const source = readFileSync(clientBundlePath, 'utf8')
   // The registration is the first line: the envelope must not hide under a
   // header, and a scanner that reads the top of the file must see it.
-  assert.equal(source.split('\n')[0].trim(), 'window.__ModuleLoader__.load({', 'the first line is the registration')
+  assert.ok(
+    source.split('\n')[0].startsWith('window.__ModuleLoader__.load({ id: "@dsh-mywork/web", factory: (require) => {'),
+    'the first line is the registration, in the platform preset\'s envelope',
+  )
   // The page module system evaluates `lib/client.js` as a CLASSIC script
   // (scripts/publint-all.ts), so ESM syntax anywhere in it is a boot failure.
   assert.equal(/^\s*export\s/m.test(source), false, 'the bundle must not use ESM export syntax')
   assert.equal(/^\s*import\s/m.test(source), false, 'the bundle must not use ESM import syntax')
   assert.equal(/\bexport\s+default\b/.test(source), false, 'the bundle must not default-export')
-  // The hand-written source is the single owner of the shipped artifact: the
-  // build copies it, so the copy and its source must not drift.
-  const authored = readFileSync(join(packageDir, 'src', 'client', 'index.js'), 'utf8')
-  assert.equal(source, authored, 'lib/client.js must be the authored src/client/index.js, not a rewrite')
+  // The artifact is built from `src/client/index.ts` (scripts/build-client.mjs),
+  // so it must be self-contained: every `require` it makes is answered by the
+  // page module table, and no relative module survived the bundling.
+  const required = [...source.matchAll(/\brequire\((["'])([^"']+)\1\)/g)].map(match => match[2])
+  assert.ok(required.includes('react'), 'the bundle renders with the page React')
+  for (const specifier of required) {
+    assert.ok(BASELINE_MODULES.includes(specifier), `the bundle requires "${specifier}", which is not a baseline page module`)
+  }
+  assert.equal(existsSync(join(packageDir, 'src', 'client', 'index.js')), false, 'the hand-written bundle is gone; the source is TypeScript')
 })
 
 test('the bundle registers one factory on the page module system', () => {
