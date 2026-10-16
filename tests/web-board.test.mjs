@@ -138,7 +138,7 @@ function scriptedEnvironment(answers) {
       return { ok: answer.status === 200, status: answer.status, json: async () => answer.body }
     },
     openStream: url => {
-      const stream = { url, closed: false, onopen: null, onmessage: null, onerror: null, close() { this.closed = true } }
+      const stream = { url, readyState: 0, closed: false, onopen: null, onmessage: null, onerror: null, close() { this.closed = true; this.readyState = 2 } }
       streams.push(stream)
       return stream
     },
@@ -298,7 +298,7 @@ test('B-33: unavailable, offline, empty and loading never look alike', () => {
     }
   }
   assert.deepEqual(stateOf({ link: 'live', now: 1, snapshot: snapshotWith([], { panelState: 'unavailable', zones: [] }) }), { panel: 'unavailable', board: 'unavailable', cards: 0 })
-  assert.deepEqual(stateOf({ link: 'offline', now: 1 }), { panel: 'unavailable', board: 'offline', cards: 0 })
+  assert.deepEqual(stateOf({ link: 'offline', now: 1 }), { panel: 'offline', board: 'offline', cards: 0 })
   assert.deepEqual(stateOf({ link: 'live', now: 1, snapshot: snapshotWith([]) }), { panel: 'empty', board: 'empty', cards: 0 })
   assert.deepEqual(stateOf({ link: 'connecting', now: 1 }), { panel: 'loading', board: undefined, cards: 0 })
 })
@@ -327,4 +327,70 @@ test('B-29: the locale service supplies the words when the page has one', () => 
   assert.equal(tree.props['aria-label'], 'Доска', 'a bound word wins')
   const row = context.registrations.find(entry => entry.options.name === 'sidebar.panellist')
   assert.equal(row.options.label(), 'My Work', 'an unresolved key falls back to the dictionary, never the raw key')
+})
+
+test('review M2: a stream the browser closed for good is reopened with backoff, and the board re-read', async () => {
+  const env = scriptedEnvironment([envelope(snapshotWith([['T-1', 'ready']])), envelope(snapshotWith([['T-1', 'executing']], { boardRevision: 8, cursor: 'e.8' }))])
+  const feed = feedModule.createBoardFeed(env)
+  feed.start()
+  await flush()
+  assert.notEqual(feed.getState().link, 'live', 'a read alone never claims a live stream')
+  env.streams[0].readyState = 1
+  env.streams[0].onopen()
+  assert.equal(feed.getState().link, 'live')
+
+  // A 404/401 or an HTML answer: the browser closes the stream for good.
+  env.streams[0].readyState = feedModule.STREAM_CLOSED
+  env.streams[0].onerror()
+  assert.equal(feed.getState().link, 'reconnecting')
+  const retry = env.timers.find(timer => timer.ms === feedModule.RETRY_BASE_MS && !timer.cleared)
+  assert.ok(retry !== undefined, 'a reopen is scheduled at the base delay')
+  retry.callback()
+  await flush()
+  assert.equal(env.streams.length, 2, 'the stream is reopened')
+  assert.equal(env.streams[0].closed, true, 'the dead stream is released')
+  assert.equal(feed.getState().snapshot.boardRevision, 8, 'and the board is re-read, since frames may have been missed')
+  feed.stop()
+})
+
+test('review M2: a failed first read retries on its own, and a stream that opens later fetches', async () => {
+  const env = scriptedEnvironment([new Error('timeout'), envelope(snapshotWith([['T-1', 'ready']]))])
+  const feed = feedModule.createBoardFeed(env)
+  feed.start()
+  await flush()
+  assert.equal(feed.getState().link, 'offline')
+  const retry = env.timers.find(timer => timer.ms === feedModule.RETRY_BASE_MS)
+  assert.ok(retry !== undefined, 'the failed read schedules its own retry')
+  // The stream opens before the retry fires: with nothing held, it fetches.
+  env.streams[0].readyState = 1
+  env.streams[0].onopen()
+  await flush()
+  assert.equal(feed.getState().snapshot.panelState, 'ready')
+  assert.equal(feed.getState().link, 'live')
+  feed.stop()
+  assert.ok(env.timers.filter(timer => timer.ms === feedModule.RETRY_BASE_MS).every(timer => timer.cleared), 'stopping cancels the pending retry')
+})
+
+test('review m5: a degraded board that never read anything does not date cards it does not have', () => {
+  const snapshot = snapshotWith([], {
+    panelState: 'degraded',
+    degraded: { reason: 'adapter-unavailable', detail: '', snapshotAt: 1_000, staleZones: ['ready'] },
+  })
+  const { tree } = page({ link: 'live', now: 2_000_000, snapshot })
+  const banner = elementsWith(tree, 'data-mw-banner')[0]
+  assert.match(textOf(banner), /nothing has been read/)
+  assert.doesNotMatch(textOf(banner), /Cards are as of/)
+})
+
+test('review NIT: a persisted focus that names no lane shows every lane', () => {
+  const { require } = baselineRequire()
+  const exports = loadClientBundle().factory(require)
+  const context = fakeClientContext()
+  exports.mountBoard(context, fakeFeed({ link: 'live', now: 1, snapshot: snapshotWith([['T-1', 'ready']]) }))
+  const main = context.registrations.find(entry => entry.options.name === 'main')
+  const tree = render({
+    type: main.component,
+    props: { useStore: selector => selector({ focusLane: 'backlog', expandedCardId: null }), actions: {}, ...main.options.inject() },
+  })
+  assert.equal(elementsWith(tree, 'data-mw-lane').filter(node => node.type === 'section').length, 7)
 })

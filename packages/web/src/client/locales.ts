@@ -23,6 +23,7 @@ export interface Dictionary {
   readonly 'status.live': string
   readonly 'status.connecting': string
   readonly 'status.reconnecting': string
+  readonly 'status.offline': string
   readonly 'status.revision': string
   readonly 'status.updated': string
   readonly 'flow.label': string
@@ -48,6 +49,7 @@ export interface Dictionary {
   readonly 'card.collapse': string
   readonly 'banner.degraded.title': string
   readonly 'banner.degraded.body': string
+  readonly 'banner.degraded.never': string
   readonly 'banner.partial.body': string
   readonly 'banner.reconcile.body': string
   readonly 'banner.recovery.title': string
@@ -89,6 +91,7 @@ const en: Words = {
   'status.live': 'Live',
   'status.connecting': 'Connecting',
   'status.reconnecting': 'Reconnecting',
+  'status.offline': 'Not reachable',
   'status.revision': 'Revision {n}',
   'status.updated': 'Updated {t}',
   'flow.label': 'Task flow',
@@ -100,7 +103,7 @@ const en: Words = {
   'lane.focus': 'Show only {lane}',
   'lane.unfocus': 'Show all lanes',
   'card.attempts': '{n} attempts',
-  'card.priority': 'Priority {n}',
+  'card.priority': 'Priority {n} of {max}',
   'card.role': 'Role',
   'card.holder': 'Held by {who}',
   'card.waiting': 'Waits on {n}',
@@ -114,6 +117,7 @@ const en: Words = {
   'card.collapse': 'Hide details',
   'banner.degraded.title': 'Showing the last snapshot',
   'banner.degraded.body': 'The task graph is not answering. Cards are as of {t} and may be out of date.',
+  'banner.degraded.never': 'The task graph is not answering, and nothing has been read from it yet.',
   'banner.partial.body': 'This task graph cannot list every task. Running, reviewed and finished work is missing.',
   'banner.reconcile.body': 'MyWork and the task graph disagree. Cards are as of {t} until reconciliation finishes.',
   'banner.recovery.title': 'Recovering',
@@ -181,6 +185,7 @@ const ru: Words = {
   'status.live': 'В эфире',
   'status.connecting': 'Подключение',
   'status.reconnecting': 'Переподключение',
+  'status.offline': 'Нет связи',
   'status.revision': 'Ревизия {n}',
   'status.updated': 'Обновлено {t}',
   'flow.label': 'Поток задач',
@@ -192,7 +197,7 @@ const ru: Words = {
   'lane.focus': 'Показать только «{lane}»',
   'lane.unfocus': 'Показать все полосы',
   'card.attempts': 'Попыток: {n}',
-  'card.priority': 'Приоритет {n}',
+  'card.priority': 'Приоритет {n} из {max}',
   'card.role': 'Роль',
   'card.holder': 'Держит {who}',
   'card.waiting': 'Ждёт задач: {n}',
@@ -206,6 +211,7 @@ const ru: Words = {
   'card.collapse': 'Свернуть',
   'banner.degraded.title': 'Показан последний снимок',
   'banner.degraded.body': 'Граф задач не отвечает. Карточки — на {t} и могут устареть.',
+  'banner.degraded.never': 'Граф задач не отвечает, и из него ещё ничего не прочитано.',
   'banner.partial.body': 'Этот граф задач не умеет перечислять все задачи. Выполняемые, проверяемые и завершённые не видны.',
   'banner.reconcile.body': 'MyWork и граф задач расходятся. Карточки — на {t}, пока идёт сверка.',
   'banner.recovery.title': 'Восстановление',

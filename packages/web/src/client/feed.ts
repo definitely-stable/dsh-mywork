@@ -63,8 +63,19 @@ export interface FeedState {
   readonly now: EpochMs
 }
 
+/** `EventSource.CLOSED`: the browser gave up and will not reconnect by itself. */
+export const STREAM_CLOSED = 2
+
+/** First delay before reopening a stream the browser closed for good, or re-reading a failed snapshot. */
+export const RETRY_BASE_MS = 2000
+
+/** Longest such delay; the backoff doubles up to it. */
+export const RETRY_MAX_MS = 30_000
+
 /** The slice of `EventSource` the feed uses. */
 export interface EventStream {
+  /** `0` connecting, `1` open, `2` closed for good (the HTML living standard). */
+  readonly readyState: number
   onopen: ((event: unknown) => void) | null
   onmessage: ((event: { readonly data: string }) => void) | null
   onerror: ((event: unknown) => void) | null
@@ -162,6 +173,36 @@ export function createBoardFeed(env: FeedEnvironment): BoardFeed {
   let running = false
   let holders = 0
   let grace: unknown
+  /** True between the stream's `open` and its next `error`: the only source of "live". */
+  let streamOpen = false
+  /** Pending reopen of a closed stream, or re-read of a failed snapshot. */
+  let retry: unknown
+  let backoff = RETRY_BASE_MS
+
+  /** The link a successful read leaves, judged by the stream rather than by the read. */
+  const linkAfterRead = (): FeedLink => (streamOpen ? 'live' : state.snapshot === undefined ? 'connecting' : 'reconnecting')
+
+  /**
+   * Schedule one recovery attempt with exponential backoff. A stream the
+   * browser closed for good (a 401/403/404 or a non-event-stream answer — say,
+   * while the controller reloads and the path is not registered yet) is never
+   * reopened by the browser itself, and a failed first read would otherwise wait
+   * for the manual Retry.
+   */
+  const scheduleRetry = (): void => {
+    if (!running || retry !== undefined) return
+    const delay = backoff
+    backoff = Math.min(RETRY_MAX_MS, backoff * 2)
+    retry = env.setTimeout(() => {
+      retry = undefined
+      if (!running) return
+      if (stream === undefined || stream.readyState === STREAM_CLOSED) {
+        stream?.close()
+        openStream()
+      }
+      void refresh()
+    }, delay)
+  }
 
   const publish = (next: { readonly [K in keyof FeedState]?: FeedState[K] | undefined }): void => {
     // A key passed as `undefined` is cleared (`failureStatus` after a good read).
@@ -184,11 +225,14 @@ export function createBoardFeed(env: FeedEnvironment): BoardFeed {
       const snapshot = response.ok ? snapshotOf(await response.json()) : undefined
       if (snapshot === undefined) {
         publish({ link: state.snapshot === undefined ? 'offline' : state.link, failureStatus: response.status, now: env.now() })
+        scheduleRetry()
         return
       }
-      publish({ snapshot, link: stream === undefined ? state.link : 'live', failureStatus: undefined, now: env.now() })
+      backoff = RETRY_BASE_MS
+      publish({ snapshot, link: linkAfterRead(), failureStatus: undefined, now: env.now() })
     } catch {
       publish({ link: state.snapshot === undefined ? 'offline' : 'reconnecting', now: env.now() })
+      scheduleRetry()
     } finally {
       env.clearTimeout(timer)
     }
@@ -210,25 +254,36 @@ export function createBoardFeed(env: FeedEnvironment): BoardFeed {
     return inflight
   }
 
-  const openStream = (): void => {
+  function openStream(): void {
     const source = env.openStream(EVENTS_URL)
     stream = source
     source.onopen = () => {
-      if (state.snapshot !== undefined) publish({ link: 'live' })
+      if (stream !== source) return
+      streamOpen = true
+      // A reconnect that resumes at the held cursor gets no frame, so a board
+      // that has nothing (or last failed) must ask for itself.
+      if (state.snapshot === undefined || state.failureStatus !== undefined) void refresh()
+      else publish({ link: 'live' })
     }
     source.onmessage = event => {
+      if (stream !== source) return
+      // A message only ever arrives on an open connection.
+      streamOpen = true
       const frame = frameOf(event.data)
       if (frame === undefined) return
       // Same cursor: nothing moved, nothing to fetch (B-15).
       if (state.snapshot !== undefined && frame.cursor === state.snapshot.cursor) {
-        if (state.link !== 'live') publish({ link: 'live' })
+        if (state.link !== 'live' && streamOpen) publish({ link: 'live' })
         return
       }
       void refresh()
     }
     source.onerror = () => {
-      // EventSource reconnects by itself; the header says so meanwhile.
+      if (stream !== source) return
+      streamOpen = false
       if (state.link === 'live') publish({ link: 'reconnecting' })
+      // A transient drop is retried by the browser; a closed stream is ours to reopen.
+      if (source.readyState === STREAM_CLOSED) scheduleRetry()
     }
   }
 
@@ -253,8 +308,12 @@ export function createBoardFeed(env: FeedEnvironment): BoardFeed {
       running = false
       stream?.close()
       stream = undefined
+      streamOpen = false
       env.clearInterval(clock)
       clock = undefined
+      if (retry !== undefined) env.clearTimeout(retry)
+      retry = undefined
+      backoff = RETRY_BASE_MS
     },
     retain() {
       holders += 1

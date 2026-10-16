@@ -359,7 +359,7 @@ export interface BoardAttention {
 export interface BoardCard extends BoardPlacement {
   /** Task title. */
   readonly title: string
-  /** Backend priority, `0` most urgent, when the task has one. */
+  /** `Task.priority` as the graph reports it — higher first — when the task has one. */
   readonly priority?: number
   /** Role the task requires, when it names one. */
   readonly roleId?: string

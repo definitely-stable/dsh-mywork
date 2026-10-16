@@ -137,7 +137,9 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
   useEffect(() => feed.retain(), [feed])
 
   const snapshot = state.snapshot
-  const panelState = snapshot?.panelState ?? (state.link === 'offline' ? 'unavailable' : 'loading')
+  // `offline` is the panel's own word: the controller did not answer at all,
+  // which is not the contract's `unavailable` (answered, but no task graph).
+  const panelState = snapshot?.panelState ?? (state.link === 'offline' ? 'offline' : 'loading')
   const children: ReactNode[] = [h(Header, { key: 'head', state, t, view, actions })]
 
   if (snapshot === undefined) {
@@ -193,9 +195,15 @@ function Status(props: {
 }): ReactElement {
   const { link, snapshot, now, t } = props
   const tone: LaneTone = link === 'live' ? 'success' : link === 'offline' ? 'danger' : 'warn'
-  const words = link === 'live' ? t('status.live') : link === 'reconnecting' ? t('status.reconnecting') : t('status.connecting')
-  return h('div', { className: 'mw-status', 'data-mw-link': link, 'data-mw-tone': tone, role: 'status', 'aria-live': 'polite' },
-    h('span', { className: 'mw-link-state' }, h('span', { className: 'mw-pulse', 'aria-hidden': 'true' }), words),
+  const words = link === 'live'
+    ? t('status.live')
+    : link === 'reconnecting'
+      ? t('status.reconnecting')
+      : link === 'offline' ? t('status.offline') : t('status.connecting')
+  // Only the link state is announced: the age ticks every half minute and
+  // would otherwise be re-read to a screen-reader user each time.
+  return h('div', { className: 'mw-status', 'data-mw-link': link, 'data-mw-tone': tone },
+    h('span', { className: 'mw-link-state', role: 'status', 'aria-live': 'polite' }, h('span', { className: 'mw-pulse', 'aria-hidden': 'true' }), words),
     snapshot === undefined ? null : h('span', { className: 'mw-status-sep', 'aria-hidden': 'true' }),
     snapshot === undefined ? null : h('span', null, t('status.revision', { n: snapshot.boardRevision })),
     snapshot === undefined ? null : h('span', { className: 'mw-status-sep', 'aria-hidden': 'true' }),
@@ -255,7 +263,12 @@ interface BannerSpec {
 function bannerOf(snapshot: BoardSnapshot, now: EpochMs, t: Translate): BannerSpec | undefined {
   if (snapshot.panelState === 'degraded' && snapshot.degraded !== undefined) {
     const when = relativeAge(snapshot.degraded.snapshotAt, now, t)
-    const body = snapshot.degraded.reason === 'partial-read'
+    const empty = snapshot.zones.every(zone => zone.cards.length === 0)
+    const body = empty && snapshot.degraded.reason !== 'partial-read'
+      // Nothing was ever read: "cards as of …" over no cards would be a claim
+      // about data the board does not have.
+      ? t('banner.degraded.never')
+      : snapshot.degraded.reason === 'partial-read'
       ? t('banner.partial.body')
       : snapshot.degraded.reason === 'reconciliation-pending'
         ? t('banner.reconcile.body', { t: when })
@@ -297,7 +310,10 @@ function Lanes(props: {
   readonly now: EpochMs
 }): ReactElement {
   const { groups, view, actions, t, now } = props
-  const shown = view.focusLane === null ? groups : groups.filter(group => group.lane === view.focusLane)
+  // The focus is persisted; a value from an older build that names no lane
+  // must not hide the whole board.
+  const focus = view.focusLane !== null && BOARD_LANES.includes(view.focusLane) ? view.focusLane : null
+  const shown = focus === null ? groups : groups.filter(group => group.lane === focus)
   return h('div', {
     className: 'mw-lanes',
     'data-mw-lanes': '',
@@ -342,15 +358,22 @@ function Lane(props: {
       }))))
 }
 
-/** Priority as four bars, `0` (most urgent) lighting all four. */
+/** Highest priority MyWork stores (Beads `P0` inverted, ADR023). */
+const PRIORITY_MAX = 4
+
+/**
+ * Priority as four bars. MyWork orders priority higher-first (`Task.priority`,
+ * ADR023: Beads `P0` arrives as `4`), so the bar count is the value itself and
+ * the top value is marked urgent.
+ */
 function Priority(props: { readonly priority: number; readonly t: Translate }): ReactElement {
-  const lit = Math.max(1, 4 - Math.min(4, Math.max(0, Math.round(props.priority))))
+  const level = Math.min(PRIORITY_MAX, Math.max(0, Math.round(props.priority)))
   return h('span', {
     className: 'mw-priority',
     role: 'img',
-    'aria-label': props.t('card.priority', { n: props.priority }),
-    'data-mw-urgent': props.priority <= 0 ? '' : undefined,
-  }, ...[0, 1, 2, 3].map(index => h('i', { key: index, 'data-mw-on': index < lit ? '' : undefined })))
+    'aria-label': props.t('card.priority', { n: level, max: PRIORITY_MAX }),
+    'data-mw-urgent': level >= PRIORITY_MAX ? '' : undefined,
+  }, ...[0, 1, 2, 3].map(index => h('i', { key: index, 'data-mw-on': index < level ? '' : undefined })))
 }
 
 /** One card (B-31). */

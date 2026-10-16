@@ -18,7 +18,7 @@
 
 import { defineStore } from '@deepseek-ai/dsh-client-store'
 import { browserEnvironment, createBoardFeed, type BoardFeed } from './feed.ts'
-import { DICTIONARIES, NS, format, staticTranslate, type Translate } from './locales.ts'
+import { DICTIONARIES, NS, staticTranslate, type Translate } from './locales.ts'
 import { BOARD_CSS, STYLE_TAG_ID } from './styles.ts'
 import { BoardGlyph, BoardPanel, MYWORK_PANEL_ID, type BoardViewState } from './view.ts'
 import type { BoardLane } from './board/lanes.ts'
@@ -81,26 +81,42 @@ function translateFor(ctx: ClientContext): Translate {
     return fallback
   }
   return (key, params) => {
+    // The service fills `{name}` itself; a key it could not resolve comes back
+    // as the key, and then the panel's own dictionary answers.
     const text = bound(key, params)
-    // A key the service could not resolve comes back as the key itself.
-    return text === key || text === `${NS}.${key}` ? fallback(key, params) : format(text, params)
+    return text === key || text === `${NS}.${key}` ? fallback(key, params) : text
   }
 }
 
 /**
- * Inject the stylesheet once; remove it on dispose.
+ * Inject the stylesheet once per page; remove it when its last owner disposes.
+ *
+ * The owner count lives on the tag itself, because a plugin reload evaluates a
+ * fresh copy of this module: if the new copy applies before the old one
+ * disposes, a plain "remove on dispose" would leave the new board unstyled.
+ * The text is refreshed on every apply, so a reload also ships its new CSS.
  * @returns the disposer.
  */
 function mountStyles(): () => void {
   if (typeof document === 'undefined') return () => {}
-  const existing = document.querySelector(`style[data-plugin-css="${STYLE_TAG_ID}"]`)
-  if (existing !== null) return () => {}
-  const tag = document.createElement('style')
-  tag.dataset['plugin'] = '@dsh-mywork/web'
-  tag.dataset['pluginCss'] = STYLE_TAG_ID
+  let tag = document.querySelector<HTMLStyleElement>(`style[data-plugin-css="${STYLE_TAG_ID}"]`)
+  if (tag === null) {
+    tag = document.createElement('style')
+    tag.dataset['plugin'] = '@dsh-mywork/web'
+    tag.dataset['pluginCss'] = STYLE_TAG_ID
+    document.head.appendChild(tag)
+  }
   tag.textContent = BOARD_CSS
-  document.head.appendChild(tag)
-  return () => tag.remove()
+  const owned = tag
+  owned.dataset['owners'] = String(Number(owned.dataset['owners'] ?? '0') + 1)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const left = Number(owned.dataset['owners'] ?? '1') - 1
+    if (left <= 0) owned.remove()
+    else owned.dataset['owners'] = String(left)
+  }
 }
 
 /**
