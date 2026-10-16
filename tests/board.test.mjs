@@ -44,15 +44,10 @@ test('the nine zones are the ones the architecture lists, in reading order', () 
     'done',
     'cancelled',
   ])
-  // The rows carry the phase semantics of the 3x3 grid.
-  assert.deepEqual(Object.keys(contracts.BOARD_ZONE_ROWS), [...contracts.BOARD_ZONES])
-  assert.deepEqual(
-    [...new Set(contracts.BOARD_ZONES.map(zone => contracts.BOARD_ZONE_ROWS[zone]))],
-    ['intake', 'active', 'terminal'],
-  )
-  // Every zone has an icon; the UI resolves the name, not a codepoint.
-  for (const zone of contracts.BOARD_ZONES) {
-    assert.equal(typeof contracts.BOARD_ZONE_ICONS[zone], 'string', `icon of ${zone}`)
+  // Layout (rows, icons, view modes, the strip threshold) is presentation and
+  // lives in the UI package since B-02 (D02=C); the contract keeps the zones only.
+  for (const name of ['BOARD_ZONE_ROWS', 'BOARD_ZONE_ICONS', 'BOARD_VIEW_MODES', 'BOARD_STRIP_MAX_WIDTH_PX']) {
+    assert.equal(contracts[name], undefined, `${name} must not be part of the contract`)
   }
 })
 
@@ -651,11 +646,6 @@ test('every field of the board contracts is declared, so none drifts silently', 
   ])
   assert.equal(typeof placement.order, 'string')
   assert.equal(typeof placement.columnRevision, 'number')
-})
-
-test('both view modes are declared and the strip threshold is the one ADR018 names', () => {
-  assert.deepEqual([...contracts.BOARD_VIEW_MODES], ['grid-3x3', 'strip-horizontal'])
-  assert.equal(contracts.BOARD_STRIP_MAX_WIDTH_PX, 1100)
 })
 
 test('core/theme.ts contains no colour literal', () => {

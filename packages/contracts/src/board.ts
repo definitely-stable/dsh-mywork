@@ -43,9 +43,6 @@ export type BoardZone =
   /** Terminal/exception: abandoned or replaced. */
   | 'cancelled'
 
-/** Row a zone belongs to; rows carry the phase semantics of the 3×3 grid. */
-export type BoardZoneRow = 'intake' | 'active' | 'terminal'
-
 /**
  * The nine zones in reading order. Frozen and exhaustive: the projection, the
  * UI and the tests all iterate this constant instead of restating the list.
@@ -61,35 +58,6 @@ export const BOARD_ZONES: readonly BoardZone[] = Object.freeze([
   'done',
   'cancelled',
 ])
-
-/** Row each zone sits in, so the 3×3 default layout needs no second table. */
-export const BOARD_ZONE_ROWS: Readonly<Record<BoardZone, BoardZoneRow>> = Object.freeze({
-  ideas: 'intake',
-  backlog: 'intake',
-  ready: 'intake',
-  'in-progress': 'active',
-  review: 'active',
-  blocked: 'active',
-  error: 'terminal',
-  done: 'terminal',
-  cancelled: 'terminal',
-})
-
-/**
- * Icon each zone shows (§1). Names are semantic identifiers resolved to real
- * icons by the UI layer, never markup or a font codepoint.
- */
-export const BOARD_ZONE_ICONS: Readonly<Record<BoardZone, string>> = Object.freeze({
-  ideas: 'lightbulb',
-  backlog: 'list',
-  ready: 'play',
-  'in-progress': 'circle-dashed',
-  review: 'eye',
-  blocked: 'ban',
-  error: 'alert-triangle',
-  done: 'check-circle',
-  cancelled: 'circle-slash',
-})
 
 /**
  * The zone each `TaskState` is displayed in (ADR018).
@@ -117,19 +85,6 @@ export const ZONE_BY_STATE: Readonly<Record<TaskState, BoardZone>> = Object.free
   superseded: 'cancelled',
   'needs-attention': 'blocked',
 })
-
-/**
- * Layout mode of the board (v0.2 §1). `grid-3x3` is the default;
- * `strip-horizontal` puts the same nine zones in one scrolling row and is
- * chosen manually or automatically below 1100 px of panel width.
- */
-export type BoardViewMode = 'grid-3x3' | 'strip-horizontal'
-
-/** Every layout mode. */
-export const BOARD_VIEW_MODES: readonly BoardViewMode[] = Object.freeze(['grid-3x3', 'strip-horizontal'])
-
-/** Width, in CSS pixels, below which `strip-horizontal` is selected (§1). */
-export const BOARD_STRIP_MAX_WIDTH_PX = 1100
 
 /**
  * Panel lifecycle of the board (v0.2 §5.17).
@@ -179,8 +134,11 @@ export interface BoardView {
   readonly workspaceId: WorkspaceId
   /** Human-readable name shown in the view switcher. */
   readonly name: string
-  /** Layout mode in force for this view. */
-  readonly mode: BoardViewMode
+  /**
+   * Layout mode in force for this view. A presentation name (D02=C, B-02): the
+   * UI package owns the modes; the contract only stores the name.
+   */
+  readonly mode: string
   /** Zones the view shows, in display order; every entry must be a real zone. */
   readonly zones: readonly BoardZone[]
   /** Board revision this view definition was read at. */
@@ -206,8 +164,11 @@ export interface BoardPlacement {
    * prove it did not collapse states; the authority for it stays the Task Graph.
    */
   readonly exactState: TaskState
-  /** Finer state behind the zone (attempt, review, or idea state), when there is one. */
-  readonly subState?: string
+  /**
+   * The concrete `needs-attention` trigger, when the card carries one (B-03).
+   * Absent everywhere else: a card never shows a generic "needs attention".
+   */
+  readonly attention?: BoardAttention
   /**
    * Ordering key inside the zone. A **string** by contract: insertion between two
    * neighbours writes one new key and no row moves (v0.2 §5.3).
@@ -374,6 +335,99 @@ export type NeedsAttentionReason =
   | 'claim-recovery-refused'
   /** A lapsed attempt could not be revoked or settled and still holds its slot. */
   | 'attempt-recovery-refused'
+
+/**
+ * Why a card needs a human, carried on the placement (B-03).
+ *
+ * `reason` is the closed trigger; `originState` is the state the task left when
+ * it entered `needs-attention`, so the card can say what was interrupted.
+ */
+export interface BoardAttention {
+  /** The concrete trigger. */
+  readonly reason: NeedsAttentionReason
+  /** State the task was in before the trigger, when known. */
+  readonly originState?: TaskState
+  /** Decision record that holds the trigger, when one exists. */
+  readonly decisionId?: string
+}
+
+/**
+ * One card as a board snapshot carries it: the placement plus the display facts
+ * the card renders. Every field is read from the Task Graph or MyWork's own
+ * records; none of them is written through the board.
+ */
+export interface BoardCard extends BoardPlacement {
+  /** Task title. */
+  readonly title: string
+  /** Backend priority, `0` most urgent, when the task has one. */
+  readonly priority?: number
+  /** Role the task requires, when it names one. */
+  readonly roleId?: string
+  /** Identity currently holding the task, when one does. */
+  readonly assignee?: string
+  /** Attempt that owns the task while it runs. */
+  readonly activeAttemptId?: string
+  /** Attempts recorded for the task so far, when MyWork's records were readable. */
+  readonly attemptCount?: number
+  /** Ids the task depends on, as far as the snapshot read them. */
+  readonly dependsOn: readonly TaskId[]
+  /** Epic the task belongs to, when it has one. */
+  readonly epicId?: string
+  /** Clock reading the task was completed, for terminal cards. */
+  readonly completedAt?: EpochMs
+}
+
+/** One zone of a snapshot, with its cards in board order (B-11). */
+export interface BoardSnapshotZone {
+  /** The zone. */
+  readonly zone: BoardZone
+  /** Revision of this zone; it moves only when the zone's own contents change. */
+  readonly columnRevision: Revision
+  /** Cards in board order. */
+  readonly cards: readonly BoardCard[]
+}
+
+/**
+ * A board snapshot (B-11): what `GET …/v1/board/snapshot` returns.
+ *
+ * `boardRevision` moves only when the projected contents change — a read never
+ * moves it — so a client that already holds a revision can skip the refetch.
+ * `cursor` is opaque; it changes with the revision and with a projector restart.
+ */
+export interface BoardSnapshot {
+  /** View the snapshot was built for. */
+  readonly viewId: string
+  /** Workspace the cards belong to, when the graph names one. */
+  readonly workspaceId?: WorkspaceId
+  /** Board-wide revision. */
+  readonly boardRevision: Revision
+  /** Opaque resume cursor. */
+  readonly cursor: string
+  /** Panel lifecycle the snapshot asks the UI to show. */
+  readonly panelState: BoardPanelState
+  /** Every task zone in reading order; empty only when `unavailable`. */
+  readonly zones: readonly BoardSnapshotZone[]
+  /** What the snapshot could not refresh, when it is `degraded`. */
+  readonly degraded?: DegradedProjection
+  /** Clock reading the snapshot was produced. */
+  readonly generatedAt: EpochMs
+}
+
+/**
+ * One server-sent invalidation frame (B-15). It never carries cards: a client
+ * that sees a new revision refetches the snapshot, one that sees the same
+ * revision does nothing.
+ */
+export interface BoardEventFrame {
+  /** Board-wide revision. */
+  readonly boardRevision: Revision
+  /** Opaque resume cursor. */
+  readonly cursor: string
+  /** Panel lifecycle. */
+  readonly panelState: BoardPanelState
+  /** Degradation in force, when there is one. */
+  readonly degraded?: DegradedProjection
+}
 
 /** Every trigger, so "no path enters `needs-attention` without a reason" is checkable. */
 export const NEEDS_ATTENTION_REASONS: readonly NeedsAttentionReason[] = Object.freeze([

@@ -420,6 +420,18 @@ export interface TaskGraphPort {
    */
   bindAttempt?(command: TaskAttemptBindingCommand): Promise<Task>
   /**
+   * Every task of the workspace, in any state, for read-only projections such
+   * as the board (B-13). `ready`/`blocked` cannot stand in for it: a task that
+   * is running, under review or finished is in neither answer.
+   *
+   * Optional, and probed on the **resolved** adapter, never through the
+   * composition's forwarding `Proxy` (see {@link TaskGraphPort.bindAttempt}): a
+   * backend without it leaves the board `degraded` with `partial-read` instead
+   * of pretending the unlisted states are empty. `dependsOn` may be empty in
+   * the answer; a caller that needs edges reads {@link TaskGraphPort.dependencies}.
+   */
+  list?(): Promise<readonly Task[]>
+  /**
    * Edges of one task, or of the whole graph when no id is given.
    * @param id - optional task to narrow to.
    */
