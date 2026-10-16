@@ -1,0 +1,476 @@
+/**
+ * The live read-only board service (architecture §8, §12; ADR018, ADR029; B-13,
+ * B-15, B-16).
+ *
+ * The board is a **projection**, never an authority: this service reads the Task
+ * Graph, hands the tasks to the pure projector in `@dsh-mywork/core`, and keeps
+ * the one piece of memory the projector needs — the revisions it last issued. It
+ * writes nothing, owns no table, and losing it loses no work; a restart only
+ * restarts the counters, which the cursor epoch tells clients.
+ *
+ * Three rules shape everything below:
+ *
+ * - **A failed read is never an empty board.** A graph that cannot be read says
+ *   nothing about how many tasks exist, so the panel is `degraded`, carries the
+ *   time of the last good snapshot, and keeps showing the last good cards. "No
+ *   task graph registered" is `unavailable`, a third thing again (B-16).
+ * - **A read never moves a revision.** Polling re-reads the graph, but the
+ *   projector moves `boardRevision` only when the projected content changed, and
+ *   the stream notifies only on that change — so an idle board costs no refetch.
+ * - **Frames carry no cards.** A frame is an invalidation: revision, cursor,
+ *   panel state, degradation. A client that sees a new revision refetches the
+ *   snapshot (B-15).
+ *
+ * The polling timer runs only while somebody listens: a board nobody watches
+ * must not keep reading the task graph.
+ * @module
+ */
+
+import {
+  BOARD_ZONES,
+  type BoardEventFrame,
+  type BoardSnapshot,
+  type BoardZone,
+  type ClockPort,
+  type DegradedProjection,
+  type Task,
+  type TaskGraphPort,
+  type TaskId,
+  type WorkspaceId,
+} from '@dsh-mywork/contracts'
+import {
+  isTaskZone,
+  projectBoardSnapshot,
+  type BoardProjectionState,
+  type BoardTaskFacts,
+} from '@dsh-mywork/core'
+
+/**
+ * How long a projection is served to a snapshot request without a new backend
+ * read. Short enough to be invisible to a person, long enough that a burst of
+ * requests costs one read.
+ */
+export const BOARD_FRESH_MS = 1000
+
+/** Default interval between two background reads while someone is subscribed. */
+export const BOARD_POLL_INTERVAL_MS = 4000
+
+/** View the slice serves: there is one default view and no view table yet (B-12 is deferred). */
+export const DEFAULT_BOARD_VIEW_ID = 'default'
+
+/** Zones that hold tasks, in reading order: what a failed read leaves stale. */
+const TASK_ZONES: readonly BoardZone[] = Object.freeze(BOARD_ZONES.filter(isTaskZone))
+
+/**
+ * Zones a `ready()` + `blocked()` read cannot see.
+ *
+ * Those two queries answer for the `ready` and `blocked` zones only; a task that
+ * is running, under review or finished is in neither answer. They are reported
+ * stale instead of being shown as empty.
+ */
+const PARTIAL_STALE_ZONES: readonly BoardZone[] = Object.freeze(
+  TASK_ZONES.filter(zone => zone !== 'ready' && zone !== 'blocked'),
+)
+
+/** Timer seam, so a test drives the poll without real time. */
+export interface BoardTimers {
+  /**
+   * Run `callback` every `ms` milliseconds until cleared.
+   * @param callback - the work to repeat.
+   * @param ms - interval in milliseconds.
+   * @returns an opaque handle for {@link BoardTimers.clearInterval}.
+   */
+  setInterval(callback: () => void, ms: number): unknown
+  /**
+   * Stop a repeating callback.
+   * @param handle - the handle {@link BoardTimers.setInterval} returned.
+   */
+  clearInterval(handle: unknown): void
+}
+
+/** Options accepted by {@link createBoardReadService}. */
+export interface BoardReadOptions {
+  /**
+   * The task graph to read, or `undefined` when no taskgraph adapter is
+   * registered.
+   *
+   * Called on **every** read: the backend row may mount after this service does
+   * and may be replaced, so a captured instance would freeze whichever adapter
+   * happened to exist first. It must return the **resolved adapter**, not the
+   * composition's forwarding proxy — a proxy answers a function for every
+   * property, which would make the `list` probe below vacuously true.
+   */
+  readonly resolveGraph: () => TaskGraphPort | undefined
+  /**
+   * Attempts MyWork recorded for a task. Optional: without it, cards carry no
+   * `attemptCount`. A throwing or non-numeric answer leaves that one card
+   * without a count instead of failing the board.
+   */
+  readonly attemptsOf?: (taskId: TaskId) => Promise<number> | number
+  /** Time source for `generatedAt` and `snapshotAt`. */
+  readonly clock: ClockPort
+  /** Interval between background reads while subscribed; default {@link BOARD_POLL_INTERVAL_MS}. */
+  readonly pollIntervalMs?: number
+  /**
+   * How long a projection answers `snapshot()` without a new backend read;
+   * default `0` (always read). The controller passes {@link BOARD_FRESH_MS}.
+   */
+  readonly freshMs?: number
+  /** Identifier of this service run. A new epoch tells clients that revisions restarted. */
+  readonly epoch: string
+  /** View the snapshot is built for; default {@link DEFAULT_BOARD_VIEW_ID}. */
+  readonly viewId?: string
+  /** Timer seam; defaults to the platform timers, unref'd so a poll never holds the process open. */
+  readonly timers?: BoardTimers
+}
+
+/** The read-only board, as the HTTP layer sees it. */
+export interface BoardReadService {
+  /**
+   * Read the graph and return the board.
+   *
+   * Concurrent callers share one in-flight read, so a burst of requests costs
+   * the task graph one read. It does not reject for an unreadable graph: that
+   * is a `degraded` snapshot, not an exception.
+   */
+  snapshot(): Promise<BoardSnapshot>
+  /** The invalidation frame of the last projection, or `undefined` before the first read. */
+  current(): BoardEventFrame | undefined
+  /**
+   * Listen for frames. A listener is called only when `boardRevision` or the
+   * cursor changed since the previous projection, never with cards.
+   * @param listener - called with each new frame; one that throws never affects another.
+   * @param onEnd - called once if the board stops while the listener is still
+   * subscribed, so a stream built on it can end instead of idling forever.
+   * @returns an idempotent unsubscribe. The poll stops with the last one.
+   */
+  subscribe(listener: (frame: BoardEventFrame) => void, onEnd?: () => void): () => void
+  /** Read the graph now and notify listeners if the board changed. */
+  refresh(): Promise<void>
+  /** Stop polling, end every subscription (calling its `onEnd`) and drop it; idempotent. */
+  stop(): void
+}
+
+/** Task data kept so a failed read can keep showing the last good board. */
+interface LastGood {
+  readonly tasks: readonly Task[]
+  readonly facts: ReadonlyMap<TaskId, BoardTaskFacts>
+  readonly generatedAt: number
+}
+
+/** What one read of the graph produced. */
+interface GraphRead {
+  readonly tasks: readonly Task[]
+  /** Set when the read was incomplete; the snapshot is then `degraded`. */
+  readonly partial: boolean
+}
+
+/** The platform timers, unref'd so an idle poll never keeps the host alive. */
+const platformTimers: BoardTimers = Object.freeze({
+  setInterval(callback: () => void, ms: number): unknown {
+    const handle = setInterval(callback, ms)
+    handle.unref()
+    return handle
+  },
+  clearInterval(handle: unknown): void {
+    clearInterval(handle as NodeJS.Timeout)
+  },
+})
+
+/**
+ * The stable failure code of a thrown value, for a `detail` that must not leak.
+ *
+ * A `detail` is shown to the user and is part of the envelope fingerprint, so it
+ * carries only the machine code — never a message, a path or a stack, which would
+ * both leak and change on every failure.
+ */
+function failureCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { readonly code: unknown }).code
+    if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code)) return code
+  }
+  return 'UNKNOWN'
+}
+
+/** The workspace every task names, or `undefined` when there is none or they differ. */
+function commonWorkspace(tasks: readonly Task[]): WorkspaceId | undefined {
+  const first = tasks[0]?.workspaceId
+  if (first === undefined) return undefined
+  return tasks.every(task => task.workspaceId === first) ? first : undefined
+}
+
+/**
+ * Read every task the graph can report.
+ *
+ * With `list()` that is the whole graph. Without it, the union of `ready()` and
+ * `blocked()` — each ref read back with `get()` so the card carries the real
+ * state — and the result is flagged partial, because those two queries cannot see
+ * a running, reviewed or finished task.
+ */
+async function readGraph(graph: TaskGraphPort): Promise<GraphRead> {
+  if (typeof graph.list === 'function') {
+    return { tasks: await graph.list(), partial: false }
+  }
+  const [ready, blocked] = await Promise.all([graph.ready(), graph.blocked()])
+  const ids = [...new Set([...ready, ...blocked].map(ref => ref.id))]
+  const tasks = await Promise.all(ids.map(id => graph.get(id)))
+  return { tasks, partial: true }
+}
+
+/**
+ * Create the board read service.
+ *
+ * Nothing is read at creation: the first read happens on the first `snapshot()`,
+ * `refresh()` or `subscribe()`, so mounting the controller never touches the
+ * task graph.
+ * @param options - graph resolver, clock, epoch and optional seams.
+ * @throws {TypeError} when `epoch` is blank or `pollIntervalMs` is not a positive integer.
+ */
+export function createBoardReadService(options: BoardReadOptions): BoardReadService {
+  if (typeof options.epoch !== 'string' || options.epoch === '') {
+    throw new TypeError('dsh-mywork: the board read service needs a non-empty epoch')
+  }
+  const pollIntervalMs = options.pollIntervalMs ?? BOARD_POLL_INTERVAL_MS
+  if (!Number.isInteger(pollIntervalMs) || pollIntervalMs <= 0) {
+    throw new TypeError(`dsh-mywork: pollIntervalMs must be a positive integer, received ${String(pollIntervalMs)}`)
+  }
+  const freshMs = Math.max(0, options.freshMs ?? 0)
+  const viewId = options.viewId ?? DEFAULT_BOARD_VIEW_ID
+  const timers = options.timers ?? platformTimers
+  const { clock, epoch } = options
+
+  /** Listener → its end callback (a no-op when the subscriber gave none). */
+  const listeners = new Map<(frame: BoardEventFrame) => void, () => void>()
+  let projection: BoardProjectionState | undefined
+  let latest: BoardSnapshot | undefined
+  let lastGood: LastGood | undefined
+  let inflight: Promise<BoardSnapshot> | undefined
+  let timer: unknown
+  let stopped = false
+
+  const frameOf = (snapshot: BoardSnapshot): BoardEventFrame =>
+    Object.freeze({
+      boardRevision: snapshot.boardRevision,
+      cursor: snapshot.cursor,
+      panelState: snapshot.panelState,
+      ...(snapshot.degraded === undefined ? {} : { degraded: snapshot.degraded }),
+    })
+
+  /** Per-card attempt counts; a failure for one task leaves that card without a count. */
+  const factsOf = async (tasks: readonly Task[]): Promise<ReadonlyMap<TaskId, BoardTaskFacts>> => {
+    const facts = new Map<TaskId, BoardTaskFacts>()
+    const attemptsOf = options.attemptsOf
+    if (attemptsOf === undefined) return facts
+    await Promise.all(
+      tasks.map(async task => {
+        try {
+          const count = await attemptsOf(task.id)
+          if (Number.isInteger(count) && count >= 0) facts.set(task.id, { attemptCount: count })
+        } catch {
+          // Unreadable MyWork records: the card simply shows no count.
+        }
+      }),
+    )
+    return facts
+  }
+
+  /**
+   * Keep the degradation's `snapshotAt` when nothing but the clock changed.
+   *
+   * Without this, a graph that stays unreadable (or stays partial) would mint a
+   * new `snapshotAt` on every poll, move the envelope fingerprint, and make the
+   * board revision tick forever — the exact refetch storm a revision exists to
+   * prevent.
+   */
+  const stabilised = (candidate: DegradedProjection): DegradedProjection => {
+    const before = latest?.degraded
+    return before !== undefined
+      && before.reason === candidate.reason
+      && before.detail === candidate.detail
+      && before.staleZones.join() === candidate.staleZones.join()
+      ? before
+      : candidate
+  }
+
+  /** Project `tasks` (the last good ones) under a degradation. */
+  const projectDegraded = (
+    base: { readonly viewId: string; readonly epoch: string; readonly at: number; readonly previous?: BoardProjectionState },
+    degraded: DegradedProjection,
+    kept: LastGood | undefined,
+  ): BoardSnapshot => {
+    const workspaceId = kept === undefined ? undefined : commonWorkspace(kept.tasks)
+    const result = projectBoardSnapshot({
+      ...base,
+      tasks: kept?.tasks ?? [],
+      ...(kept === undefined ? {} : { facts: kept.facts }),
+      ...(workspaceId === undefined ? {} : { workspaceId }),
+      degraded: stabilised(degraded),
+    })
+    projection = result.state
+    return result.snapshot
+  }
+
+  /** One read of the graph and one projection of it. */
+  const readAndProject = async (): Promise<BoardSnapshot> => {
+    const at = clock.now()
+    const base = { viewId, epoch, at, ...(projection === undefined ? {} : { previous: projection }) }
+    let read: GraphRead
+    try {
+      const graph = options.resolveGraph()
+      if (graph === undefined) {
+        const result = projectBoardSnapshot({ ...base, tasks: [], registered: false })
+        projection = result.state
+        return result.snapshot
+      }
+      read = await readGraph(graph)
+    } catch (error) {
+      // A graph that could not be read. The board keeps showing the last good
+      // cards and says so; it is never empty and never an exception.
+      return projectDegraded(
+        base,
+        {
+          reason: 'adapter-unavailable',
+          detail: `the task graph could not be read (${failureCode(error)})`,
+          snapshotAt: lastGood?.generatedAt ?? at,
+          staleZones: TASK_ZONES,
+        },
+        lastGood,
+      )
+    }
+
+    const facts = await factsOf(read.tasks)
+    const workspaceId = commonWorkspace(read.tasks)
+    try {
+      const result = projectBoardSnapshot({
+        ...base,
+        tasks: read.tasks,
+        facts,
+        ...(workspaceId === undefined ? {} : { workspaceId }),
+        ...(read.partial
+          ? {
+              degraded: stabilised({
+                reason: 'partial-read',
+                detail: 'the task graph has no list(); only ready and blocked tasks could be read',
+                snapshotAt: at,
+                staleZones: PARTIAL_STALE_ZONES,
+              }),
+            }
+          : {}),
+      })
+      projection = result.state
+      lastGood = { tasks: read.tasks, facts, generatedAt: at }
+      return result.snapshot
+    } catch (error) {
+      // The graph answered with a set the projector refuses (a duplicated task
+      // id): the graph and the board disagree, which is what
+      // `reconciliation-pending` names. The last good cards stay on screen.
+      return projectDegraded(
+        base,
+        {
+          reason: 'reconciliation-pending',
+          detail: `the task graph answered with an inconsistent task set (${failureCode(error)})`,
+          snapshotAt: lastGood?.generatedAt ?? at,
+          staleZones: TASK_ZONES,
+        },
+        lastGood,
+      )
+    }
+  }
+
+  /** Publish a finished projection and notify listeners if the board moved. */
+  const publish = (snapshot: BoardSnapshot): void => {
+    const before = latest
+    latest = snapshot
+    if (before !== undefined && before.boardRevision === snapshot.boardRevision && before.cursor === snapshot.cursor) {
+      return
+    }
+    const frame = frameOf(snapshot)
+    for (const listener of [...listeners.keys()]) {
+      try {
+        listener(frame)
+      } catch {
+        // One broken listener (a closed socket, say) must not starve the others.
+      }
+    }
+  }
+
+  const run = (): Promise<BoardSnapshot> => {
+    if (inflight !== undefined) return inflight
+    const pending = readAndProject()
+      .then(snapshot => {
+        publish(snapshot)
+        return snapshot
+      })
+      .finally(() => {
+        if (inflight === pending) inflight = undefined
+      })
+    inflight = pending
+    return pending
+  }
+
+  const startPolling = (): void => {
+    if (timer !== undefined || stopped) return
+    timer = timers.setInterval(() => {
+      // A poll that fails must never become an unhandled rejection: the read
+      // already turned the failure into a degraded snapshot.
+      run().catch(() => undefined)
+    }, pollIntervalMs)
+  }
+
+  const stopPolling = (): void => {
+    if (timer === undefined) return
+    timers.clearInterval(timer)
+    timer = undefined
+  }
+
+  return Object.freeze({
+    snapshot(): Promise<BoardSnapshot> {
+      // Sequential reads from several tabs (or a client in a loop) would each
+      // spawn a backend read; a projection younger than the freshness window is
+      // as current as the graph can be asked to be, so it is served as is. A read
+      // never moves the revision either way.
+      if (latest !== undefined && inflight === undefined && clock.now() - latest.generatedAt < freshMs) {
+        return Promise.resolve(latest)
+      }
+      return run()
+    },
+    current(): BoardEventFrame | undefined {
+      return latest === undefined ? undefined : frameOf(latest)
+    },
+    subscribe(listener: (frame: BoardEventFrame) => void, onEnd?: () => void): () => void {
+      if (stopped) {
+        onEnd?.()
+        return () => undefined
+      }
+      listeners.set(listener, onEnd ?? (() => undefined))
+      startPolling()
+      // A first subscriber on a board nobody has read yet would otherwise wait a
+      // whole poll interval for its first frame.
+      if (latest === undefined) run().catch(() => undefined)
+      let open = true
+      return () => {
+        if (!open) return
+        open = false
+        listeners.delete(listener)
+        if (listeners.size === 0) stopPolling()
+      }
+    },
+    async refresh(): Promise<void> {
+      await run()
+    },
+    stop(): void {
+      if (stopped) return
+      stopped = true
+      stopPolling()
+      const ends = [...listeners.values()]
+      listeners.clear()
+      for (const end of ends) {
+        try {
+          end()
+        } catch {
+          // An end callback that throws must not keep the others open.
+        }
+      }
+    },
+  })
+}

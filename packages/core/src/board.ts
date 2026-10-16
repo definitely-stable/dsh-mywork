@@ -21,16 +21,26 @@
 import {
   BOARD_ZONES,
   ZONE_BY_STATE,
+  type BoardAttention,
+  type BoardCard,
+  type BoardPanelState,
   type BoardPlacement,
+  type BoardSnapshot,
+  type BoardSnapshotZone,
   type BoardZone,
+  type DegradedProjection,
   type DropIntent,
+  type EpochMs,
   type OperationMeta,
   type Result,
   type Revision,
+  type Task,
   type TaskId,
   type TaskState,
+  type WorkspaceId,
 } from '@dsh-mywork/contracts'
 import { MyWorkError, fail, ok } from './errors.ts'
+import { defineOperationMeta } from './guards.ts'
 import { allowedTaskTransitions, requiresActiveAttempt } from './task.ts'
 
 /**
@@ -564,4 +574,281 @@ export function applyDropIntent(
     }),
     meta,
   )
+}
+
+/** What the read of the task graph looked like when the board was projected. */
+export type BoardReadOutcome =
+  /** Every task was read. */
+  | 'ok'
+  /** The read threw; no current data is available. */
+  | 'failed'
+  /** The read answered, but a query it needed could not see every task. */
+  | 'partial'
+
+/** Facts that decide which lifecycle the board panel is in (B-10). */
+export interface PanelStateInput {
+  /** Whether a task graph is registered at all; `false` means no controller side exists. */
+  readonly registered: boolean
+  /** Outcome of the last read of the graph. */
+  readonly read: BoardReadOutcome
+  /** Number of cards the projection holds. */
+  readonly cardCount: number
+  /** True while a recovery banner is in force. */
+  readonly recovery?: boolean
+  /** True while admission is paused. */
+  readonly paused?: boolean
+}
+
+/**
+ * The lifecycle a board panel is in (B-10, v0.2 §5.17).
+ *
+ * The order of the rules is the whole point, and each rule closes one way of
+ * lying to the user:
+ *
+ * 1. **Not registered is `unavailable`**, even with zero cards — "nothing
+ *    connected" must never read as "no work".
+ * 2. **A failed or partial read is `degraded`**, even with zero cards: a read
+ *    that threw tells us nothing about how many tasks exist, so `empty` would
+ *    be an invented fact. The count is consulted only after the read is trusted.
+ * 3. **Recovery and pause** are banners over a trustworthy snapshot, so they
+ *    rank below degradation but above the empty/ready split.
+ * 4. **Only then** does the card count choose between `empty` and `ready`.
+ *
+ * `loading` is never produced here: it is the UI's state before any snapshot
+ * exists, and `reconciliation-pending` is a degradation *reason*, not a state.
+ * Pure: no clock, no I/O.
+ * @param input - the facts to classify.
+ */
+export function panelStateFor(input: PanelStateInput): BoardPanelState {
+  if (!input.registered) return 'unavailable'
+  if (input.read !== 'ok') return 'degraded'
+  if (input.recovery === true) return 'recovery'
+  if (input.paused === true) return 'paused'
+  return input.cardCount === 0 ? 'empty' : 'ready'
+}
+
+/** MyWork's own per-task facts a card shows next to what the graph reports. */
+export interface BoardTaskFacts {
+  /** Attempts recorded for the task so far. */
+  readonly attemptCount?: number
+  /** The concrete `needs-attention` trigger; ignored for any other state. */
+  readonly attention?: BoardAttention
+}
+
+/** What the projector remembers about one zone between two projections. */
+export interface BoardZoneMemo {
+  /** Content fingerprint of the zone as last projected. */
+  readonly fingerprint: string
+  /** Revision of the zone as last projected. */
+  readonly columnRevision: Revision
+}
+
+/**
+ * Everything the projector carries from one projection to the next.
+ *
+ * It is the single place revisions live: a caller holds it and hands it back, so
+ * the projection stays a pure function of (input, previous state) and a restart
+ * that loses it only restarts the counters (the cursor epoch tells clients).
+ */
+export interface BoardProjectionState {
+  /** Board revision of the last projection. */
+  readonly boardRevision: Revision
+  /** Fingerprint of the panel state, workspace and degradation last projected. */
+  readonly envelopeFingerprint: string
+  /** Per-zone memo. A zone absent from the last snapshot keeps its memo, so its revision never goes backwards. */
+  readonly zones: Readonly<Partial<Record<BoardZone, BoardZoneMemo>>>
+}
+
+/** Input of {@link projectBoardSnapshot}. */
+export interface BoardProjectionInput {
+  /** View the snapshot is for. */
+  readonly viewId: string
+  /** Workspace the cards belong to, when known. */
+  readonly workspaceId?: WorkspaceId
+  /** Every task the graph reported. Duplicated ids are refused. */
+  readonly tasks: readonly Task[]
+  /** MyWork-side facts per task id. */
+  readonly facts?: ReadonlyMap<TaskId, BoardTaskFacts>
+  /** State of the previous projection of this view; absent for the first one. */
+  readonly previous?: BoardProjectionState
+  /** Clock reading, supplied by the caller: the projection never reads a clock. */
+  readonly at: EpochMs
+  /** Identifier of this projector run; a different epoch tells clients revisions restarted. */
+  readonly epoch: string
+  /** Whether a task graph is registered; `false` yields `unavailable` and no zones. Default `true`. */
+  readonly registered?: boolean
+  /** What the snapshot could not read. Its presence makes the panel `degraded`. */
+  readonly degraded?: DegradedProjection
+  /** A recovery banner is in force. */
+  readonly recovery?: boolean
+  /** Admission is paused. */
+  readonly paused?: boolean
+}
+
+/** Output of {@link projectBoardSnapshot}. */
+export interface BoardProjectionResult {
+  /** The snapshot to serve. */
+  readonly snapshot: BoardSnapshot
+  /** State to hand back on the next projection. */
+  readonly state: BoardProjectionState
+}
+
+/** The cursor a snapshot carries: opaque to clients, `epoch.boardRevision` to us. */
+function cursorOf(epoch: string, boardRevision: Revision): string {
+  return `${epoch}.${String(boardRevision)}`
+}
+
+/** Card fields that do not depend on revisions: the part a fingerprint covers. */
+type CardBody = Omit<BoardCard, 'columnRevision' | 'boardRevision'>
+
+/**
+ * Order tasks of one zone: most urgent first, then by id (B-13).
+ *
+ * `Task.priority` is "higher first" (§8; ADR023 inverts Beads' scale), so the
+ * most urgent card carries the largest number, and a task without a priority
+ * sorts last. The id tie-break makes the order total, which is what makes the
+ * projection reproducible byte for byte.
+ */
+function byUrgency(left: Task, right: Task): number {
+  const leftHas = left.priority !== undefined
+  const rightHas = right.priority !== undefined
+  if (leftHas !== rightHas) return leftHas ? -1 : 1
+  if (left.priority !== right.priority) return (right.priority ?? 0) - (left.priority ?? 0)
+  if (left.id === right.id) return 0
+  return left.id < right.id ? -1 : 1
+}
+
+/**
+ * Project tasks onto the board (B-11, B-13): a pure function of its input.
+ *
+ * - **Placement.** A card renders in `projectTaskZone(task.state)`; the nine
+ *   zones minus `ideas` are all present, in reading order, empty when they have
+ *   no cards. `assertSinglePlacement` runs over every placement and a failure
+ *   (a task id twice, a zone that disagrees with its state) is thrown as the
+ *   typed `MyWorkError` — a board that cannot place a task exactly once must not
+ *   be served at all.
+ * - **Order.** Inside a zone: most urgent first, missing priority last, then
+ *   task id; keys come from {@link renumberKeys}. No placement table exists in
+ *   this slice (B-12 is deferred), so the order is derived on every projection.
+ * - **Revisions have one writer: this function.** A zone's `columnRevision`
+ *   moves only when that zone's content fingerprint (ids, states, titles, order,
+ *   every displayed fact) changes; `boardRevision` moves only when some zone
+ *   changed or the panel state, workspace or degradation did. Identical input
+ *   therefore gives an identical revision and cursor — a read never moves them,
+ *   which is what stops a client from refetching forever. Both start at 1.
+ * - **Unavailable.** With `registered: false` no zone is emitted, and the zones'
+ *   memos are carried forward untouched so a later reconnect continues the
+ *   counters instead of restarting them.
+ * @param input - tasks, facts, previous state and the caller's clock reading.
+ * @throws {MyWorkError} when the placements violate the single-placement invariant.
+ */
+export function projectBoardSnapshot(input: BoardProjectionInput): BoardProjectionResult {
+  const registered = input.registered !== false
+  const facts = input.facts
+  const tasks = registered ? input.tasks : []
+
+  const bodyOf = (task: Task, order: string): CardBody => {
+    const fact = facts?.get(task.id)
+    // `attention` is "absent everywhere else" by contract, so a fact attached to
+    // a task in any other state is dropped rather than shown.
+    const attention = task.state === 'needs-attention' ? fact?.attention : undefined
+    return {
+      viewId: input.viewId,
+      taskId: task.id,
+      zone: projectTaskZone(task.state),
+      exactState: task.state,
+      ...(attention === undefined ? {} : { attention }),
+      order,
+      title: task.title,
+      ...(task.priority === undefined ? {} : { priority: task.priority }),
+      ...(task.roleRequirement === undefined ? {} : { roleId: task.roleRequirement }),
+      ...(task.assignee === undefined ? {} : { assignee: task.assignee }),
+      ...(task.activeAttemptId === undefined ? {} : { activeAttemptId: task.activeAttemptId }),
+      ...(fact?.attemptCount === undefined ? {} : { attemptCount: fact.attemptCount }),
+      dependsOn: Object.freeze([...task.dependsOn]),
+      ...(task.epicId === undefined ? {} : { epicId: task.epicId }),
+      ...(task.completedAt === undefined ? {} : { completedAt: task.completedAt }),
+    }
+  }
+
+  // Place first, order second: the single-placement check must see every task,
+  // duplicated ids included, before anything is sorted.
+  const grouped = new Map<BoardZone, Task[]>()
+  for (const zone of BOARD_ZONES) if (isTaskZone(zone)) grouped.set(zone, [])
+  for (const task of tasks) grouped.get(projectTaskZone(task.state))?.push(task)
+
+  const bodies = new Map<BoardZone, readonly CardBody[]>()
+  const flat: BoardPlacement[] = []
+  for (const [zone, members] of grouped) {
+    const keys = renumberKeys(members.length)
+    const zoneBodies = [...members].sort(byUrgency).map((task, index) => bodyOf(task, keys[index] ?? ''))
+    bodies.set(zone, zoneBodies)
+    for (const body of zoneBodies) flat.push({ ...body, columnRevision: 0, boardRevision: 0 })
+  }
+  const placed = assertSinglePlacement(
+    flat,
+    defineOperationMeta({ operationId: 'board-projection', correlationId: input.viewId === '' ? 'board' : input.viewId }),
+  )
+  if (!placed.ok) {
+    throw new MyWorkError(placed.error.code, placed.error.message, { details: placed.error.details })
+  }
+
+  const previous = input.previous
+  const memos: Partial<Record<BoardZone, BoardZoneMemo>> = { ...previous?.zones }
+  let anyZoneChanged = false
+  const pending: { readonly zone: BoardZone; readonly zoneBodies: readonly CardBody[]; readonly memo: BoardZoneMemo }[] = []
+  // Fingerprints first: the board revision has to be known before a card can
+  // carry it, and it depends on every zone and on the envelope.
+  if (registered) {
+    for (const zone of BOARD_ZONES) {
+      const zoneBodies = bodies.get(zone)
+      if (zoneBodies === undefined) continue // `ideas`: not a task zone
+      const fingerprint = JSON.stringify(zoneBodies)
+      const before = memos[zone]
+      const memo: BoardZoneMemo =
+        before !== undefined && before.fingerprint === fingerprint
+          ? before
+          : Object.freeze({ fingerprint, columnRevision: (before?.columnRevision ?? 0) + 1 })
+      if (memo !== before) anyZoneChanged = true
+      memos[zone] = memo
+      pending.push({ zone, zoneBodies, memo })
+    }
+  }
+
+  const panelState = panelStateFor({
+    registered,
+    read: input.degraded === undefined ? 'ok' : input.degraded.reason === 'adapter-unavailable' ? 'failed' : 'partial',
+    cardCount: tasks.length,
+    ...(input.recovery === undefined ? {} : { recovery: input.recovery }),
+    ...(input.paused === undefined ? {} : { paused: input.paused }),
+  })
+  const envelopeFingerprint = JSON.stringify([panelState, input.workspaceId ?? null, input.degraded ?? null])
+  const changed = anyZoneChanged || previous === undefined || previous.envelopeFingerprint !== envelopeFingerprint
+  const boardRevision = previous === undefined ? 1 : changed ? previous.boardRevision + 1 : previous.boardRevision
+
+  const zones: BoardSnapshotZone[] = pending.map(({ zone, zoneBodies, memo }) =>
+    Object.freeze({
+      zone,
+      columnRevision: memo.columnRevision,
+      cards: Object.freeze(
+        zoneBodies.map(body => Object.freeze({ ...body, columnRevision: memo.columnRevision, boardRevision })),
+      ),
+    }),
+  )
+  const snapshot: BoardSnapshot = Object.freeze({
+    viewId: input.viewId,
+    ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
+    boardRevision,
+    cursor: cursorOf(input.epoch, boardRevision),
+    panelState,
+    zones: Object.freeze(zones),
+    ...(input.degraded === undefined ? {} : { degraded: input.degraded }),
+    generatedAt: input.at,
+  })
+  const state: BoardProjectionState = Object.freeze({
+    boardRevision,
+    envelopeFingerprint,
+    zones: Object.freeze(memos),
+  })
+  return Object.freeze({ snapshot, state })
 }

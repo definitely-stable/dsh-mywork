@@ -384,6 +384,31 @@ export class BeadsTaskGraphAdapter implements TaskGraphPort {
   }
 
   /**
+   * Every task of the workspace, in any state (B-13).
+   *
+   * Measured against `bd` 1.3.1: a bare `bd list --json` hides **closed**
+   * issues and every issue in a status of the `frozen` category (`mw_cancelled`,
+   * `mw_superseded`), and it stops at 50 rows. A board built on it would never
+   * show a finished or abandoned task and would silently truncate a large
+   * workspace. `--all` lifts the status filter and `-n 0` the row cap, so the
+   * answer is the whole graph. Rows are mapped with the same `toTask` as
+   * {@link BeadsTaskGraphAdapter.get}; `dependsOn` stays empty, because edges
+   * cost one `bd dep list` per task and a read-only projection that needs them
+   * asks {@link BeadsTaskGraphAdapter.dependencies}.
+   */
+  async list(): Promise<readonly Task[]> {
+    await this.requireWorkspace()
+    const result = await this.run(['list', '--json', '--all', '-n', '0'])
+    if (result.code !== 0) throw this.failedCommand('list', result.code, result.stderr)
+    const rows = this.parseJson<BeadsIssueRow[]>('list', result.stdout)
+    // A `tombstone` is a deleted issue that `--all` may still return: it is not
+    // work in any state, so it is not a task. Any other unmapped status still
+    // refuses the read — a status MyWork cannot place is a divergence the board
+    // must report, not a card it may quietly drop.
+    return Object.freeze(rows.filter(row => row.status !== 'tombstone').map(row => this.toTask(row)))
+  }
+
+  /**
    * Tasks the backend reports as ready.
    *
    * Readiness comes **only** from `bd ready`, which applies blocker-aware

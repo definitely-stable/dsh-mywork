@@ -885,6 +885,59 @@ test('dependencies are read from the target-issue row bd dep list returns', asyn
   ])
 })
 
+test('list asks bd for every status and every row, and maps each row to a task', async () => {
+  // A bare `bd list --json` hides closed and frozen-category issues and caps at
+  // 50 rows; the board needs the whole graph, so the adapter must pass both
+  // widening flags and must not read readiness or edges from the answer.
+  const runner = scriptedRunner({
+    context: { code: 0, stdout: 'Repository:\n  beads dir:    /w/.beads\n  repo root:    /w\n', stderr: '' },
+    list: {
+      code: 0,
+      stdout: JSON.stringify([
+        { id: 'mw-a', title: 'Open one', status: 'open', priority: 1 },
+        { id: 'mw-b', title: 'Finished', status: 'closed', priority: 2 },
+        { id: 'mw-c', title: 'Abandoned', status: 'mw_cancelled', assignee: 'ana' },
+      ]),
+      stderr: '',
+    },
+  })
+  const adapter = new beads.BeadsTaskGraphAdapter({ runner, cwd: '/w' })
+  const tasks = await adapter.list()
+  const call = runner.calls.find(command => command.args[0] === 'list')
+  assert.deepEqual(call.args, ['list', '--json', '--all', '-n', '0'])
+  assert.deepEqual(
+    tasks.map(task => [task.id, task.state]),
+    [
+      ['mw-a', 'ready'],
+      ['mw-b', 'done'],
+      ['mw-c', 'cancelled'],
+    ],
+  )
+  assert.deepEqual(tasks[0].dependsOn, [])
+  assert.equal(tasks[2].assignee, 'ana')
+  assert.ok(Object.isFrozen(tasks))
+})
+
+test('list fails typed when bd list exits non-zero or prints malformed JSON', async () => {
+  const context = { code: 0, stdout: 'Repository:\n  beads dir:    /w/.beads\n  repo root:    /w\n', stderr: '' }
+  const broken = new beads.BeadsTaskGraphAdapter({
+    runner: scriptedRunner({ context, list: { code: 1, stdout: '', stderr: 'boom' } }),
+    cwd: '/w',
+  })
+  await assert.rejects(
+    broken.list(),
+    error => error.code === 'ADAPTER_UNAVAILABLE' && /bd list failed/.test(error.message),
+  )
+  const garbled = new beads.BeadsTaskGraphAdapter({
+    runner: scriptedRunner({ context, list: { code: 0, stdout: 'not json', stderr: '' } }),
+    cwd: '/w',
+  })
+  await assert.rejects(
+    garbled.list(),
+    error => error.code === 'ADAPTER_UNAVAILABLE' && /malformed JSON/.test(error.message),
+  )
+})
+
 test('claim passes the claimant as the acting identity, never as --assignee', async () => {
   // `--claim --assignee X` pre-sets a holder the claim then competes with: the
   // repeat call fails with "issue already claimed by X" instead of being
@@ -1129,6 +1182,25 @@ test('a frozen blocker leaves its dependent blocked (real bd)', { skip: !HAS_BD 
   const entry = blocked.find(ref => ref.id === dependent)
   assert.notEqual(entry, undefined, 'the dependent must appear in bd blocked')
   assert.deepEqual(entry.blockedBy, [blocker])
+})
+
+test('list returns closed and cancelled tasks that a bare bd list hides (real bd)', { skip: !HAS_BD }, async () => {
+  const dir = makeRealWorkspace()
+  const open = createTask(dir, 'still open', 'open')
+  const finished = createTask(dir, 'finished', 'open')
+  const abandoned = createTask(dir, 'abandoned', 'mw_cancelled')
+  assert.equal(bd(dir, ['close', finished]).code, 0)
+
+  // The premise, against the real binary: the bare listing drops both.
+  const bare = JSON.parse(bd(dir, ['list', '--json']).stdout).map(row => row.id)
+  assert.equal(bare.includes(finished), false, 'bare bd list hides a closed issue')
+  assert.equal(bare.includes(abandoned), false, 'bare bd list hides a frozen-category issue')
+
+  const tasks = await realAdapter(dir).list()
+  const byId = new Map(tasks.map(task => [task.id, task.state]))
+  assert.equal(byId.get(open), 'ready')
+  assert.equal(byId.get(finished), 'done')
+  assert.equal(byId.get(abandoned), 'cancelled')
 })
 
 test('wip statuses never appear in bd ready, and open is the only ready status (real bd)', { skip: !HAS_BD }, async () => {

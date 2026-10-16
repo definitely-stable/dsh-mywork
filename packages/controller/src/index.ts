@@ -32,6 +32,7 @@ import {
   type ClockPort,
   type ControllerInfo,
   type MyWorkController,
+  type TaskGraphPort,
 } from '@dsh-mywork/contracts'
 import {
   controllerInfo,
@@ -55,6 +56,8 @@ import {
 } from './dsh-session.ts'
 import { createAttemptRunCheckpointStore, createAttemptRunPort, type AttemptRunCheckpointStore } from './attempt-run.ts'
 import { createMyWorkApplication } from './app.ts'
+import { BOARD_FRESH_MS, createBoardReadService } from './board-read.ts'
+import { createBoardRouteSet, type BoardRouteConnection, type BoardWebRoute } from './web-routes.ts'
 
 /** The composition root and the database schema it owns, as this package's surface. */
 export {
@@ -450,6 +453,30 @@ export {
   type TokenMeterPort,
 } from './budget-meter.ts'
 
+export {
+  BOARD_FRESH_MS,
+  BOARD_POLL_INTERVAL_MS,
+  DEFAULT_BOARD_VIEW_ID,
+  createBoardReadService,
+  type BoardReadOptions,
+  type BoardReadService,
+  type BoardTimers,
+} from './board-read.ts'
+export {
+  BOARD_EVENTS_PATH,
+  BOARD_HEARTBEAT_MS,
+  BOARD_MAX_STREAMS,
+  BOARD_SNAPSHOT_PATH,
+  BOARD_SSE_RETRY_MS,
+  createBoardRouteSet,
+  createBoardRoutes,
+  type BoardRouteConnection,
+  type BoardRouteSet,
+  type BoardRouteService,
+  type BoardRoutesOptions,
+  type BoardWebRoute,
+} from './web-routes.ts'
+
 /** Plugin display name used by the Cordis loader in diagnostics. */
 export const name = '@dsh-mywork/controller'
 
@@ -602,11 +629,29 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     mode: 'embedded',
     ...(agentLiveness === undefined ? {} : { agentLiveness }),
   })
+  // The read-only board (ADR-029). It resolves the task graph on every read and
+  // keeps nothing of its own, so building it touches no store and no adapter.
+  const board = createBoardReadService({
+    clock,
+    epoch: clock.now().toString(36),
+    freshMs: BOARD_FRESH_MS,
+    // The resolved adapter, never `app`'s forwarding proxy: a proxy answers a
+    // function for every property, which would make the optional `list` probe
+    // vacuously true. A refusal (no taskgraph adapter) is `undefined`, which the
+    // board reports as `unavailable` rather than as an empty workspace.
+    resolveGraph: () => {
+      const resolved = adapters.resolve<TaskGraphPort>('taskgraph')
+      return resolved.ok ? resolved.adapter : undefined
+    },
+  })
   // One effect, one owner: the snapshot service settles first, then the
   // application takes the subsystems, the stores, and the registrations down.
   // Two separate effects would let one half of the row outlive the other.
   ctx.effect(
     () => () => {
+      // The board goes first: it only reads through the registry, so it must be
+      // silent before the registrations under it are taken away.
+      board.stop()
       service.stop()
       return app.stop().then(() => {
         adapters.close()
@@ -614,6 +659,7 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     },
     'mywork controller shutdown',
   )
+  mountBoardRoutes(ctx, board)
   // §29/§36: the DSH LLM registry becomes a port the policy can negotiate, and it
   // is registered **before** the application starts: §16.1 observes the catalog
   // before arming the scheduler, so a registry mounted afterwards would leave the
@@ -632,6 +678,48 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   // availability must not depend on provider latency beyond that one observation.
   // A later catalog/config change re-observes at the next activation; the signal
   // that exists today is a row reload, not an event the row subscribes to.
+}
+
+/**
+ * Register the board's HTTP routes when — and only when — the platform provides
+ * a web server and a connection (ADR-029).
+ *
+ * `ctx.inject` runs the body once both services exist and unloads it, routes
+ * included, when either goes away; a bare Cordis context (the smoke, most
+ * tests, a headless profile) never runs it, so the controller does not depend on
+ * the web stack. The registration lives in an effect of the injected fiber, so
+ * the disposers run on unload and a duplicate `(kind, path)` — which the web
+ * server refuses by throwing — rolls back the routes already added instead of
+ * leaving half the surface mounted.
+ * @param ctx - the plugin's host context.
+ * @param board - the board the routes serve.
+ */
+function mountBoardRoutes(ctx: Context, board: ReturnType<typeof createBoardReadService>): void {
+  void ctx.inject(['webServer', 'connection'], web => {
+    const platform = web as unknown as {
+      readonly webServer: { register(route: BoardWebRoute): () => void }
+      readonly connection: BoardRouteConnection
+    }
+    web.effect(() => {
+      const set = createBoardRouteSet({ board, connection: platform.connection })
+      const disposers: Array<() => void> = []
+      try {
+        for (const route of set.routes) {
+          disposers.push(platform.webServer.register(route))
+        }
+      } catch (error) {
+        for (const dispose of disposers.reverse()) dispose()
+        throw error
+      }
+      return () => {
+        for (const dispose of disposers.reverse()) dispose()
+        // Unregistering only removes the paths; a stream already held open would
+        // keep pinging for a board that no longer publishes. End them so the
+        // browser reconnects to whatever serves the path next.
+        set.closeAll()
+      }
+    }, 'mywork: board routes')
+  })
 }
 
 /**
