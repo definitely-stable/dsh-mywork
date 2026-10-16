@@ -134,8 +134,8 @@
  * it. The pass writes nothing on that answer, and it is not silent: the binding
  * lands in `headsUnwitnessed` and in `entries`.
  *
- * The second is a throw from the **`recover` call** of one still-open saga,
- * absorbed per intent. The rule above is what makes the exception necessary
+ * The second is a throw from a **saga mutation** (`recover`, `revoke`, or `settle`),
+ * absorbed per intent or attempt. The rule above is what makes the exception necessary
  * rather than merely convenient: a throw leaves the intent open, so the next
  * activation meets the same intent and throws in the same place — a pass that
  * propagated would not fail once, it would keep the controller from ever
@@ -144,7 +144,7 @@
  * exactly that one call, and any throw it raises — including an infrastructure
  * refusal such as a closed store or a transaction that could not begin — while
  * everything outside it keeps the rule: a throw from `openIntents`, from the
- * reads, from the lease steps or from the head-healing step below still rejects
+ * reads or from the head-healing step below still rejects
  * the pass. Nothing is invented and nothing is hidden: the entry names the code
  * the throw carried (`claim-threw` when it carried none), `operations` does not
  * grow, the intent stays open, and this pass writes nothing durable on that path.
@@ -407,12 +407,12 @@ function entry(
  * @param error - value thrown by the saga's `recover`.
  * @returns the code to record on the intent's entry.
  */
-function thrownCode(error: unknown): string {
+function thrownCode(error: unknown, fallback = CLAIM_THREW): string {
   if (typeof error === 'object' && error !== null) {
     const { code } = error as { readonly code?: unknown }
     if (typeof code === 'string' && code.length > 0) return code
   }
-  return CLAIM_THREW
+  return fallback
 }
 
 /**
@@ -432,6 +432,7 @@ function thrownCode(error: unknown): string {
 function refusalAttention(
   intent: { readonly operationId: string; readonly taskId: string; readonly attemptId?: string },
   code: string,
+  reason: NeedsAttentionReason = RECOVERY_REFUSAL_REASON,
 ): RecoveryAttention {
   return Object.freeze({
     taskId: intent.taskId,
@@ -439,7 +440,7 @@ function refusalAttention(
     // Absent, not empty: an intent that never reached §9 step 3 has no attempt to
     // name, and the escalator's own metadata omits the field for the same reason.
     ...(intent.attemptId === undefined ? {} : { attemptId: intent.attemptId }),
-    reason: RECOVERY_REFUSAL_REASON,
+    reason,
     detail: `the recovery of "${intent.operationId}" was refused with ${code}`,
   })
 }
@@ -505,48 +506,56 @@ export function createReconciler(deps: ReconcilerDeps): ClaimReconciler {
     // lease is closed through the settlement callback instead.
     const stillOpen = open.has(attempt.operationId)
     let result
-    if (stillOpen) {
-      result = await deps.saga.revoke({
-        operationId: attempt.operationId,
-        action: REVOKE,
-        decision: decision(at, reason),
-      })
-    } else {
-      if (epoch === undefined) {
-        // A settlement is an act of the live leadership, and an epoch the pass
-        // does not have is not one it may invent.
-        entries.push(entry('attempt', attempt.operationId, attempt.taskId, 'skipped', 'epoch-unavailable'))
-        return 0
-      }
-      result = await deps.saga.settle({
-        authority: {
-          attemptId: attempt.id,
-          expectedRevision: attempt.revision,
-          // Who is acting: the leadership the pass runs under.
-          controllerEpoch: epoch,
-          // What actually guards the task: `settle` compares this with the
-          // *task's* current fence, so a task another worker has taken over is
-          // refused `STALE_FENCE` before anything is written.
-          expectedFence: attempt.fence,
-          at,
-        },
-        // The authority window lapsed with no successor: that is a timeout, not
-        // a failure of the work.
-        to: 'timed-out',
-        meta: Object.freeze({
+    try {
+      if (stillOpen) {
+        result = await deps.saga.revoke({
           operationId: attempt.operationId,
-          correlationId: `${SETTLEMENT_CORRELATION_PREFIX}${attempt.operationId}`,
-          // The attempt's own epoch, which is the only value `settle`'s ownership
-          // guard accepts — see the module comment.
-          controllerEpoch: attempt.controllerEpoch,
-        }),
-      })
-    }
+          action: REVOKE,
+          decision: decision(at, reason),
+        })
+      } else {
+        if (epoch === undefined) {
+          // A settlement is an act of the live leadership, and an epoch the pass
+          // does not have is not one it may invent.
+          entries.push(entry('attempt', attempt.operationId, attempt.taskId, 'skipped', 'epoch-unavailable'))
+          return 0
+        }
+        result = await deps.saga.settle({
+          authority: {
+            attemptId: attempt.id,
+            expectedRevision: attempt.revision,
+            // Who is acting: the leadership the pass runs under.
+            controllerEpoch: epoch,
+            // What actually guards the task: `settle` compares this with the
+            // *task's* current fence, so a task another worker has taken over is
+            // refused `STALE_FENCE` before anything is written.
+            expectedFence: attempt.fence,
+            at,
+          },
+          // The authority window lapsed with no successor: that is a timeout, not
+          // a failure of the work.
+          to: 'timed-out',
+          meta: Object.freeze({
+            operationId: attempt.operationId,
+            correlationId: `${SETTLEMENT_CORRELATION_PREFIX}${attempt.operationId}`,
+            // The attempt's own epoch, which is the only value `settle`'s ownership
+            // guard accepts — see the module comment.
+            controllerEpoch: attempt.controllerEpoch,
+          }),
+        })
+      }
 
+    } catch (error) {
+      const code = thrownCode(error, 'attempt-threw')
+      entries.push(entry('attempt', attempt.operationId, attempt.taskId, 'refused', code))
+      attention.push(refusalAttention({ ...attempt, attemptId: attempt.id }, code, 'attempt-recovery-refused'))
+      return 0
+    }
     if (!result.ok) {
       // A typed refusal is an answer about this attempt, not a reason to stop
       // looking at the others.
       entries.push(entry('attempt', attempt.operationId, attempt.taskId, 'refused', result.error.code))
+      attention.push(refusalAttention({ ...attempt, attemptId: attempt.id }, result.error.code, 'attempt-recovery-refused'))
       return 0
     }
     entries.push(entry('attempt', attempt.operationId, attempt.taskId, 'revoked', why))
@@ -690,10 +699,10 @@ export function createReconciler(deps: ReconcilerDeps): ClaimReconciler {
       // `recover` finishes through its own branch, and which is read fresh so the
       // sagas the lease pass just took away are no longer in it.
       for (const intent of deps.saga.openIntents(deps.workspaceId)) {
-        // The one call of this pass whose failure is absorbed instead of
+        // A saga mutation whose failure is absorbed instead of
         // propagated — the second deliberate exception of the module comment. The
-        // catch is deliberately this narrow: a throw from the read above, from the
-        // lease step, or from the healing step below still rejects the pass.
+        // catch is deliberately this narrow: a throw from the read above or from the
+        // healing step below still rejects the pass.
         let result: Result<ClaimOutcome>
         try {
           result = await deps.saga.recover({

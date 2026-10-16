@@ -304,6 +304,21 @@ test('registration is refused for a duplicate id and cleared with the registry',
   assert.deepEqual(observer.unregistered.map(entry => entry.id), ['duplicate', 'second'])
 })
 
+test('a stale registration handle cannot unregister its replacement', () => {
+  const observer = recordingObserver()
+  const registry = adapterSdk.createAdapterRegistry({ observer })
+  for (const remove of [handle => handle.unregister(), () => registry.clear()]) {
+    const old = registry.register(registration({ id: 'replacement' }))
+    remove(old)
+    const current = registry.register(registration({ id: 'replacement' }))
+    const removed = observer.unregistered.length
+    assert.equal(old.unregister(), false)
+    assert.equal(registry.require('memory'), current.adapter)
+    assert.equal(observer.unregistered.length, removed)
+    assert.equal(current.unregister(), true)
+  }
+})
+
 test('discovery goes by declaration, never by adapter id', () => {
   const registry = adapterSdk.createAdapterRegistry()
   registry.register(registration({ id: 'zzz-incapable', capabilities: { retain: true } }))

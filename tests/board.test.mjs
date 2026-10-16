@@ -366,6 +366,16 @@ test('renumberKeys preserves the existing order and leaves headroom', () => {
   assert.deepEqual(rekeyed.map(card => card.taskId), before)
 })
 
+test('renumberKeys preserves order across base-62 digit boundaries', () => {
+  for (const count of [62, 62 ** 2]) {
+    const keys = core.renumberKeys(count)
+    const cards = keys.map((order, index) => ({ taskId: `T-${index}`, order }))
+    assert.deepEqual(core.boardOrdering(cards), cards, `renumbering ${count} cards must preserve their order`)
+    assert.equal(new Set(keys).size, count)
+    assert.ok(keys.every(core.isOrderKey))
+  }
+})
+
 test('order keys are base-62 strings or nothing', () => {
   for (const value of ['0', 'A', 'z', '1V', 'ZZV']) {
     assert.equal(core.isOrderKey(value), true, `${value} is a usable key`)
@@ -600,7 +610,6 @@ test('the panel states and needs-attention catalogue are closed and exhaustive',
   assert.notEqual(contracts.BOARD_PANEL_STATES.indexOf('empty'), -1)
   assert.notEqual(contracts.BOARD_PANEL_STATES.indexOf('unavailable'), -1)
 
-  assert.equal(contracts.NEEDS_ATTENTION_REASONS.length, 9)
   assert.deepEqual([...contracts.NEEDS_ATTENTION_REASONS], [
     'reconciliation-divergence',
     'adapter-unavailable-with-live-attempt',
@@ -618,6 +627,7 @@ test('the panel states and needs-attention catalogue are closed and exhaustive',
     // instead of reporting it in `entries` alone. The eight values above keep their
     // order for the same reason: a stored card names one of them by value.
     'claim-recovery-refused',
+    'attempt-recovery-refused',
   ])
   for (const reason of contracts.NEEDS_ATTENTION_REASONS) {
     assert.equal(typeof reason, 'string')

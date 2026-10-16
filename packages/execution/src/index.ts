@@ -92,7 +92,7 @@ export {
   type StallFinding,
   type StallInput,
 } from './stall.ts'
-export { evidenceIdentifier } from './evidence-id.ts'
+export { evidenceIdentifier } from '@dsh-mywork/evidence'
 export { buildAttemptPrompt, contextSnapshotArtifactId, createWorker, gateResultArtifactId, workerReportArtifactId, CONTEXT_SNAPSHOT_ARTIFACT_PREFIX, GATE_RESULT_ARTIFACT_PREFIX, WORKER_REPORT_ARTIFACT_PREFIX, WORKER_REPORT_SCHEMA, type AttemptContextPort, type AttemptContextRequest, type AttemptRunReport, type Worker, type WorkerAdmission, type WorkerDeps, type WorkerResumeRequest, type WorkerRunOptions } from './worker.ts'
 export { assertGatesSatisfied, readGateResults, REVIEW_ADMISSION_REFUSAL, type GateAdmission, type GateAdmissionOptions } from './gates-admission.ts'
 export { INTEGRATION_OPERATION_DDL, INTEGRATION_OPERATION_INDEX_DDL, INTEGRATION_SCHEMA_NAME, INTEGRATION_STATES, INTEGRATION_TERMINAL_STATES, advanceIntegrationOperation, createIntegrationMigration, insertIntegrationOperation, isIntegrationTerminal, readIntegrationOperation, type IntegrationOperationPatch, type IntegrationOperationRecord, type IntegrationState } from './integration-schema.ts'

@@ -29,15 +29,16 @@ import { EvidenceError } from './errors.ts'
 
 /**
  * Shape of a caller-owned identifier. Deliberately narrow: letters, digits,
- * dot, underscore, colon, and dash, at most {@link MAX_ID_LENGTH} characters.
+ * dot, underscore, colon, and dash. Evidence keys have at most
+ * {@link MAX_ID_LENGTH} characters; domain references keep their original value.
  * A token, a PEM block, or a base64 blob carries characters (`+`, `/`, `=`,
- * whitespace, newlines) this shape refuses, and the length cap refuses the
- * remainder.
+ * whitespace, newlines) this shape refuses; recognizable secrets are scanned
+ * independently of identifier length.
  */
-const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/
+export const EVIDENCE_ID_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/
 
-/** Longest identifier the store accepts; also the bound that keeps an opaque blob out. */
-const MAX_ID_LENGTH = 64
+/** Longest evidence key; external domain references have no such contract limit. */
+export const MAX_ID_LENGTH = 64
 
 /** Media type: `type/subtype` with the RFC token alphabet. */
 const CONTENT_TYPE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,63}\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,63}$/
@@ -109,7 +110,8 @@ export function readId(record: ClosedRecord, field: string, label: string): stri
     throw new EvidenceError('invalid-input', `dsh-mywork: ${label}.${field} must be a string`)
   }
   assertNoSecretMaterial(value, field)
-  if (value.length > MAX_ID_LENGTH || !ID_PATTERN.test(value)) {
+  const evidenceKey = field === 'artifactId' || field === 'auditId'
+  if ((evidenceKey && value.length > MAX_ID_LENGTH) || !EVIDENCE_ID_SHAPE.test(value)) {
     throw new EvidenceError('invalid-input', `dsh-mywork: ${label}.${field} is not a usable identifier`, {
       details: { field, length: value.length },
     })

@@ -246,6 +246,17 @@ test('an absolute executable path is one token even when it contains a space', (
   }
 })
 
+test('shell punctuation in an absolute executable path stays literal', () => {
+  for (const command of ['C:\\Build & Test\\node.exe', 'C:\\Users\\build$\\node.exe', '/opt/build;test/node', '/opt/~tools/node']) {
+    const result = gates.readGatePolicies([policy({ gates: [nodeGate({ command })] })])
+    assert.equal(result.ok, true, `${command} must be readable: ${result.ok ? '' : JSON.stringify(result.error)}`)
+    assert.equal(result.value[0].gates[0].command, command)
+  }
+  for (const command of ['C:\\tools\\node\u0000.exe', '/opt/tools/\nnode', '/opt/tools/\tnode']) {
+    refusedField([policy({ gates: [nodeGate({ command })] })], 'gatePolicies[0].gates[0].command', 'shell-string')
+  }
+})
+
 test('args is a vector of strings, and its words are data rather than a command line', () => {
   const args = 'gatePolicies[0].gates[0].args'
   refusedField([policy({ gates: [nodeGate({ args: undefined })] })], args, 'missing')

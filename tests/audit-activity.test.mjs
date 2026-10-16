@@ -322,11 +322,12 @@ test('the workspace filter keeps another workspace\'s attempts out, and a malfor
       activity(store).length,
       'the filter must actually remove the other workspace',
     )
+    assert.deepEqual(activity(store, 'x'.repeat(65)), [], 'long domain references remain valid workspace filters')
 
     // Negative control on the argument: a value that is not a usable identifier
     // is refused rather than silently read as "no filter" — otherwise a mistyped
     // workspace would hand the detector every workspace's attempts.
-    for (const bad of ['', 'has space', 'W/1', 'x'.repeat(65), 42, null]) {
+    for (const bad of ['', 'has space', 'W/1', 42, null]) {
       refusal(() => activity(store, bad), 'invalid-input')
     }
     // The same `readId` guard `readAuditLog` uses refuses recognizable secret

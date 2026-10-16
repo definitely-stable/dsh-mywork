@@ -169,6 +169,15 @@ export function createProcessRunner(options: ProcessRunnerOptions = {}): BeadsRu
           reject(error)
         })
 
+        child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
+          // An early backend refusal closes stdin before a large batch is written.
+          if (error.code === 'EPIPE' || error.code === 'EOF' || settled) return
+          settled = true
+          clearTimeout(timer)
+          child.kill()
+          reject(error)
+        })
+
         child.on('close', (code: number | null) => {
           if (settled) return
           settled = true

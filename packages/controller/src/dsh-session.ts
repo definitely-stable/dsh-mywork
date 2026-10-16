@@ -251,6 +251,8 @@ export interface DshAgent {
    * cannot read it refuses instead of choosing a mode by guess (§36).
    */
   readonly status?: 'idle' | 'running'
+  /** Pending input; maintenance may leave the public status idle while this is non-empty. */
+  readonly inbox?: { readonly hasPending: boolean }
 }
 
 /**
@@ -628,7 +630,7 @@ export class DshAgentRuntime implements AgentRuntimePort {
   }
 
   /**
-   * Read the run's state from the session roster.
+   * Read the run's state from the session roster and the live agent's pending input.
    * @param handle - handle returned by {@link start} or {@link resume}.
    * @param options - caller-owned cancellation.
    * @throws {AdapterError} `cancelled` for an aborted call, `invalid-ref` when the
@@ -645,7 +647,20 @@ export class DshAgentRuntime implements AgentRuntimePort {
           `dsh-mywork: session "${handle.sessionId}" of run "${handle.runId}" does not exist`,
         )
       }
-      return { runId: handle.runId, sessionId: found.sessionId, running: found.running }
+      const agent = this.#api.agents?.get(handle.sessionId)
+      const pending = agent?.inbox?.hasPending
+      if (!found.running && typeof pending !== 'boolean') {
+        throw new DshSessionRefusal(
+          'runtime-unavailable',
+          `dsh-mywork: session "${handle.sessionId}" is not running, but its pending input cannot be observed; completion is unknown`,
+        )
+      }
+      return {
+        runId: handle.runId,
+        sessionId: found.sessionId,
+        // Read status after the inbox: consuming queued input may have started the driver since the roster read.
+        running: found.running || pending === true || agent?.status === 'running',
+      }
     } catch (error) {
       if (options.signal?.aborted === true) throw cancelled(`reading run "${handle.runId}"`)
       if (error instanceof AdapterError) throw error

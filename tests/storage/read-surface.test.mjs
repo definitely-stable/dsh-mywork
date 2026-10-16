@@ -10,9 +10,9 @@
  * does. No second connection is opened anywhere.
  *
  * The type-level half of "cannot write" is not observable from a `.mjs` test, so
- * the shape is pinned instead: the surface's own keys are exactly `get` and
- * `all`, which is what makes a runtime caller unable to reach `run`, `exec`, or
- * `close` even if the implementation stopped narrowing its type.
+ * the shape is pinned too: its only keys are `get` and `all`. A separate check
+ * tries writing through both methods, because SQL with RETURNING can mutate
+ * data regardless of which statement method executes it.
  */
 
 import assert from 'node:assert/strict'
@@ -101,6 +101,38 @@ test('the surface cannot write, by shape as well as by type', async () => {
     for (const writing of ['run', 'exec', 'close', 'setUserVersion']) {
       assert.equal(surface[writing], undefined, `the read surface has no ${writing}`)
     }
+  } finally {
+    store.close()
+  }
+})
+
+test('reading statements cannot mutate data even through a retained surface', async () => {
+  const store = await openStore(join(tempDir(), 'state.sqlite'))
+  try {
+    store.transaction(tx => {
+      tx.exec(PROBE_DDL)
+      tx.run("INSERT INTO read_probe VALUES (1, 'original')")
+    })
+    const reader = store.read(surface => surface)
+    for (const method of ['get', 'all']) {
+      for (const sql of [
+        "INSERT INTO read_probe VALUES (2, 'inserted') RETURNING id",
+        "UPDATE read_probe SET note = 'changed' RETURNING id",
+        'DELETE FROM read_probe RETURNING id',
+      ]) {
+        assert.throws(() => reader[method](sql), /readonly/i)
+      }
+    }
+    assert.deepEqual(store.read(surface => surface.all('SELECT note FROM read_probe')).map(row => row.note), ['original'])
+    store.transaction(tx => tx.run("UPDATE read_probe SET note = 'writable again'"))
+    assert.equal(reader.get('SELECT note FROM read_probe').note, 'writable again', 'a refused read restores the writer mode')
+    store.transaction(tx => {
+      tx.run("UPDATE read_probe SET note = 'uncommitted'")
+      assert.equal(reader.get('SELECT note FROM read_probe').note, 'uncommitted')
+      assert.throws(() => reader.get('DELETE FROM read_probe RETURNING id'), /readonly/i)
+      tx.run("UPDATE read_probe SET note = 'still writable'")
+    })
+    assert.equal(reader.get('SELECT note FROM read_probe').note, 'still writable')
   } finally {
     store.close()
   }

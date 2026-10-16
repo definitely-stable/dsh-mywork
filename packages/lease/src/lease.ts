@@ -189,7 +189,7 @@ export function acquireLease(store: LeaseStore, request: ControllerAcquireReques
       return Object.freeze(winner === undefined ? { outcome: 'held-by-other' } : { outcome: 'held-by-other', lease: winner })
     }
     return Object.freeze({
-      outcome: sameInstance ? 'renewed' : 'expired-taken-over',
+      outcome: current.leaseUntil === 0 ? 'acquired' : sameInstance ? 'renewed' : 'expired-taken-over',
       lease: readWrittenRow(tx, request.scopeId),
     })
   })
@@ -245,15 +245,17 @@ export function heartbeatLease(store: LeaseStore, request: ControllerAcquireRequ
  *
  * A release carrying a superseded epoch, or naming a different instance, is a
  * no-op: the record belongs to whoever holds it now, and a departing controller
- * must not be able to clear a successor's claim.
+ * must not be able to clear a successor's claim. Expiring the row preserves the
+ * epoch high-water mark so the next acquisition cannot revive an old token.
  * @param store - an open store carrying the lease schema.
  * @param request - identity and epoch releasing leadership.
- * @returns whether the row was removed.
+ * @returns whether this call released a lease not already released.
  */
 export function releaseLease(store: LeaseStore, request: ControllerReleaseRequest): boolean {
   return store.transaction(tx => {
     const changed = tx.run(
-      'DELETE FROM controller_lease WHERE scope_id = ? AND instance_id = ? AND epoch = ?',
+      `UPDATE controller_lease SET lease_until = 0
+       WHERE scope_id = ? AND instance_id = ? AND epoch = ? AND lease_until > 0`,
       request.scopeId,
       request.instanceId,
       request.epoch,
@@ -263,7 +265,7 @@ export function releaseLease(store: LeaseStore, request: ControllerReleaseReques
 }
 
 /**
- * Read the scope's row without changing it.
+ * Read the scope's row without changing it, including an expired release record.
  * @param store - an open store carrying the lease schema.
  * @param scopeId - installation scope to read.
  */

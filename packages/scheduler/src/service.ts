@@ -39,6 +39,7 @@ import {
   type SchedulerAdmission,
   type SchedulerAgent,
   type SchedulerInstanceObservation,
+  type SchedulerCapacityReservation,
   type SchedulerKick,
   type SchedulerLimits,
   type SchedulerPlan,
@@ -64,6 +65,8 @@ const DEFAULT_SCHEDULER_FAILURE_LIMIT = 5
 export interface SchedulerObservedTask {
   /** Task as the Task Graph reports it. */
   readonly task: Task
+  /** Owner of an existing successor, when execution has already selected one. */
+  readonly agentId?: AgentId
   /**
    * Clock reading the task reached `ready`, when the port tracks it. Absent
    * means the scheduler's own queue reading is used instead (§16.3 aging).
@@ -108,6 +111,8 @@ export interface SchedulerObservation {
   readonly reviews: readonly SchedulerObservedReview[]
   /** Instances that exist right now. */
   readonly instances: readonly SchedulerInstanceObservation[]
+  /** Whole-run capacity not already charged by an observed instance. */
+  readonly reservations?: readonly SchedulerCapacityReservation[]
   /** Identities work may be assigned to. */
   readonly agents: readonly SchedulerAgent[]
   /** Workspaces the scheduler may fill. */
@@ -461,6 +466,7 @@ class SchedulerService implements Scheduler {
       seen.add(key)
       return {
         task: observed.task,
+        ...(observed.agentId === undefined ? {} : { agentId: observed.agentId }),
         readySince: this.queueReading(key, observed.readySince, nowMs),
         ...(observed.budget === undefined ? {} : { budget: observed.budget }),
       }
@@ -486,6 +492,7 @@ class SchedulerService implements Scheduler {
       workers,
       reviews,
       instances: observation.instances,
+      ...(observation.reservations === undefined ? {} : { reservations: observation.reservations }),
       agents: observation.agents,
       workspaces: observation.workspaces,
       catalog: observation.catalog,

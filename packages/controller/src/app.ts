@@ -36,6 +36,7 @@ import {
   type MyWorkAdapters,
 } from '@dsh-mywork/adapter-sdk'
 import {
+  RESOURCE_STATE_CHARGES,
   type AttemptGatePort,
   type AttemptRunPort,
   type ClockPort,
@@ -131,6 +132,7 @@ import { createCatalogObservation, type CatalogObservation } from './catalog-obs
 import type { AgentLivenessPort } from './agent-liveness.ts'
 import {
   createRejectContinuation,
+  REJECT_OPERATION_PREFIX,
   type RejectContinuation,
   type RejectContinuationRecord,
   type RejectContinuationStats,
@@ -1287,6 +1289,36 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     graph,
     catalog,
     sources: schedulerSources,
+    workerAgentId: taskId => {
+      const attempt = saga?.attemptOf(taskId)
+      return attempt?.operationId.startsWith(REJECT_OPERATION_PREFIX) ? attempt.agentId : undefined
+    },
+    reservations: (agents, instances) => {
+      const active = new Set(attemptLaunch?.activeAttemptIds() ?? [])
+      if (active.size === 0) return []
+      if (saga === undefined || instanceBindings === undefined) {
+        throw new ControllerRuntimeError('state-unavailable', 'dsh-mywork: executing attempts have no capacity source')
+      }
+      const chargedInstances = new Set(instances
+        .filter(instance => RESOURCE_STATE_CHARGES[instance.resource].poolSlot)
+        .map(instance => instance.instanceId))
+      const chargedAttempts = new Set(instanceBindings.openBindings()
+        .filter(binding => chargedInstances.has(binding.instanceId))
+        .map(binding => binding.attemptId))
+      return saga.liveAttempts().filter(attempt => active.has(attempt.id) && !chargedAttempts.has(attempt.id)).map(attempt => {
+        const agent = agents.find(candidate => candidate.identity.id === attempt.agentId)
+        if (agent === undefined) {
+          throw new ControllerRuntimeError('state-unavailable', `dsh-mywork: executing attempt "${attempt.id}" has no declared identity`)
+        }
+        return {
+          attemptId: attempt.id,
+          agentId: attempt.agentId,
+          pool: agent.blueprint.pool,
+          roleId: agent.identity.roleId,
+          workspaceId: attempt.workspaceId,
+        }
+      })
+    },
   })
 
   /**

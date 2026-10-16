@@ -410,9 +410,10 @@ export function renumberKeys(count: number): readonly string[] {
   // Four base-62 digits of headroom between consecutive keys: each gap then
   // holds on the order of 62^4 further midpoint insertions.
   const step = BASE62_DIGITS.length ** 4
+  const width = encodeBase62(count * step).length
   let position = step
   for (let index = 0; index < count; index += 1) {
-    keys.push(encodeBase62(position))
+    keys.push(encodeBase62(position).padStart(width, BASE62_FIRST))
     position += step
   }
   return Object.freeze(keys)

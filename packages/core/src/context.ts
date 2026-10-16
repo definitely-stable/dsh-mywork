@@ -206,9 +206,9 @@ export type ContextAdmissionDecision =
  * items, then uri, so the order never depends on the order providers answered
  * in) while their class target and the assembly budget both have room.
  *
- * A uri proposed more than once is one item: the first candidate in discovery
- * order wins, and every later claim of that uri is recorded as a
- * `duplicate-uri` drop rather than being charged twice or failing the attempt.
+ * A uri proposed more than once is one item: mandatory context takes precedence
+ * over optional context; otherwise the first candidate wins. Other claims are
+ * recorded as `duplicate-uri` drops rather than charged twice.
  * @param input - policy, published window, candidates, and the materialization time.
  * @returns the plan, or the refusal that stopped it.
  * @throws {TypeError} when a candidate is malformed or the materialization time is missing.
@@ -229,19 +229,23 @@ export function decideContextAdmission(input: ContextAdmissionInput): ContextAdm
   // One item per uri. Two providers may legitimately address the same item —
   // §62 items 25 and 26 put a native and an external memory provider side by
   // side — so a repeated uri is a discovery fact, not a programming error. The
-  // first candidate the pass proposed is the one that counts, whatever class it
-  // claimed: letting a later claim win would make the plan depend on the order
-  // providers happened to answer in.
-  const claimed = new Set<string>()
-  const unique: ContextCandidate[] = []
+  // mandatory claim must survive an optional duplicate, regardless of provider
+  // order; otherwise the pass could silently discard a required contract.
+  const claimed = new Map<string, ContextCandidate>()
   for (const candidate of candidates) {
-    if (claimed.has(candidate.uri)) {
-      dropped.push(dropOf(candidate, 'duplicate-uri'))
+    const earlier = claimed.get(candidate.uri)
+    if (earlier !== undefined) {
+      if (isMandatoryClass(candidate.kind) && !isMandatoryClass(earlier.kind)) {
+        claimed.set(candidate.uri, candidate)
+        dropped.push(dropOf(earlier, 'duplicate-uri'))
+      } else {
+        dropped.push(dropOf(candidate, 'duplicate-uri'))
+      }
       continue
     }
-    claimed.add(candidate.uri)
-    unique.push(candidate)
+    claimed.set(candidate.uri, candidate)
   }
+  const unique = [...claimed.values()]
   const mandatoryCandidates = unique.filter(candidate => isMandatoryClass(candidate.kind))
   const optionalCandidates = unique.filter(candidate => !isMandatoryClass(candidate.kind))
 
@@ -513,6 +517,7 @@ export async function materializeContextSnapshot(input: ContextMaterializationIn
   }
   const items: ContextSnapshotItem[] = []
   let totalTokens = decision.plan.totalTokens
+  let mandatoryTokens = decision.plan.mandatory.reduce((sum, selection) => sum + selection.tokens, 0)
   const bucketUsed: Record<ContextBucket, number> = { workspaceCanon: 0, memory: 0, dependencies: 0 }
   for (const selection of decision.plan.optional) {
     if (selection.bucket !== undefined) bucketUsed[selection.bucket] += selection.tokens
@@ -559,6 +564,16 @@ export async function materializeContextSnapshot(input: ContextMaterializationIn
     }
     const tokens = body.estimatedTokens ?? item.tokens
     totalTokens += tokens - item.tokens
+    if (item.mandatory) {
+      mandatoryTokens += tokens - item.tokens
+      if (mandatoryTokens > decision.plan.budget.mandatory) {
+        return refuse(
+          'materialized-overflow',
+          `dsh-mywork: the body of "${item.uri}" puts mandatory context at ${mandatoryTokens}, past its ceiling of ${decision.plan.budget.mandatory}`,
+          { budget: decision.plan.budget, requiredTokens: mandatoryTokens, limitTokens: decision.plan.budget.mandatory },
+        )
+      }
+    }
     if (totalTokens > decision.plan.budget.assembly) {
       return refuse(
         'materialized-overflow',
@@ -1148,7 +1163,8 @@ function requireCandidate(candidate: unknown): ContextCandidate {
  *
  * A repeated uri is deliberately **not** an error here: two providers may
  * address the same item, and {@link decideContextAdmission} resolves that by
- * keeping the first candidate and recording the rest as drops.
+ * keeping mandatory context ahead of optional duplicates, then the first
+ * candidate, and recording the rest as drops.
  */
 function requireCandidates(candidates: unknown): readonly ContextCandidate[] {
   if (!Array.isArray(candidates)) {

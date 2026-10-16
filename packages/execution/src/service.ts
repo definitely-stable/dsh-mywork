@@ -75,7 +75,7 @@ import { appendAuditEntry, putArtifact } from '@dsh-mywork/evidence'
 import type { MyWorkStore, MyWorkTransaction } from '@dsh-mywork/storage'
 
 import { ExecutionError } from './errors.ts'
-import { EVIDENCE_ID_SHAPE, evidenceIdentifier } from './evidence-id.ts'
+import { EVIDENCE_ID_SHAPE, evidenceIdentifier } from '@dsh-mywork/evidence'
 import {
   advanceIntent,
   allocateFence,

@@ -179,6 +179,18 @@ test('the pre-check leaves a closed gate to the routing, which owns the deferral
   assert.equal(launch.entries().length, 0, 'the routing records the deferral, not the launch')
 })
 
+test('the pre-check resolves the named agent when identities share a blueprint', async () => {
+  const { launch } = launchWith({ agents: async () => [
+    agent({ identity: { id: 'other-agent' }, blueprint: { id: 'BP-1' } }),
+    agent(),
+  ] })
+  assert.deepEqual(await launch.precheck(decision()), { ok: true })
+  const missing = await launch.precheck(decision({ agentId: 'undeclared' }))
+  assert.equal(missing.ok, false, 'another identity with the same blueprint cannot stand in for an absent agent')
+  const changed = await launch.precheck(decision({ blueprintId: 'BP-other' }))
+  assert.equal(changed.ok, false, 'the identity must still declare the blueprint the decision named')
+})
+
 test('the surface counts what happened and evicts the oldest record, visibly', async () => {
   const { launch } = launchWith({ admitting: () => false })
   const capacity = controller.ATTEMPT_LAUNCH_CAPACITY

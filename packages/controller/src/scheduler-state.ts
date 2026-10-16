@@ -20,12 +20,15 @@
  */
 
 import type {
+  AgentId,
   CatalogSnapshot,
   SchedulerAgent,
+  SchedulerCapacityReservation,
   SchedulerInstanceObservation,
   SchedulerWorkspaceState,
   Task,
   TaskGraphPort,
+  TaskId,
 } from '@dsh-mywork/contracts'
 import type {
   SchedulerObservation,
@@ -79,6 +82,13 @@ export interface SchedulerStateProjectionDeps {
   readonly catalog: SchedulerCatalogObservationSource
   /** Runtime sources already composed by their owning slices. */
   readonly sources?: Partial<SchedulerStateProjectionSources>
+  /** Durable owner of an existing successor, before policy checks its capacity. */
+  readonly workerAgentId?: (taskId: TaskId) => AgentId | undefined
+  /** Capacity of executing launches, resolved against this snapshot's identities and instances. */
+  readonly reservations?: (
+    agents: readonly SchedulerAgent[],
+    instances: readonly SchedulerInstanceObservation[],
+  ) => readonly SchedulerCapacityReservation[]
 }
 
 /** Scheduler state port with an explicit composition diagnostic. */
@@ -138,12 +148,16 @@ export function createSchedulerStateProjection(
       ])
 
       return Object.freeze({
-        workers,
+        workers: Object.freeze(workers.map(candidate => {
+          const agentId = deps.workerAgentId?.(candidate.task.id)
+          return agentId === undefined ? candidate : Object.freeze({ ...candidate, agentId })
+        })),
         reviews,
         instances,
         agents,
         workspaces,
         catalog,
+        ...(deps.reservations === undefined ? {} : { reservations: snapshotData(deps.reservations(agents, instances)) }),
       })
     },
   })

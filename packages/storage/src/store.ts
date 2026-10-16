@@ -21,7 +21,7 @@ import {
 } from './migrations.ts'
 import { createOutboxReader, createOutboxWriter, type OutboxReader, type OutboxWriter } from './outbox.ts'
 import { isThenable } from './payload.ts'
-import { openSqlite, withTransaction, type SqlExecutor, type SqliteConnection, type SqlReader } from './sql.ts'
+import { openSqlite, withTransaction, type SqlExecutor, type SqliteConnection, type SqlReader, type SqlValue } from './sql.ts'
 
 /** Milliseconds a writer waits for the database lock before reporting it busy. */
 export const DEFAULT_BUSY_TIMEOUT_MS = 5_000
@@ -63,8 +63,10 @@ export interface MyWorkStore {
    * connection: no `BEGIN` is issued, so a read takes no write lock, and on the
    * WAL journal every store of this build opens with — {@link openStore} refuses
    * a database that will not switch — it neither blocks a writer nor waits for
-   * one. The surface cannot write: `run` and `exec` are not on it, the object is
-   * frozen, so a JavaScript caller without a compiler cannot reach them either.
+   * one. Each statement runs with SQLite's `query_only` guard, including
+   * `get`/`all` statements with `RETURNING`, so it cannot mutate database data.
+   * SQL is trusted internal input; this is not a sandbox for connection pragmas
+   * or filesystem operations such as `ATTACH`.
    * It is the same connection, not a second one: one owner, one lifecycle,
    * `close()` closes it, and reading inside an open {@link MyWorkStore.transaction}
    * is allowed — that read runs on the transaction's connection and therefore
@@ -158,10 +160,8 @@ class SqliteStore implements MyWorkStore {
   /**
    * The read-only surface {@link SqliteStore.read} hands out.
    *
-   * Built once, from the connection's own `get`/`all` (which are plain functions
-   * closing over the database, so extracting them is safe), and frozen: a caller
-   * gets two statements and no way to reach `run`, `exec`, or `close` — not even
-   * from JavaScript, where the type is not enforced.
+   * Built once and frozen; each retained statement still applies the database's
+   * read-only guard rather than trusting which statement method was called.
    */
   private readonly readSurface: SqlReader
   private open = true
@@ -172,7 +172,10 @@ class SqliteStore implements MyWorkStore {
     this.clock = clock
     this.outboxReader = createOutboxReader(connection)
     this.inboxReader = createInboxReader(connection)
-    this.readSurface = Object.freeze({ get: connection.get, all: connection.all })
+    this.readSurface = Object.freeze({
+      get: (sql: string, ...params: SqlValue[]) => this.readStatement(() => connection.get(sql, ...params)),
+      all: (sql: string, ...params: SqlValue[]) => this.readStatement(() => connection.all(sql, ...params)),
+    })
   }
 
   get path(): string {
@@ -244,6 +247,18 @@ class SqliteStore implements MyWorkStore {
     }
     this.connection.close()
     this.open = false
+  }
+
+  /** Guard each statement so an escaped reader cannot write outside read(). */
+  private readStatement<T>(body: () => T): T {
+    this.assertOpen()
+    const queryOnly = this.connection.get('PRAGMA query_only')?.['query_only']
+    this.connection.exec('PRAGMA query_only = ON')
+    try {
+      return body()
+    } finally {
+      this.connection.exec(`PRAGMA query_only = ${queryOnly === 1 ? 'ON' : 'OFF'}`)
+    }
   }
 
   /** Every entry point checks this, so a closed store is never half-usable. */

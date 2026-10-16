@@ -242,7 +242,7 @@ test('a controller database that cannot be opened refuses the activation and lea
     'leadership was acquired and given back; no store and no admission followed',
   )
   assert.deepEqual(app.shutdownTrace.map(entry => entry.step), ['admission', 'settle', 'release'])
-  assert.equal(await readLeaseRow(home), undefined, 'a successor is not blocked by a failed activation')
+  assert.equal((await readLeaseRow(home)).leaseUntil, 0, 'a successor is not blocked by a failed activation')
 })
 
 test('a refused activation can be retried and leaks no handle', async () => {
@@ -302,5 +302,58 @@ test('disposal closes admission, waits for the work in flight, and releases the 
     'the lease is held through the settle step and released by the last one',
   )
   assert.equal(app.store, undefined, 'the stores are closed by the release step')
-  assert.equal(await readLeaseRow(home), undefined, 'and the scope is free for a successor')
+  assert.equal((await readLeaseRow(home)).leaseUntil, 0, 'and the scope is free for a successor')
+})
+
+test('shutdown renews leadership until work longer than the lease finishes', async () => {
+  const home = tempHome()
+  const clock = new adapterTesting.FakeClock(1_000)
+  const app = appAt(home, clock, { instanceId: 'draining', leaseMs: 3_000 })
+  await app.start()
+  const heartbeat = app.heartbeat
+  let finish
+  app.trackWork(new Promise(resolve => { finish = resolve }))
+  const stopping = app.stop()
+  try {
+    await drain()
+    for (let round = 0; round < 6; round += 1) {
+      await clock.advance(1_000)
+      await drain()
+    }
+    const successor = appAt(home, clock, { instanceId: 'waiting', leaseMs: 3_000 })
+    await successor.start()
+    assert.equal(successor.admitting, false, 'a successor must wait while the old work is still running')
+    assert.equal(app.lease.holdsLease(), true)
+    assert.equal(heartbeat.running, true)
+    assert.equal(app.admitting, false, 'renewing leadership must not reopen admission')
+  } finally {
+    finish()
+    await stopping
+  }
+  assert.equal(heartbeat.running, false, 'the heartbeat stops when the lease can be released')
+  assert.equal((await readLeaseRow(home)).leaseUntil, 0)
+})
+
+test('a failed subsystem release still stops the shutdown heartbeat', async () => {
+  const home = tempHome()
+  const clock = new adapterTesting.FakeClock(1_000)
+  const app = appAt(home, clock, { instanceId: 'release-fixture' })
+  await app.start()
+  const runtime = controller.createControllerRuntime({
+    deployment: app.deployment, clock, scopeId: 'failed-release', instanceId: 'failed-release',
+    processId: process.pid, leaseMs: 3_000, leases: lease.createLeaseStore(app.registry),
+    storage: { registry: app.registry, openController: () => app.store, close: () => undefined },
+    reconcile: () => ({ operations: 0, leases: 0 }),
+    release: () => { throw new Error('subsystem release failed') },
+  })
+  await runtime.activate()
+  const heartbeat = runtime.heartbeat
+  try {
+    await assert.rejects(runtime.shutdown())
+    assert.equal(heartbeat.running, false, 'a failed shutdown must not retain leadership indefinitely')
+  } finally {
+    await heartbeat.stop()
+    await runtime.lifecycle.dispose()
+    await app.stop()
+  }
 })

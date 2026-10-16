@@ -178,7 +178,7 @@ test('a failed reconcile leaves the controller inactive and gives the lease back
     ['lease', 'stores'],
     'the failure happened in the reconcile step, after leadership and after the stores opened',
   )
-  assert.equal(await readLeaseRow(home), undefined, 'a failed reconcile does not keep the scope')
+  assert.equal((await readLeaseRow(home)).leaseUntil, 0, 'a failed reconcile does not keep the scope')
   assert.deepEqual(app.shutdownTrace.map(entry => entry.step), ['admission', 'settle', 'release'])
 })
 

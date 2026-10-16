@@ -26,12 +26,13 @@
  */
 
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 
-import { adapterTesting, contracts, meta, repoRoot } from './lib/fixtures.mjs'
+import { adapterTesting, contracts, evidence, meta, repoRoot, storage } from './lib/fixtures.mjs'
 
 const controllerEntry = join(repoRoot, 'packages', 'controller', 'lib', 'index.js')
 if (!existsSync(controllerEntry)) {
@@ -430,4 +431,125 @@ test('resume cannot re-assert a workspace this process never saw', async () => {
 test('a port without a runtime is refused instead of answering nothing', () => {
   assert.throws(() => controller.createAttemptRunPort({}), TypeError)
   assert.throws(() => controller.createAttemptRunPort({ runtime: {} }), TypeError)
+})
+
+test('a started run whose checkpoint cannot be saved is cancelled and never reported completed', async () => {
+  const fake = fakeRuntime()
+  let stopped = 0
+  fake.runtime.stop = async () => { stopped += 1 }
+  const port = controller.createAttemptRunPort({
+    runtime: fake.runtime,
+    checkpoints: { load: () => undefined, save: () => { throw new Error('checkpoint write refused') } },
+  })
+  const result = await port.run(runRequest(), meta())
+  assert.equal(result.value.outcome, 'failed')
+  assert.match(result.value.reason, /checkpoint write refused/)
+  assert.equal(stopped, 1, 'a run without a durable handle must not continue untracked')
+  const duplicate = await port.run(runRequest(), meta())
+  assert.equal(duplicate.ok, false, 'a failed checkpoint does not authorize a second session')
+  assert.equal(duplicate.error.code, 'TASK_CONFLICT')
+  assert.equal(fake.starts.length, 1)
+})
+
+test('concurrent starts of one run call the owner only once', async () => {
+  const fake = fakeRuntime()
+  const start = fake.runtime.start
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  fake.runtime.start = async (...args) => {
+    const handle = await start(...args)
+    await gate
+    return handle
+  }
+  const port = controller.createAttemptRunPort({ runtime: fake.runtime })
+  const first = port.run(runRequest(), meta())
+  let second
+  try {
+    await flush()
+    second = port.run(runRequest(), meta())
+    await flush()
+    assert.equal(fake.starts.length, 1)
+    release()
+    const result = await second
+    assert.equal(result.ok, false)
+    assert.equal(result.error.code, 'TASK_CONFLICT')
+  } finally {
+    release()
+    await Promise.allSettled([first, second])
+  }
+})
+
+test('a rebuilt port restores the exact started session from SQLite before status and resume', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-mywork-run-checkpoint-'))
+  const path = join(directory, 'state.sqlite')
+  let store = await storage.openStore({ path, migrations: controller.MYWORK_DATABASE_MIGRATIONS })
+  const clock = new adapterTesting.FakeClock(1_000)
+  const fake = fakeRuntime()
+  let working = true
+  let detached = false
+  const resume = fake.runtime.resume
+  fake.runtime.resume = async (...args) => { detached = false; return resume(...args) }
+  fake.runtime.status = async handle => {
+    if (detached) throw refusal('completion cannot be read before adoption', 'unavailable')
+    return { ...handle, running: working }
+  }
+  const checkpoints = () => controller.createAttemptRunCheckpointStore(() => store, clock)
+  const request = runRequest()
+  const abort = new AbortController()
+  try {
+    store.transaction(tx => tx.run(
+      'INSERT INTO attempt (attempt_id, task_id, workspace_id, agent_id, state, revision, fence, controller_epoch, lease_expires_at, operation_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      request.attemptId, 'T-1', 'W-1', 'Neo-1', 'running', 1, 1, 1, 90_000, 'op-1', 1_000,
+    ))
+    let first = controller.createAttemptRunPort({ runtime: fake.runtime, clock, checkpoints: checkpoints() })
+    const pending = first.run(request, meta(), { signal: abort.signal })
+    await flush()
+    assert.equal(store.read(reader => reader.get("SELECT count(*) AS count FROM artifacts WHERE kind = 'checkpoint'")).count, 1)
+    abort.abort()
+    await pending
+    first = undefined
+    store.close()
+    store = await storage.openStore({ path, migrations: controller.MYWORK_DATABASE_MIGRATIONS })
+    detached = true
+    const restored = controller.createAttemptRunPort({ runtime: fake.runtime, clock, checkpoints: checkpoints() })
+    const status = await restored.status(request.runId, meta())
+    assert.equal(status.ok, true, 'status must adopt the saved session before consulting a detached owner')
+    assert.equal(status.value.running, true, 'restoration does not manufacture completion')
+    assert.equal(status.value.sessionId, 'session-fake-1')
+    assert.deepEqual(fake.resumes[0].request, {
+      runId: request.runId, sessionId: 'session-fake-1', workspacePath: request.worktree.path, scope: request.scope,
+    })
+    const duplicate = await restored.run(request, meta())
+    assert.equal(duplicate.ok, false)
+    assert.equal(duplicate.error.code, 'TASK_CONFLICT')
+    const wrongScope = await restored.resume(resumeRequest(undefined, { scope: { agentPreset: 'other' } }), meta())
+    assert.equal(wrongScope.ok, false)
+    assert.equal(wrongScope.error.code, 'TASK_CONFLICT')
+    assert.equal(fake.resumes.length, 1, 'a scope contradiction never reaches the owner')
+    working = false
+    const completed = await restored.resume(resumeRequest(), meta())
+    assert.equal(completed.value.outcome, 'completed')
+    assert.equal(completed.value.sessionId, 'session-fake-1')
+    assert.equal(fake.starts.length, 1, 'restoration never starts a replacement session')
+    assert.equal(fake.resumes[1].request.workspacePath, request.worktree.path)
+    const unknown = await restored.status('missing-checkpoint', meta())
+    assert.equal(unknown.ok, false)
+    assert.equal(unknown.error.code, 'SESSION_NOT_FOUND')
+    const badRun = 'invalid-checkpoint'
+    store.transaction(tx => evidence.putArtifact(tx, {
+      artifactId: evidence.evidenceIdentifier(`attempt-run-checkpoint:${badRun}`), kind: 'checkpoint',
+      workspaceId: 'W-1', attemptId: request.attemptId, correlationId: 'checkpoint-test', contentType: 'application/json',
+      bytes: new TextEncoder().encode(JSON.stringify({ schema: 'mywork.attempt-run-checkpoint/v1',
+        handle: { runId: badRun, sessionId: 'session-fake-1' }, workspacePath: request.worktree.path,
+        attemptId: request.attemptId, scope: { agentPreset: 'worker', permission: 'invalid-policy' } })),
+    }, clock.now()))
+    const corrupt = await restored.status(badRun, meta())
+    assert.equal(corrupt.ok, false)
+    assert.equal(corrupt.error.code, 'ADAPTER_UNAVAILABLE')
+    assert.equal(fake.resumes.length, 2, 'an invalid stored scope never reaches the owner')
+  } finally {
+    abort.abort()
+    store.close()
+    rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
 })

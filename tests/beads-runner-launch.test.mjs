@@ -47,6 +47,21 @@ test('an injected launch is spawned with the interpreter, the entry, and no shel
   assert.equal(resolve(seen.cwd), resolve(repoRoot))
 })
 
+test('an early backend refusal survives a closed stdin pipe', async () => {
+  const runner = beads.createProcessRunner({
+    launch: {
+      command: process.execPath,
+      args: ['-e', 'process.stderr.write("batch refused\\n"); process.exit(13)'],
+      shell: false,
+    },
+    timeoutMs: 20_000,
+  })
+  const result = await runner.run({ args: [], cwd: dir, stdin: 'x'.repeat(8 * 1024 * 1024) })
+
+  assert.equal(result.code, 13)
+  assert.equal(result.stderr, 'batch refused')
+})
+
 test('the default runner resolves the seam itself and starts a real bd', { skip: !probe.available }, async () => {
   const runner = beads.createProcessRunner({ timeoutMs: 20_000 })
   const result = await runner.run({ args: ['version'], cwd: repoRoot })

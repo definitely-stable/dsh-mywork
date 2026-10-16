@@ -175,6 +175,8 @@ function deliveryFake(options = {}) {
       if (session === undefined) return undefined
       return {
         session: { id: sessionId },
+        // This fake admits directly into the driver and has no pending inbox input.
+        inbox: { hasPending: false },
         // A registry whose agents never declare the field answers with the field
         // absent, not with an invented "idle".
         ...(session.status === undefined ? {} : { status: session.status }),

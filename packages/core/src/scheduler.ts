@@ -51,6 +51,7 @@ import {
   type RoleId,
   type SchedulerAdmission,
   type SchedulerAgent,
+  type SchedulerCapacityReservation,
   type SchedulerDeferral,
   type SchedulerInstanceObservation,
   type SchedulerLimits,
@@ -209,14 +210,26 @@ function refusalOf(candidate: string, catalog: CatalogSnapshot): RouteRefusal | 
 export function countSchedulerOccupancy(
   instances: readonly SchedulerInstanceObservation[],
   policy: SchedulerPolicy,
+  reservations: readonly SchedulerCapacityReservation[] = [],
 ): SchedulerOccupancy {
   if (!Array.isArray(instances)) throw new TypeError('dsh-mywork: scheduler instances must be an array')
+  if (!Array.isArray(reservations)) throw new TypeError('dsh-mywork: scheduler reservations must be an array')
   const pools: Record<string, number> = {}
   const roles: Record<RoleId, number> = {}
   const workspaces: Record<WorkspaceId, WorkspaceOccupancy> = {}
   let activeAttempts = 0
   let llmCalls = 0
   let heavyTools = 0
+  function chargeCapacity(held: Pick<SchedulerInstanceObservation, 'pool' | 'roleId' | 'workspaceId'>): void {
+    pools[held.pool] = (pools[held.pool] ?? 0) + 1
+    roles[held.roleId] = (roles[held.roleId] ?? 0) + 1
+    const current = workspaces[held.workspaceId] ?? { workers: 0, reviewers: 0 }
+    if (held.pool === policy.workerPool) {
+      workspaces[held.workspaceId] = { workers: current.workers + 1, reviewers: current.reviewers }
+    } else if (held.pool === policy.reviewerPool) {
+      workspaces[held.workspaceId] = { workers: current.workers, reviewers: current.reviewers + 1 }
+    }
+  }
   for (const instance of instances) {
     requireObject(instance, 'scheduler instance observation')
     const charge = RESOURCE_STATE_CHARGES[requireResourceState(instance.resource)]
@@ -224,14 +237,17 @@ export function countSchedulerOccupancy(
     if (charge.heavyToolSlot) heavyTools += 1
     if (!charge.poolSlot) continue
     if (charge.activeAttempt) activeAttempts += 1
-    pools[instance.pool] = (pools[instance.pool] ?? 0) + 1
-    roles[instance.roleId] = (roles[instance.roleId] ?? 0) + 1
-    const current = workspaces[instance.workspaceId] ?? { workers: 0, reviewers: 0 }
-    if (instance.pool === policy.workerPool) {
-      workspaces[instance.workspaceId] = { workers: current.workers + 1, reviewers: current.reviewers }
-    } else if (instance.pool === policy.reviewerPool) {
-      workspaces[instance.workspaceId] = { workers: current.workers, reviewers: current.reviewers + 1 }
+    chargeCapacity(instance)
+  }
+  for (const reservation of reservations) {
+    requireObject(reservation, 'scheduler capacity reservation')
+    for (const field of ['attemptId', 'agentId', 'pool', 'roleId', 'workspaceId'] as const) {
+      if (typeof reservation[field] !== 'string' || reservation[field].trim() === '') {
+        throw new TypeError(`dsh-mywork: scheduler reservation "${field}" must be a non-empty identifier`)
+      }
     }
+    activeAttempts += 1
+    chargeCapacity(reservation)
   }
   return Object.freeze({
     activeAttempts,
@@ -265,6 +281,7 @@ interface PendingWork {
   readonly kind: SchedulerWorkKind
   readonly workspaceId: WorkspaceId
   readonly taskId: TaskId
+  readonly agentId?: AgentId
   readonly reviewId?: string
   readonly readySince: EpochMs
   readonly rank: SchedulerRank
@@ -303,7 +320,7 @@ interface PlannedCharge {
 export function planSchedulerTick(input: SchedulerTickInput): SchedulerPlan {
   const tick = requireTickInput(input)
   const { nowMs, policy, limits } = tick
-  const occupancy = countSchedulerOccupancy(tick.instances, policy)
+  const occupancy = countSchedulerOccupancy(tick.instances, policy, tick.reservations)
   const workspaces = new Map<WorkspaceId, SchedulerWorkspaceState>()
   for (const workspace of tick.workspaces) workspaces.set(workspace.workspaceId, workspace)
 
@@ -407,6 +424,7 @@ function workerWork(tick: SchedulerTickInput, nowMs: EpochMs): readonly PendingW
       kind: 'worker',
       workspaceId: candidate.task.workspaceId,
       taskId: candidate.task.id,
+      ...(candidate.agentId === undefined ? {} : { agentId: candidate.agentId }),
       readySince: candidate.readySince,
       rank: schedulerRank({
         ...(candidate.task.priority === undefined ? {} : { priority: candidate.task.priority }),
@@ -465,6 +483,7 @@ function chooseAgent(
   const pool = kind === 'worker' ? tick.policy.workerPool : tick.policy.reviewerPool
   const candidates = tick.agents
     .filter(candidate => candidate.blueprint.pool === pool)
+    .filter(candidate => item.agentId === undefined || candidate.identity.id === item.agentId)
     .sort((left, right) => compareIds(left.identity.id, right.identity.id))
   if (candidates.length === 0) return { reason: 'no-agent', scopes: Object.freeze([]) }
 

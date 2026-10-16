@@ -5,8 +5,13 @@ MyWork — плагин для DeepSeek Harness (DSH), который ведёт
 review, память и доска. Текущая реализация охватывает foundation и execution
 pipeline этапов 0–4: durable state, planner/scheduler policies, worker, verification
 gates, независимый review и integrator уже реализованы как отдельные runtime
-компоненты. Автономная цепочка scheduler → worker → review → integrator и
-транспорт данных для web-панели ещё не замкнуты end-to-end.
+компоненты. Цепочка scheduler → worker → review → integrator проверяется на
+runtime-композиции; реальный запуск попыток включается явно через `attemptRuntime`.
+Транспорт данных для web-панели относится к следующему этапу.
+
+Ревью перед этапом 5 от 2026-10-15: [.work/plan-v0.3/evidence/pre-stage5-review-2026-10-15.md](.work/plan-v0.3/evidence/pre-stage5-review-2026-10-15.md).
+Там зафиксированы исправления, регрессионные проверки и оставшиеся границы
+приёмки. Этап 5 выполняется отдельно по мастер-плану.
 
 План и рабочие материалы лежат в отслеживаемом Git каталоге `.work/`:
 архитектура, план исполнения, карточки задач и отчёты. С 2026-10-03 корпус

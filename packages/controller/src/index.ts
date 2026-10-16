@@ -53,7 +53,7 @@ import {
   mountDshRuntime,
   resolveDshAgentLiveness,
 } from './dsh-session.ts'
-import { createAttemptRunPort } from './attempt-run.ts'
+import { createAttemptRunCheckpointStore, createAttemptRunPort, type AttemptRunCheckpointStore } from './attempt-run.ts'
 import { createMyWorkApplication } from './app.ts'
 
 /** The composition root and the database schema it owns, as this package's surface. */
@@ -343,6 +343,9 @@ export {
 export {
   ATTEMPT_RUN_POLL_MS,
   createAttemptRunPort,
+  createAttemptRunCheckpointStore,
+  type AttemptRunCheckpoint,
+  type AttemptRunCheckpointStore,
   type AttemptRunPortOptions,
 } from './attempt-run.ts'
 /** The production frozen-context port of one attempt (§21.7). */
@@ -529,7 +532,7 @@ export function attemptRuntimeEnabled(config?: Config): boolean {
  * @param clock - the time source of this mount.
  * @returns the attempt runtime port.
  */
-export function liveAttemptRuntime(adapters: MyWorkAdapters<undefined>, clock: ClockPort): AttemptRunPort {
+export function liveAttemptRuntime(adapters: MyWorkAdapters<undefined>, clock: ClockPort, checkpoints?: AttemptRunCheckpointStore): AttemptRunPort {
   const runtime = new Proxy({} as AgentRuntimePort, {
     get(_target, property) {
       return async (...args: unknown[]): Promise<unknown> => {
@@ -544,7 +547,7 @@ export function liveAttemptRuntime(adapters: MyWorkAdapters<undefined>, clock: C
       }
     },
   })
-  return createAttemptRunPort({ runtime, clock })
+  return createAttemptRunPort({ runtime, clock, ...(checkpoints === undefined ? {} : { checkpoints }) })
 }
 
 /**
@@ -573,7 +576,9 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   // Step 6: the one seam this row owns is the runtime of an attempt. The switch is
   // read here, before the application exists, and its default is off — a profile
   // that says nothing gets no session and no model call.
-  const liveRun = attemptRuntimeEnabled(config) ? liveAttemptRuntime(adapters, clock) : undefined
+  const liveRun = attemptRuntimeEnabled(config)
+    ? liveAttemptRuntime(adapters, clock, createAttemptRunCheckpointStore(() => app.store, clock))
+    : undefined
   // Step 7 / `R-68`: the gate sets this deployment declared. The reader is the
   // runner's own, so a malformed declaration is refused with the same vocabulary
   // the port refuses a malformed request with — and a profile typo fails the

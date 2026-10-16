@@ -531,6 +531,146 @@ async function runOneAttempt(clock, name, answers = {}) {
   return { app, fakes, graph }
 }
 
+test('an in-flight run holds workspace capacity across scheduler ticks and releases it on completion', async () => {
+  const clock = new adapterTesting.FakeClock(START_MS)
+  const home = await preparedHome(clock, 'capacity-setup')
+  const setup = appAt(home, clock, { instanceId: 'capacity-limits' })
+  await setup.start()
+  setup.store.transaction(tx => tx.run(
+    `UPDATE ${controller.TEAM_WORKSPACE_TABLE} SET limits = ? WHERE workspace_id = ?`,
+    JSON.stringify({ maxWorkers: 1 }), WORKSPACE_ID,
+  ))
+  await setup.stop()
+  const tasks = new Map(['T-1', 'T-2'].map(id => [id, {
+    id, workspaceId: WORKSPACE_ID, title: id, description: 'Do the work', state: 'ready', revision: 1, dependsOn: [],
+  }]))
+  const graph = taskGraphFixture()
+  graph.port.ready = async () => [...tasks.values()].filter(task => task.state === 'ready').map(task => ({ id: task.id }))
+  graph.port.get = async id => ({ ...tasks.get(id) })
+  graph.port.transition = async command => {
+    const task = tasks.get(command.id)
+    task.state = command.to
+    task.revision += 1
+    return { ...task }
+  }
+  graph.port.bindAttempt = async command => {
+    const task = tasks.get(command.id)
+    task.activeAttemptId = command.attemptId
+    task.revision += 1
+    return { ...task }
+  }
+  const fakes = createAttemptFakes({ worktreeRoot: join(home, 'worktrees') })
+  const runs = []
+  let finish
+  const gate = new Promise(resolve => { finish = resolve })
+  const run = { ...fakes.run, async run(request, meta, options) {
+    runs.push(request.attemptId)
+    await gate
+    return fakes.run.run(request, meta, options)
+  } }
+  const app = appAt(home, clock, {
+    instanceId: 'capacity-running', adapters: gateAdapters(graph),
+    agentLiveness: { isLive: () => true, liveSessions: () => ['session-attempt-1'] },
+    ...pipeline(fakes), attemptRun: run,
+  })
+  try {
+    await app.start()
+    await waitFor(() => runs.length === 1, 'the first run')
+    assert.deepEqual(app.instances.read(), [], 'the running session has no completed-run binding yet')
+    const blocked = await app.scheduler.reconcile()
+    assert.equal(runs.length, 1, 'the second tick must not start a second run')
+    assert.equal(blocked.occupancy.activeAttempts, 1)
+    assert.equal(blocked.occupancy.llmCalls, 0)
+    assert.deepEqual(blocked.deferrals.map(entry => entry.reason), ['workspace-capacity'])
+    const meta = { operationId: 'capacity-binding', correlationId: 'capacity-binding' }
+    assert.equal(app.instanceBindings.bind({
+      sessionId: 'session-attempt-1', attemptId: runs[0], agentId: 'Neo-1', workspaceId: WORKSPACE_ID,
+      resource: 'model-active', producer: 'attempt-run', meta,
+    }).ok, true)
+    const observed = await app.scheduler.reconcile()
+    assert.equal(observed.occupancy.activeAttempts, 1, 'a charged binding replaces the reservation')
+    assert.equal(observed.occupancy.llmCalls, 1)
+    app.instanceBindings.transition({ sessionId: 'session-attempt-1', resource: 'idle', producer: 'instance-lifecycle', meta })
+    const idle = await app.scheduler.reconcile()
+    assert.equal(idle.occupancy.activeAttempts, 1, 'an idle binding does not erase the executing launch reservation')
+    app.store.transaction(tx => tx.run(`DELETE FROM ${controller.TEAM_AGENT_TABLE} WHERE agent_id = ?`, 'Neo-1'))
+    await assert.rejects(app.scheduler.reconcile(), /no declared identity|no declared identity declares/)
+    const agent = workerAgent()
+    app.store.transaction(tx => tx.run(
+      `INSERT INTO ${controller.TEAM_AGENT_TABLE} (agent_id, identity, role, blueprint) VALUES (?, ?, ?, ?)`,
+      agent.identity.id, JSON.stringify(agent.identity), JSON.stringify(agent.role), JSON.stringify(agent.blueprint),
+    ))
+    finish()
+    await waitFor(() => app.attempts.entries().length === 1, 'the first settlement')
+    const next = await app.scheduler.reconcile()
+    await waitFor(() => runs.length === 2, 'the next run after capacity was released')
+    assert.equal(next.occupancy.activeAttempts, 0)
+  } finally {
+    finish()
+    await app.stop()
+  }
+})
+
+test('reject continuation charges the registered worker role before admitting its successor', async () => {
+  const clock = new adapterTesting.FakeClock(START_MS)
+  const home = await preparedHome(clock, 'continuation-capacity-setup')
+  const graph = taskGraphFixture()
+  let ready = false
+  let occupied = true
+  graph.port.ready = async () => ready ? [{ id: 'T-1' }] : []
+  const fakes = createAttemptFakes({ worktreeRoot: join(home, 'worktrees') })
+  const app = appAt(home, clock, {
+    instanceId: 'continuation-capacity', adapters: gateAdapters(graph), ...pipeline(fakes),
+    schedulerStateSources: {
+      ...workerSources(),
+      instances: { read: () => occupied ? [{
+        instanceId: 'busy-backend', agentId: 'Neo-1', pool: 'workers', roleId: 'backend-developer',
+        workspaceId: WORKSPACE_ID, resource: 'waiting-external',
+      }] : [] },
+    },
+  })
+  try {
+    await app.start()
+    const owner = workerAgent()
+    const other = structuredClone(owner)
+    Object.assign(other.identity, { id: 'Alpha', name: 'Alpha', roleId: 'other-role', blueprintId: 'other-blueprint' })
+    other.role.id = 'other-role'
+    Object.assign(other.blueprint, { id: 'other-blueprint', roleId: 'other-role' })
+    app.store.transaction(tx => {
+      tx.run(
+        `INSERT INTO ${controller.TEAM_AGENT_TABLE} (agent_id, identity, role, blueprint) VALUES (?, ?, ?, ?)`,
+        other.identity.id, JSON.stringify(other.identity), JSON.stringify(other.role), JSON.stringify(other.blueprint),
+      )
+      tx.run(`UPDATE ${controller.TEAM_WORKSPACE_TABLE} SET roles = ? WHERE workspace_id = ?`,
+        JSON.stringify({ 'backend-developer': { maxActive: 1 } }), WORKSPACE_ID)
+      tx.run(`INSERT INTO attempt
+        (attempt_id, task_id, workspace_id, agent_id, state, revision, fence, controller_epoch,
+         lease_expires_at, operation_id, created_at, settled_at)
+        VALUES (?, ?, ?, ?, 'created', 1, 1, ?, ?, ?, ?, NULL)`,
+        'reject-successor', 'T-1', WORKSPACE_ID, owner.identity.id, app.lease.heldEpoch,
+        START_MS + 60_000, 'review-reject:R-capacity', START_MS)
+    })
+    ready = true
+    const blocked = await app.scheduler.reconcile()
+    assert.equal(blocked.admissions.length, 0, 'another role cannot lend its capacity to the registered worker')
+    assert.deepEqual(blocked.deferrals.map(entry => entry.reason), ['role-capacity'])
+    occupied = false
+    app.store.transaction(tx => tx.run(`DELETE FROM ${controller.TEAM_AGENT_TABLE} WHERE agent_id = ?`, owner.identity.id))
+    const missing = await app.scheduler.reconcile()
+    assert.equal(missing.admissions.length, 0, 'an unavailable owner cannot be replaced by another identity')
+    assert.deepEqual(missing.deferrals.map(entry => entry.reason), ['no-agent'])
+    app.store.transaction(tx => tx.run(
+      `INSERT INTO ${controller.TEAM_AGENT_TABLE} (agent_id, identity, role, blueprint) VALUES (?, ?, ?, ?)`,
+      owner.identity.id, JSON.stringify(owner.identity), JSON.stringify(owner.role), JSON.stringify(owner.blueprint),
+    ))
+    const admitted = await app.scheduler.reconcile()
+    assert.deepEqual(admitted.admissions.map(entry => entry.agentId), [owner.identity.id])
+    assert.equal(admitted.occupancy.activeAttempts, 0, 'an unlaunched successor does not reserve itself')
+  } finally {
+    await app.stop()
+  }
+})
+
 test('one decision runs one attempt through claim → prepare → materialize → run → settle', async () => {
   assertScratchHome()
   const clock = new adapterTesting.FakeClock(START_MS)

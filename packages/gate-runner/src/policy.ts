@@ -162,12 +162,12 @@ const DECLARATION_META: OperationMeta = Object.freeze({
 })
 
 /**
- * Characters a shell acts on. They are refused in a `command` because the
+ * Characters a shell acts on. They are refused in a bare `command` because the
  * runner spawns an executable and an argument vector with `shell: false`
  * (`./runner.ts`): a declaration that asks for a pipe, a redirect, a glob, an
  * expansion, or a substitution is asking for something that will never happen.
- * Control characters are included, and tabs, newlines, and carriage returns are
- * caught with the other whitespace below.
+ * In an absolute executable path punctuation is literal; control characters
+ * are refused in every command.
  */
 const SHELL_METACHARACTERS = /[|&;<>$`*?~\u0000-\u001f\u007f]/
 
@@ -377,8 +377,8 @@ function checkGate(value: unknown, at: string, ids: Set<string>): Checked<GateSp
  * Read the executable of one gate.
  *
  * The command reaches the runner as the file `execFile` is asked to start, so
- * it has to be one token: no shell metacharacter, and no whitespace unless the
- * whole string is an absolute path.
+ * it has to be one token: no shell metacharacter or whitespace unless the whole
+ * string is an absolute path, and no control characters in either form.
  * @param value - the declared command.
  * @param at - path of the field inside the declaration.
  */
@@ -386,7 +386,7 @@ function checkCommand(value: unknown, at: string): Checked<string> {
   const text = checkNonBlankString(value, at, 'one executable to run')
   if (!text.ok) return text
   const command = text.value
-  if (SHELL_METACHARACTERS.test(command)) {
+  if (/[\u0000-\u001f\u007f]/.test(command) || (!isPathLike(command) && SHELL_METACHARACTERS.test(command))) {
     return refuse(
       at,
       'shell-string',

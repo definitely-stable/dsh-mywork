@@ -19,7 +19,7 @@
  * @module
  */
 
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 
 import {
   AUDIT_SCHEMA,
@@ -66,7 +66,7 @@ import {
   validatePlanMutation,
   verifyPlanIntegrity,
 } from '@dsh-mywork/core'
-import { appendAuditEntry, putArtifact } from '@dsh-mywork/evidence'
+import { appendAuditEntry, evidenceIdentifier, putArtifact } from '@dsh-mywork/evidence'
 import type { MyWorkStore, MyWorkTransaction } from '@dsh-mywork/storage'
 
 import { PlanError } from './errors.ts'
@@ -303,72 +303,6 @@ function canonicalIntent(intent: PlanMutationIntent): string {
   return JSON.stringify(walk({ ...intent, command: { ...intent.command, meta } }))
 }
 
-/** Longest identifier the evidence store accepts (`packages/evidence/src/metadata.ts:39-40`). */
-const EVIDENCE_ID_LIMIT = 64
-
-/** Shape of a caller-owned identifier, as the evidence store reads it. */
-const EVIDENCE_ID_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/
-
-/** Characters of the readable head a folded identity keeps. */
-const FOLDED_HEAD_LENGTH = 12
-
-/** Hex characters of the digest a folded identity carries. */
-const FOLDED_DIGEST_LENGTH = 32
-
-/** Head used when the first characters of the composition are not usable at all. */
-const FOLDED_HEAD_FALLBACK = 'evidence'
-
-/**
- * The identity an evidence row is written under, folded into what the store accepts.
- *
- * The store caps identifiers at {@link EVIDENCE_ID_LIMIT} characters and refuses
- * anything outside {@link EVIDENCE_ID_SHAPE}, so a composition this layer builds from
- * a caller's operation id is not automatically one the store takes: the settlement
- * alone appends 35 characters on the artifact line and up to 52 on the audit line of
- * the recovery branch, and the two gate lines append 14 and 11. A composition that
- * already satisfies both is returned **byte for byte**, so every identity this layer
- * minted before the derivation existed keeps its exact value; a longer one is folded
- * to a readable head plus a digest of the **full** composition.
- *
- * **Each line is folded by its own full composition, never by the operation id.** The
- * overheads differ by line — 35 against 52 — so one folded operation id reused by both
- * lines would change bytes on operations that are inside the budget today: an
- * artifact composition of 35 + n is accepted up to n = 29, while the audit composition
- * of the same settlement is already refused from n = 13, and the two gate lines flip
- * at 51 and 54. Folding on the operation id would fold all four together and silently
- * rename the evidence of every operation between those anchors.
- *
- * The digest is taken over the whole composition rather than over the head, because
- * the head is exactly what two operations sharing a prefix have in common: folding on
- * the head would merge two facts into one identity, and the store's unique audit id
- * would answer `appended: false` for the second instead of recording it.
- *
- * The postcondition is checked here rather than trusted: a fold that produced an
- * identity the store refuses is a defect in this function, not a refusal the caller
- * can act on, so it throws here instead of letting the value fail several frames later
- * inside a transaction that then rolls back — which is exactly the failure mode this
- * function exists to remove.
- * @param composed - the identity as composed by the caller.
- * @throws {PlanError} `invalid-input` when the folded identity is not one the store accepts.
- */
-function boundedEvidenceId(composed: string): string {
-  if (composed.length <= EVIDENCE_ID_LIMIT && EVIDENCE_ID_SHAPE.test(composed)) return composed
-  const replaced = [...composed.slice(0, FOLDED_HEAD_LENGTH)]
-    .map(character => (/[A-Za-z0-9._:-]/.test(character) ? character : '-'))
-    .join('')
-  const head = replaced === '' || !/^[A-Za-z0-9]/.test(replaced) ? FOLDED_HEAD_FALLBACK : replaced
-  const digest = createHash('sha256').update(composed).digest('hex').slice(0, FOLDED_DIGEST_LENGTH)
-  const folded = `${head}-${digest}`
-  if (folded.length > EVIDENCE_ID_LIMIT || !EVIDENCE_ID_SHAPE.test(folded)) {
-    throw new PlanError(
-      'invalid-input',
-      `dsh-mywork: the identity composed from "${composed.length}" characters cannot be folded into one the evidence store accepts`,
-      { details: { composed: composed.length, folded: folded.length } },
-    )
-  }
-  return folded
-}
-
 /**
  * Build the planner over one store and one task graph.
  * @param deps - store, task graph, and clock.
@@ -468,12 +402,12 @@ export function createPlanner(deps: PlannerDeps): Planner {
     // Identity carries the verification reading and a unique suffix, so every
     // settlement attempt keeps its own immutable evidence: a first recovery and
     // the resume that finishes the plan are two different facts, and neither may
-    // overwrite the other (§32, §34). Both lines pass through {@link boundedEvidenceId}
+    // overwrite the other (§32, §34). Both lines pass through {@link evidenceIdentifier}
     // by their **own** full composition: their overheads differ (35 against 52), so a
     // value folded once from the operation id would rename evidence whose composition
     // the store accepts today.
     const stamp = `${report.checkedAt}-${randomUUID().slice(0, 8)}`
-    const artifactId = boundedEvidenceId(`plan-${record.operationId}-report-${stamp}`)
+    const artifactId = evidenceIdentifier(`plan-${record.operationId}-report-${stamp}`)
     putArtifact(
       tx,
       {
@@ -488,7 +422,7 @@ export function createPlanner(deps: PlannerDeps): Planner {
     )
     appendAuditEntry(tx, {
       schema: AUDIT_SCHEMA,
-      auditId: boundedEvidenceId(`plan-${record.operationId}-${type}-${stamp}`),
+      auditId: evidenceIdentifier(`plan-${record.operationId}-${type}-${stamp}`),
       type,
       workspaceId: record.workspaceId,
       correlationId: record.correlationId,
@@ -1063,7 +997,7 @@ export function createPlanner(deps: PlannerDeps): Planner {
       insertGateDecision(tx, record)
       appendAuditEntry(tx, {
         schema: AUDIT_SCHEMA,
-        auditId: boundedEvidenceId(`audit-${record.decisionId}`),
+        auditId: evidenceIdentifier(`audit-${record.decisionId}`),
         type: 'gate.decided',
         workspaceId: record.workspaceId,
         correlationId: meta.correlationId,
@@ -1681,7 +1615,7 @@ export function createPlanner(deps: PlannerDeps): Planner {
       // identities built from it are bounded by their own full compositions, which have
       // different budgets (14 against 11 characters of overhead).
       const decisionId = `gate-${meta.operationId}`
-      const artifactId = boundedEvidenceId(`artifact-${decisionId}`)
+      const artifactId = evidenceIdentifier(`artifact-${decisionId}`)
       const record: BlockerResolutionDecision = Object.freeze({
         decisionId,
         workspaceId: request.workspaceId,

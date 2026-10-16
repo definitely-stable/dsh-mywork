@@ -906,18 +906,16 @@ const POISON_TASKS = Object.freeze(['T-life-a', 'T-life-b', 'T-life-poison'])
 const POISON_TASK = 'T-life-poison'
 
 /**
- * The poison: a shape-valid correlation id one character past the store's limit.
+ * The poison: a correlation id containing a forbidden slash.
  *
  * `claim_intent.correlation_id` is `TEXT NOT NULL` with no CHECK
  * (`packages/execution/src/schema.ts:90`), so the durable row accepts it. The
  * evidence validator does not: `validateAuditEntry` reads the field with
- * `readId` (`packages/evidence/src/metadata.ts:106-113`, limit 64 at `:40`), so
+ * `readId`, which refuses the slash even though domain references have no length cap, so
  * the first `record(...)` this saga reaches throws `EvidenceError
- * code=invalid-input`. Length is the *only* thing wrong with the value — the
- * shape passes `ID_PATTERN` — which is what makes "65 characters", and not "a
- * malformed value", the named cause.
+ * code=invalid-input`. The malformed shape is the named cause.
  */
-const POISON_CORRELATION = 'corr-'.repeat(13)
+const POISON_CORRELATION = 'invalid/correlation'
 
 /**
  * A task graph with several tasks, whose `claim` really holds the task.
@@ -1084,8 +1082,7 @@ test('an activation survives one poisoned intent and still settles the healthy o
   assert.equal(before.liveAttempts, 3, 'each saga holds a live attempt, inside its lease window')
   const poisonedRow = before.intents.find(row => row.operation_id === `op-${POISON_TASK}`)
   assert.equal(poisonedRow.correlation_id, POISON_CORRELATION, 'the poison is durable before the activation')
-  assert.equal(POISON_CORRELATION.length, 65, 'and it is exactly one character past the evidence limit')
-  assert.equal(poisonedRow.correlation_id.length, 65)
+  assert.match(POISON_CORRELATION, /\//, 'the poison contains a forbidden identifier character')
   for (const taskId of ['T-life-a', 'T-life-b']) {
     assert.equal(
       before.intents.find(row => row.operation_id === `op-${taskId}`).correlation_id,

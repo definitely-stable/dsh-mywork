@@ -407,6 +407,19 @@ test('a duplicated mandatory claim does not double-charge the ceiling', () => {
   assert.deepEqual(decision.plan.dropped.map(drop => drop.reason), ['duplicate-uri'])
 })
 
+test('an optional duplicate cannot discard mandatory context in either provider order', () => {
+  const optional = item({ uri: 'policy:rules', kind: 'raw-evidence', source: 'untrusted' })
+  const mandatory = item({ uri: 'policy:rules', kind: 'policy', source: 'canon', trust: 'trusted' })
+  for (const candidates of [[optional, mandatory], [mandatory, optional]]) {
+    const decision = core.decideContextAdmission({ contextWindow: WINDOW, nowMs: NOW, candidates })
+    assert.equal(decision.kind, 'admitted')
+    assert.deepEqual(decision.plan.mandatory.map(selection => selection.candidate.source), ['canon'])
+    assert.equal(decision.plan.optional.length, 0)
+    assert.deepEqual(decision.plan.dropped.map(drop => [drop.source, drop.reason]), [['untrusted', 'duplicate-uri']])
+    assert.equal(decision.plan.totalTokens, mandatory.estimatedTokens)
+  }
+})
+
 test('two providers addressing one item are one item, not a crash', async () => {
   const canon = new adapterTesting.FakeContextProvider({
     provider: 'canon',
@@ -719,6 +732,23 @@ test('a body larger than the plan is refused instead of overrunning the budget',
   assert.equal(decision.reason, 'materialized-overflow')
   assert.equal(decision.code, 'CONTEXT_BUDGET_EXCEEDED')
   assert.equal(decision.limitTokens, 47_360)
+})
+
+test('a full mandatory body stays within its own ceiling as well as assembly', async () => {
+  const fake = new adapterTesting.FakeContextProvider({
+    items: [item({
+      uri: 'policy:rules',
+      kind: 'policy',
+      estimatedTokens: 100,
+      body: { mediaType: 'text/plain', text: 'rules', estimatedTokens: 20_000 },
+    })],
+  })
+  const decision = await fabricate([fake], { requestedFullContent: ['policy:rules'] })
+  assert.equal(decision.kind, 'refused')
+  assert.equal(decision.reason, 'materialized-overflow')
+  assert.equal(decision.code, 'CONTEXT_BUDGET_EXCEEDED')
+  assert.equal(decision.limitTokens, WINDOW * contracts.DEFAULT_CONTEXT_POLICY.mandatory.maxFraction)
+  assert.equal(decision.requiredTokens, 20_000)
 })
 
 test('a provider that answers a lower level than requested refuses the snapshot', async () => {

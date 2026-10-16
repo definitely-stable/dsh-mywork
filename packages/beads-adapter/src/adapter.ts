@@ -42,7 +42,6 @@ import {
   type JournalReadResult,
   type PlanMutationCommand,
   type PlanMutationResult,
-  type NewTaskSpec,
   type ReadyTaskQuery,
   type Task,
   type TaskAttemptBindingCommand,
@@ -1022,6 +1021,7 @@ export class BeadsTaskGraphAdapter implements TaskGraphPort {
     const creates = command.create ?? []
     const additions = command.addDependencies ?? []
     const removals = command.removeDependencies ?? []
+    if (creates.length > 0) toGraphApplyPlan(command)
 
     // A cycle is refused before any write, whichever path would run. Edges the
     // same mutation removes are excluded from the graph the check sees: a
@@ -1045,26 +1045,13 @@ export class BeadsTaskGraphAdapter implements TaskGraphPort {
     }
 
     if (canApplyAtomically(command)) {
-      this.requireCapability('graph-apply', 'mutatePlan (atomic composite)')
-      const plan = toGraphApplyPlan(command)
-      // `--graph` takes a FILE, not stdin: `-` is treated as a literal filename
-      // and fails, so the plan is written to a temporary file and removed after.
-      const planPath = await writeTempPlan(this.cwd, plan)
-      try {
-        const result = await this.run(['create', '--graph', planPath, '--json'])
-        if (result.code !== 0) {
-          throw this.failedCommand('create --graph', result.code, result.stderr)
-        }
-        const created = parseGraphApplyOutput(result.stdout, plan)
-        return Object.freeze({
-          mode: 'atomic' as const,
-          created,
-          addedDependencies: Object.freeze([...additions]),
-          removedDependencies: Object.freeze([]),
-        })
-      } finally {
-        await removeTempPlan(planPath)
-      }
+      const created = await this.createPlanTasks(command)
+      return Object.freeze({
+        mode: 'atomic' as const,
+        created,
+        addedDependencies: Object.freeze([...additions]),
+        removedDependencies: Object.freeze([]),
+      })
     }
 
     return this.applyStaged(command)
@@ -1108,7 +1095,15 @@ export class BeadsTaskGraphAdapter implements TaskGraphPort {
     const created: Record<string, TaskId> = {}
     const creates = command.create ?? []
     if (creates.length > 0) {
-      Object.assign(created, await this.createStaged(creates, command.meta.operationId))
+      try {
+        Object.assign(created, await this.createPlanTasks(command))
+      } catch (error) {
+        throw new MyWorkError(
+          'PLAN_MUTATION_RECOVERY',
+          'dsh-mywork: staged task creation failed; the plan needs an operator',
+          { details: { operationId: command.meta.operationId }, cause: error },
+        )
+      }
     }
 
     // Step 4: integrity verification against the graph that actually resulted.
@@ -1160,37 +1155,24 @@ export class BeadsTaskGraphAdapter implements TaskGraphPort {
     }
   }
 
-  /** Create staged tasks one at a time, mapping each key to its new id. */
-  private async createStaged(
-    creates: readonly NewTaskSpec[],
-    operationId: string,
-  ): Promise<Record<string, TaskId>> {
-    const created: Record<string, TaskId> = {}
-    for (const spec of creates) {
-      const args = ['create', '--title', spec.title]
-      if (spec.description !== undefined) args.push('--description', spec.description)
-      if (spec.priority !== undefined) args.push('--priority', String(spec.priority))
-      if (spec.externalRef !== undefined) args.push('--external-ref', spec.externalRef)
-      args.push('--silent')
-      const result = await this.run(args)
+  /** Create the new tasks and their internal edges together, including in staged plans. */
+  private async createPlanTasks(command: PlanMutationCommand): Promise<Readonly<Record<string, TaskId>>> {
+    this.requireCapability('graph-apply', 'mutatePlan (create tasks)')
+    const plan = toGraphApplyPlan(command)
+    const planPath = await writeTempPlan(this.cwd, plan)
+    try {
+      const result = await this.run(['create', '--graph', planPath, '--json'])
       if (result.code !== 0) {
-        throw new MyWorkError(
-          'PLAN_MUTATION_RECOVERY',
-          `dsh-mywork: staged create of "${spec.key}" failed; the plan needs an operator`,
-          { details: { key: spec.key, operationId, exitCode: result.code, stderr: result.stderr.slice(0, 2000) } },
-        )
+        throw this.failedCommand('create --graph', result.code, result.stderr)
       }
-      const id = result.stdout.trim().split(/\r?\n/).pop()?.trim()
-      if (id === undefined || id === '') {
-        throw new MyWorkError(
-          'PLAN_MUTATION_RECOVERY',
-          `dsh-mywork: staged create of "${spec.key}" returned no id`,
-          { details: { key: spec.key, operationId } },
-        )
+      const created = parseGraphApplyOutput(result.stdout, plan)
+      if (plan.nodes.some(node => !Object.hasOwn(created, node.key))) {
+        throw new MyWorkError('ADAPTER_UNAVAILABLE', 'dsh-mywork: create --graph returned an incomplete task mapping')
       }
-      created[spec.key] = id
+      return created
+    } finally {
+      await removeTempPlan(planPath)
     }
-    return created
   }
 }
 

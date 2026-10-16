@@ -894,6 +894,25 @@ test('(h) a second pass settles nothing new and launches no runtime', async () =
 // (i) The mass case: a lapsed lease behind a saga that already ended
 // ---------------------------------------------------------------------------
 
+test('recovery settles a completed saga with a long scheduler operation id', async () => {
+  const { store, clock, saga } = await sagaFixture()
+  try {
+    const operationId = `scheduler-claim:${'t'.repeat(36)}:r12:${'a'.repeat(36)}`
+    unwrap(await saga.claim(claimCommand({ meta: meta({ operationId }) })))
+    const attempt = saga.attemptOf('T-1')
+    lapseLease(clock, attempt)
+    const outcome = await reconcilerFor(saga, clock, { liveness: () => false, epoch: () => 4 }).reconcile()
+    assert.equal(outcome.leases, 1)
+    assert.equal(attemptRows(store, 'T-1')[0].state, 'timed-out')
+    const correlationId = `recovery:${operationId}`
+    assert.ok(correlationId.length > 64)
+    assert.ok(store.transaction(tx => evidence.readAuditLog(tx, { workspaceId: 'W-1' }))
+      .some(row => row.correlationId === correlationId))
+  } finally {
+    store.close()
+  }
+})
+
 test('(i) a lapsed lease behind a completed saga is settled as timed-out, and needs an epoch', async () => {
   assertScratchHome()
   /**
@@ -935,7 +954,8 @@ test('(i) a lapsed lease behind a completed saga is settled as timed-out, and ne
       ['attempt:revoked:agent-gone', 'attempt:refused:CONTRACT_MISMATCH'],
       'the orphan is refused without an exception, and the settlement beside it still ran',
     )
-    assert.equal(outcome.attention.length, 1)
+    assert.equal(outcome.attention.length, 2)
+    assert.equal(outcome.attention[1].reason, 'attempt-recovery-refused')
     assert.equal(outcome.attention[0].reason, 'lease-lost-without-successor')
     assert.ok(contracts.NEEDS_ATTENTION_REASONS.includes(outcome.attention[0].reason))
     assert.match(outcome.attention[0].detail, /settled as timed-out/)

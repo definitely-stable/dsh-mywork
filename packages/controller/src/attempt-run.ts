@@ -26,36 +26,26 @@
  *   `failed` (or `cancelled`, when the owner says the call was cancelled) with the
  *   reason carried, so the worker settles an attempt instead of unwinding on a
  *   thrown string — and no caller has to read a message to branch.
- * - **The port stops at the run boundary.** It never stops the owner, never reads
- *   the session log, and contributes no artifacts: the agent-runtime port exposes
+ * - **The port stops at the run boundary.** It never reads
+ *   the session log, and contributes no run artifacts: the agent-runtime port exposes
  *   no artifact channel (§8 keeps raw session events with the owner, and
  *   `SessionEvent` carries position, type, and time and nothing else), so
  *   `artifactRefs` is the empty list the contract allows rather than a value this
  *   layer invented. Evidence of an attempt is the worker's report and the gates'
  *   verdicts.
  *
- * **How "the turn ended" is decided, and its weak spot.** The port reads
+ * **How "the turn ended" is decided.** The port reads
  * `runtime.status(handle)`, waits {@link ATTEMPT_RUN_POLL_MS} on the injected
  * clock, and repeats; the run is `completed` at the first answer with
- * `running === false`. The platform's answer is roster-level: DSH reports
- * `running` as "a live agent for this session has status `running`"
- * (`packages/api/session-controller/src/list.ts:114`), and a session with no live
- * agent reports `false` (`list.ts:146-153`). So a status read taken while the
- * admitted turn is still queued — a wake latched behind maintenance or an aborted
- * activity (`packages/core/agent-loop/src/agent.ts:214-234`) — reads `false` and
- * the port would call the run `completed` before its first model step. In the
- * ordinary path the phase flips to `running` synchronously inside `prompt`
- * (`agent.ts:225-233`), which is why the window is narrow; it is not zero, and no
- * policy in this step closes it.
+ * `running === false`. The DSH adapter includes pending inbox input in that
+ * answer: a prompt queued behind maintenance is still unfinished work. If the
+ * live inbox cannot be observed, it refuses rather than fabricating completion.
  *
- * **And its second limit.** `resume` must hand the owner the workspace it adopts
- * (`AgentResumeRequest.workspacePath`, `agent-runtime.ts:87-96`), but
- * `AttemptRunResumeRequest` carries no worktree (`attempt-run.ts:96-105`). This
- * port therefore re-asserts the workspace of the run *it* started, and refuses an
- * adoption it cannot place with `SESSION_NOT_FOUND` instead of inventing a path.
- * A deployment that rebuilds a process has to seed the port with the workspace of
- * each attempt it adopts; that seeding is not in this step, and it is named in the
- * report rather than hidden behind a guess.
+ * **Restart identity.** The production composition saves the started handle,
+ * workspace, attempt and scope as immutable checkpoint evidence. A new process
+ * adopts that exact session before reading its status; it never starts a replacement
+ * when a checkpoint is missing. A failed checkpoint write cancels the untracked run.
+ * shortcut: a crash between owner.start and checkpoint persistence needs human orphan recovery; upgrade when the owner supports durable run lookup.
  * @module
  */
 
@@ -64,6 +54,7 @@ import type {
   AgentRuntimeHandle,
   AgentRuntimePort,
   AgentRuntimeStatus,
+  AgentRunScope,
   ArtifactRef,
   AttemptId,
   AttemptRunCallOptions,
@@ -79,7 +70,11 @@ import type {
   Result,
   SessionId,
 } from '@dsh-mywork/contracts'
+import { isDeepStrictEqual } from 'node:util'
+import { HARNESS_POLICIES } from '@dsh-mywork/contracts'
 import { MyWorkError, fail, ok, systemClock } from '@dsh-mywork/core'
+import { evidenceIdentifier, getArtifact, putArtifact } from '@dsh-mywork/evidence'
+import type { MyWorkStore } from '@dsh-mywork/storage'
 
 /**
  * How long the port waits between two reads of the owner's state.
@@ -101,6 +96,8 @@ export interface AttemptRunPortOptions {
    * deterministic fact rather than a sleep.
    */
   readonly clock?: ClockPort
+  /** Durable started handles; a configured store must save successfully before observation begins. */
+  readonly checkpoints?: AttemptRunCheckpointStore
 }
 
 /**
@@ -110,11 +107,82 @@ export interface AttemptRunPortOptions {
  * caller handed to `run`: `AttemptRunResumeRequest` carries no worktree, and the
  * owner refuses an adoption that contradicts the workspace it was created for.
  */
-interface KnownRun {
+export interface AttemptRunCheckpoint {
   /** Handle returned by the owner; what `status` and `resume` are addressed with. */
   readonly handle: AgentRuntimeHandle
   /** Workspace path the run was started with, re-asserted on resume. */
   readonly workspacePath: string
+  readonly attemptId: AttemptId
+  readonly scope: AgentRunScope
+}
+
+/** Persistence of an admitted run; absence never authorizes a replacement session. */
+export interface AttemptRunCheckpointStore {
+  load(runId: string): AttemptRunCheckpoint | undefined
+  save(runId: string, checkpoint: AttemptRunCheckpoint, meta: OperationMeta): void
+}
+
+/** Check checkpoint scope before it is allowed to reconfigure an adopted session. */
+function isRunScope(value: unknown): value is AgentRunScope {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const scope = value as Record<string, unknown>
+  if (typeof scope['agentPreset'] !== 'string' || scope['agentPreset'].trim() === '') return false
+  if (!Object.keys(scope).every(key => ['agentPreset', 'model', 'permission'].includes(key))) return false
+  if (scope['permission'] !== undefined && !(HARNESS_POLICIES as readonly unknown[]).includes(scope['permission'])) return false
+  if (scope['model'] === undefined) return true
+  if (scope['model'] === null || typeof scope['model'] !== 'object' || Array.isArray(scope['model'])) return false
+  const model = scope['model'] as Record<string, unknown>
+  return ['provider', 'model'].every(key => typeof model[key] === 'string' && (model[key] as string).trim() !== '')
+    && (model['reasoningEffort'] === undefined || (typeof model['reasoningEffort'] === 'string' && model['reasoningEffort'].trim() !== ''))
+    && Object.keys(model).every(key => ['provider', 'model', 'reasoningEffort'].includes(key))
+}
+
+/** Store started handles as immutable recovery evidence, using the existing schema. */
+export function createAttemptRunCheckpointStore(
+  resolve: () => MyWorkStore | undefined,
+  clock: ClockPort = systemClock,
+): AttemptRunCheckpointStore {
+  const schema = 'mywork.attempt-run-checkpoint/v1'
+  function store(): MyWorkStore {
+    const opened = resolve()
+    if (opened === undefined) throw new Error('dsh-mywork: attempt-run checkpoint store is not open')
+    return opened
+  }
+  return Object.freeze({
+    load(runId: string): AttemptRunCheckpoint | undefined {
+      return store().transaction(tx => {
+        const artifactId = evidenceIdentifier(`attempt-run-checkpoint:${runId}`)
+        const row = tx.get('SELECT hash FROM artifacts WHERE artifact_id = ?', artifactId)
+        if (row === undefined) return undefined
+        const artifact = getArtifact(tx, { artifactId, hash: String(row['hash']) })
+        const value = JSON.parse(new TextDecoder().decode(artifact.bytes)) as Partial<AttemptRunCheckpoint> & { schema?: string }
+        if (artifact.metadata.kind !== 'checkpoint' || value.schema !== schema || value.handle?.runId !== runId
+          || typeof value.handle.sessionId !== 'string' || value.handle.sessionId.trim() === ''
+          || typeof value.workspacePath !== 'string' || value.workspacePath.trim() === ''
+          || typeof value.attemptId !== 'string' || value.attemptId !== artifact.metadata.attemptId
+          || !isRunScope(value.scope)) {
+          throw new Error(`dsh-mywork: invalid attempt-run checkpoint for "${runId}"`)
+        }
+        return Object.freeze({ handle: Object.freeze(value.handle), workspacePath: value.workspacePath,
+          attemptId: value.attemptId, scope: Object.freeze(value.scope) })
+      })
+    },
+    save(runId: string, checkpoint: AttemptRunCheckpoint, meta: OperationMeta): void {
+      if (checkpoint.handle.runId !== runId || !isRunScope(checkpoint.scope)) {
+        throw new Error(`dsh-mywork: invalid attempt-run checkpoint for "${runId}"`)
+      }
+      store().transaction(tx => {
+        const attempt = tx.get('SELECT workspace_id, task_id FROM attempt WHERE attempt_id = ?', checkpoint.attemptId)
+        if (attempt === undefined) throw new Error(`dsh-mywork: no attempt "${checkpoint.attemptId}" owns the started run`)
+        putArtifact(tx, {
+          artifactId: evidenceIdentifier(`attempt-run-checkpoint:${runId}`), kind: 'checkpoint',
+          workspaceId: String(attempt['workspace_id']), taskId: String(attempt['task_id']),
+          attemptId: checkpoint.attemptId, correlationId: meta.correlationId,
+          contentType: 'application/json', bytes: new TextEncoder().encode(JSON.stringify({ schema, ...checkpoint })),
+        }, clock.now())
+      })
+    },
+  })
 }
 
 /** Every attempt run contributes no artifact of its own; one frozen empty list serves them all. */
@@ -203,9 +271,14 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
     throw new TypeError('dsh-mywork: the attempt-run port needs a runtime with resume(request) and status(handle)')
   }
   const owner = runtime as AgentRuntimePort
+  if (options.checkpoints !== undefined && (typeof options.checkpoints?.load !== 'function' || typeof options.checkpoints.save !== 'function')) {
+    throw new TypeError('dsh-mywork: an attempt checkpoint store needs load() and save()')
+  }
   const clock = options.clock ?? systemClock
   /** Runs this process started, by the identifier the owner answered with. */
-  const known = new Map<string, KnownRun>()
+  const known = new Map<string, AttemptRunCheckpoint>()
+  const starting = new Set<string>()
+  const find = (runId: string): AttemptRunCheckpoint | undefined => known.get(runId) ?? options.checkpoints?.load(runId)
 
   /**
    * One outcome value, with only the fields the run actually has.
@@ -335,22 +408,43 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
       if (aborted(signal)) {
         return ok(cancelledOf({ runId: request.runId, attemptId: request.attemptId }), meta)
       }
-      let handle: AgentRuntimeHandle
-      try {
-        handle = await owner.start(
-          {
-            runId: request.runId,
-            workspacePath: request.worktree.path,
-            prompt: request.prompt,
-            scope: request.scope,
-          },
-          callOptions(signal),
-        )
-      } catch (error) {
-        return ok(faultOf({ runId: request.runId, attemptId: request.attemptId, error, signal }), meta)
+      if (starting.has(request.runId)) {
+        return fail(new MyWorkError('TASK_CONFLICT', `dsh-mywork: run "${request.runId}" is already starting`), meta)
       }
-      known.set(handle.runId, { handle, workspacePath: request.worktree.path })
-      return await awaitTurnEnd(handle, request.attemptId, meta, signal)
+      starting.add(request.runId)
+      try {
+        let handle: AgentRuntimeHandle
+        try {
+          if (find(request.runId) !== undefined) {
+            return fail(new MyWorkError('TASK_CONFLICT', `dsh-mywork: run "${request.runId}" already has a started handle; resume it instead`), meta)
+          }
+          handle = await owner.start(
+            {
+              runId: request.runId,
+              workspacePath: request.worktree.path,
+              prompt: request.prompt,
+              scope: request.scope,
+            },
+            callOptions(signal),
+          )
+        } catch (error) {
+          return ok(faultOf({ runId: request.runId, attemptId: request.attemptId, error, signal }), meta)
+        }
+        const checkpoint = structuredClone({ handle, workspacePath: request.worktree.path, attemptId: request.attemptId, scope: request.scope })
+        // Retain the started identity even when persistence or cancellation fails; it must never start twice.
+        known.set(request.runId, checkpoint)
+        try {
+          options.checkpoints?.save(handle.runId, checkpoint, meta)
+        } catch (error) {
+          let reason = `attempt-run checkpoint failed: ${describe(error)}`
+          try { await owner.stop(handle) } catch (stopError) { reason += `; cancelling the untracked run failed: ${describe(stopError)}` }
+          return ok(outcomeOf({ runId: handle.runId, attemptId: request.attemptId, sessionId: handle.sessionId,
+            outcome: 'failed', reason }), meta)
+        }
+        return await awaitTurnEnd(handle, request.attemptId, meta, signal)
+      } finally {
+        starting.delete(request.runId)
+      }
     },
 
     async resume(
@@ -362,13 +456,20 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
       if (aborted(signal)) {
         return ok(cancelledOf({ runId: request.runId, attemptId: request.attemptId }), meta)
       }
-      const placed = known.get(request.runId)
+      let placed: AttemptRunCheckpoint | undefined
+      try { placed = find(request.runId) } catch (error) {
+        return fail(new MyWorkError('ADAPTER_UNAVAILABLE', describe(error)), meta)
+      }
       if (placed === undefined) {
         return unknownRun(
           request.runId,
           `has no workspace in this process, so session "${request.sessionId}" cannot be adopted`,
           meta,
         )
+      }
+      if (placed.attemptId !== request.attemptId || placed.handle.sessionId !== request.sessionId
+        || !isDeepStrictEqual(placed.scope, request.scope)) {
+        return fail(new MyWorkError('TASK_CONFLICT', 'dsh-mywork: the resume request contradicts its started checkpoint'), meta)
       }
       let handle: AgentRuntimeHandle
       try {
@@ -387,7 +488,7 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
           meta,
         )
       }
-      known.set(handle.runId, { handle, workspacePath: placed.workspacePath })
+      known.set(handle.runId, { ...placed, handle })
       return await awaitTurnEnd(handle, request.attemptId, meta, signal)
     },
 
@@ -396,12 +497,22 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
       meta: OperationMeta,
       call: AttemptRunCallOptions = {},
     ): Promise<Result<AttemptRunStatus>> {
-      const placed = known.get(runId)
+      let placed: AttemptRunCheckpoint | undefined
+      try { placed = find(runId) } catch (error) {
+        return fail(new MyWorkError('ADAPTER_UNAVAILABLE', describe(error)), meta)
+      }
       if (placed === undefined) {
         return unknownRun(runId, 'was not started by this port, so its session cannot be read', meta)
       }
       let observed: AgentRuntimeStatus
       try {
+        if (!known.has(runId)) {
+          // The roster cannot classify a detached session; adopt the durable handle before asking it.
+          const handle = await owner.resume({ runId, sessionId: placed.handle.sessionId,
+            workspacePath: placed.workspacePath, scope: placed.scope }, callOptions(call.signal))
+          placed = { ...placed, handle }
+          known.set(runId, placed)
+        }
         observed = await owner.status(placed.handle, callOptions(call.signal))
       } catch (error) {
         return fail(

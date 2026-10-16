@@ -55,6 +55,8 @@ export {
   type MarkArtifactForDeletionInput,
 } from './artifacts.ts'
 export { appendAuditEntry, readAttemptActivity, readAuditLog, type AttemptActivity, type AuditAppendResult, type AuditQuery } from './audit.ts'
+export { evidenceIdentifier } from './identifier.ts'
+export { EVIDENCE_ID_SHAPE } from './metadata.ts'
 export {
   createArtifactStore,
   createAuditLog,

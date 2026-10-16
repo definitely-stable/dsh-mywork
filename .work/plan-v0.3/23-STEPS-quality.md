@@ -271,12 +271,12 @@ Q-47 (матрица приёмки) — после всего, что попа�
 #### Q-10 · Аддитивные правки каталогов: `human-decision-pending`, `gate.asked`, `attention?`
 - **Карточка:** MW-030 · **Усилие:** S · **Риск:** низкий (одно ожидаемое падение теста) · **Откат:** revert
 - **Цель:** «ждём человека» отличимо от «человек пропустил SLA», и открытие гейта аудируется симметрично закрытию.
-- **Файлы:** Modify `packages/contracts/src/board.ts` (`NEEDS_ATTENTION_REASONS` + `'human-decision-pending'`; `BoardPlacement.attention?: { reason; originState; decisionId? }` — **согласовать с `plan-surface`**), Modify `packages/contracts/src/audit.ts` (`AUDIT_EVENT_TYPES` + `'gate.asked'`), Modify `tests/board.test.mjs:603-612` (ожидание 7 → 8, с пояснением), Create `tests/attention-catalogue.test.mjs`
+- **Файлы:** Modify `packages/contracts/src/board.ts` (`NEEDS_ATTENTION_REASONS` + `'human-decision-pending'`; `BoardPlacement.attention?: { reason; originState; decisionId? }` — **согласовать с `plan-surface`**), Modify `packages/contracts/src/audit.ts` (`AUDIT_EVENT_TYPES` + `'gate.asked'`), Modify `tests/board.test.mjs` (аддитивная проверка относительно текущего каталога, без исторического фиксированного числа), Create `tests/attention-catalogue.test.mjs`
 - **Шаги:**
-  1. Тест (падающий): `NEEDS_ATTENTION_REASONS` содержит 8 значений, включая `'human-decision-pending'` и по-прежнему `'human-gate-deadline-exceeded'`.
+  1. Тест (падающий): `NEEDS_ATTENTION_REASONS` сохраняет все текущие значения в прежнем порядке и добавляет ровно одно новое — `'human-decision-pending'`; проверяются уникальность и сохранение `'human-gate-deadline-exceeded'`.
      Команда: `node --test --test-isolation=none tests/attention-catalogue.test.mjs` → FAIL.
-  2. Тест (падающий): `AUDIT_EVENT_TYPES` содержит `'gate.asked'`; сохранённые 16 значений не переименованы.
-  3. Реализация: три аддитивные правки; тест `tests/board.test.mjs:603-612` обновляется **в этом же коммите** (иначе «зелёный» прогон врёт).
+  2. Тест (падающий): `AUDIT_EVENT_TYPES` содержит `'gate.asked'`; все текущие значения сохранены в прежнем порядке и не переименованы.
+  3. Реализация: три аддитивные правки; тест `tests/board.test.mjs` обновляется **в этом же коммите** (иначе «зелёный» прогон врёт).
   4. Команда: `node --test --test-isolation=none tests/attention-catalogue.test.mjs tests/board.test.mjs` → `fail 0`.
 - **Гейт:** оба файла тестов зелёные; в отчёте — перечисление новых значений.
 - **Риски:** `BoardPlacement` — территория surface; если surface вносит то же поле сам, шаг ограничивается двумя каталогами (+ примечание).

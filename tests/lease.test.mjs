@@ -278,7 +278,8 @@ test('release by the right instance is refused if the epoch is stale', async () 
 
     // The epoch it actually holds does release it.
     assert.equal(port.release({ scopeId: 'local', instanceId: 'controller-a', epoch: oldEpoch + 1 }), true)
-    assert.equal(port.read('local'), undefined)
+    assert.equal(port.read('local').leaseUntil, 0)
+    assert.equal(port.holdsLeadership('local', 'controller-a', oldEpoch + 1, clock.now()), false)
   } finally {
     store.close()
   }
@@ -372,12 +373,31 @@ test('release gives leadership up, and the next controller starts a new epoch', 
     const port = lease.createLeaseStore(store)
     const first = port.acquire({ scopeId: 'local', instanceId: 'controller-a', processId: 1, now: clock.now(), leaseMs: 5_000 })
     assert.equal(port.release({ scopeId: 'local', instanceId: 'controller-a', epoch: first.lease.epoch }), true)
-    assert.equal(port.read('local'), undefined, 'a released scope has no row')
+    assert.equal(port.read('local').leaseUntil, 0, 'a released scope retains its epoch without leadership')
+    assert.equal(port.release({ scopeId: 'local', instanceId: 'controller-a', epoch: first.lease.epoch }), false)
 
     const second = port.acquire({ scopeId: 'local', instanceId: 'controller-b', processId: 2, now: clock.now(), leaseMs: 5_000 })
     assert.equal(second.outcome, 'acquired')
-    assert.equal(second.lease.epoch, 1, 'the first row of a released scope starts a fresh sequence')
+    assert.equal(second.lease.epoch, first.lease.epoch + 1, 'a release must preserve the epoch sequence')
     assert.equal(second.lease.instanceId, 'controller-b')
+  } finally {
+    store.close()
+  }
+})
+
+test('release and reacquisition by the same instance never revive its old epoch', async () => {
+  const clock = new adapterTesting.FakeClock(1_000)
+  const store = await freshStore(clock)
+  try {
+    const port = lease.createLeaseStore(store)
+    const first = acquireFor(store, 'controller-a', clock)
+    assert.equal(port.release({ scopeId: 'local', instanceId: 'controller-a', epoch: first.lease.epoch }), true)
+    assert.equal(port.holdsLeadership('local', 'controller-a', first.lease.epoch, clock.now()), false)
+    const second = acquireFor(store, 'controller-a', clock)
+    assert.ok(second.lease.epoch > first.lease.epoch)
+    assert.equal(port.holdsLeadership('local', 'controller-a', first.lease.epoch, clock.now()), false)
+    assert.equal(port.release({ scopeId: 'local', instanceId: 'controller-a', epoch: first.lease.epoch }), false)
+    assert.equal(port.holdsLeadership('local', 'controller-a', second.lease.epoch, clock.now()), true)
   } finally {
     store.close()
   }
@@ -640,7 +660,7 @@ test('disposal stops admission, closes the stores, and only then releases the le
       'disposed:admitting=false',
     ])
     assert.equal(instance.info().phase, 'disposed')
-    assert.equal(lease.createLeaseStore(store).read('local'), undefined, 'disposal must give the lease up')
+    assert.equal(lease.createLeaseStore(store).read('local').leaseUntil, 0, 'disposal must give the lease up')
   } finally {
     store.close()
   }
@@ -726,8 +746,8 @@ test('a failed activation gives the lease back instead of blocking a successor',
     await assert.rejects(instance.activate(), /registry database is unavailable/)
 
     assert.equal(
-      lease.createLeaseStore(store).read('local'),
-      undefined,
+      lease.createLeaseStore(store).read('local').leaseUntil,
+      0,
       'leadership without open stores must be handed back, not held until expiry',
     )
 

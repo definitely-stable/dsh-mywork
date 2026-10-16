@@ -115,13 +115,13 @@ test('a stop issued during a start releases everything: no live lease, no open h
   )
 
   // What an operator does next, and the durable half of the same claim: after it,
-  // the lease must be gone from the file and the state directory removable.
+  // the lease must be expired in the file and the state directory removable.
   await app.stop()
   assert.equal(app.store, undefined, 'no store survives the stop')
   assert.equal(app.registry, undefined, 'no registry handle survives the stop')
   assert.equal(app.lease, undefined, 'no lease survives the stop')
   assert.equal(app.admitting, false, 'a stopped controller admits nothing')
-  assert.equal(await liveLease(home), undefined, 'the durable lease row was released')
+  assert.equal((await liveLease(home)).leaseUntil, 0, 'the durable lease row was released')
 
   assert.doesNotThrow(() => {
     rmSync(join(home, 'dsh-mywork', 'state'), { recursive: true, force: true, maxRetries: 2, retryDelay: 100 })
@@ -173,7 +173,7 @@ test('two full cycles over one home compose fresh state each time', async () => 
   assert.notEqual(await liveLease(home), undefined, 'the first leadership holds a durable lease')
   await app.stop()
   assert.equal(app.lease, undefined, 'the first leadership released its lease')
-  assert.equal(await liveLease(home), undefined)
+  assert.equal((await liveLease(home)).leaseUntil, 0)
 
   // A second full cycle over the same home: a start that inherited anything from
   // the first composition would refuse here (a live lease) or read a closed store.

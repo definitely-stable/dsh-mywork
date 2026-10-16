@@ -19,6 +19,7 @@
 import type {
   AgentId,
   AgentInstanceId,
+  AttemptId,
   BlueprintId,
   EpochMs,
   ReviewId,
@@ -309,6 +310,8 @@ export interface SchedulerWorkBudget {
 export interface SchedulerTaskCandidate {
   /** Task as the Task Graph reports it; only `ready` tasks admit an attempt. */
   readonly task: Task
+  /** Owner of an existing successor; absent when the scheduler may choose an identity. */
+  readonly agentId?: AgentId
   /** Clock reading the task reached `ready`; the basis of aging (§16.3). */
   readonly readySince: EpochMs
   /** §30 state of the task. */
@@ -374,6 +377,15 @@ export interface SchedulerWorkspaceState {
   readonly ledgers: readonly BudgetLedger[]
 }
 
+/** Capacity held by a launch whose runtime phase is not observable yet. */
+export interface SchedulerCapacityReservation {
+  readonly attemptId: AttemptId
+  readonly agentId: AgentId
+  readonly pool: string
+  readonly roleId: RoleId
+  readonly workspaceId: WorkspaceId
+}
+
 /** Everything one tick decides against. */
 export interface SchedulerTickInput {
   /** Clock reading of the tick; the only source of time in the decision. */
@@ -386,6 +398,8 @@ export interface SchedulerTickInput {
   readonly reviews: readonly SchedulerReviewCandidate[]
   /** Instances that exist right now. */
   readonly instances: readonly SchedulerInstanceObservation[]
+  /** Whole-run capacity not already charged by an observed instance. */
+  readonly reservations?: readonly SchedulerCapacityReservation[]
   /** Identities work may be assigned to. */
   readonly agents: readonly SchedulerAgent[]
   /** Workspaces the scheduler may fill. */

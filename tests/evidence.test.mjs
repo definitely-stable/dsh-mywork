@@ -106,6 +106,29 @@ function auditEntry(overrides = {}) {
   }
 }
 
+test('evidence preserves long domain references through writes and queries', async () => {
+  const store = await openEvidenceDatabase(tempDir())
+  try {
+    const refs = Object.fromEntries(
+      ['workspaceId', 'correlationId', 'taskId', 'attemptId', 'reviewId', 'causationId']
+        .map(field => [field, `${field}:${'x'.repeat(100)}`]),
+    )
+    const artifacts = evidence.createArtifactStore(store)
+    const written = artifacts.put(artifactRequest(refs))
+    const read = artifacts.get(written.ref)
+    for (const [field, value] of Object.entries(refs)) assert.equal(read.metadata[field], value)
+    const audit = evidence.createAuditLog(store)
+    audit.append(auditEntry({ ...refs, agentId: `agent:${'y'.repeat(100)}`, artifactId: written.ref.artifactId }))
+    const entries = audit.read({ workspaceId: refs.workspaceId })
+    assert.equal(entries.length, 1)
+    for (const [field, value] of Object.entries(refs)) assert.equal(entries[0][field], value)
+    assert.equal(entries[0].agentId, `agent:${'y'.repeat(100)}`)
+    assert.equal(store.transaction(tx => evidence.readAttemptActivity(tx, refs.workspaceId))[0].attemptId, refs.attemptId)
+  } finally {
+    store.close()
+  }
+})
+
 /** SHA-256 computed here, so the store's own helper is never the oracle. */
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex')

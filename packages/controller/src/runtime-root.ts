@@ -328,8 +328,6 @@ export function createControllerRuntime(options: ControllerRuntimeOptions): Cont
     steps: Object.freeze({
       admission: async (): Promise<void> => {
         admissionOpen = false
-        await heartbeat?.stop()
-        heartbeat = undefined
         await options.closeAdmission?.()
       },
       settle: async (): Promise<void> => {
@@ -339,7 +337,13 @@ export function createControllerRuntime(options: ControllerRuntimeOptions): Cont
         await options.settle?.()
       },
       release: async (): Promise<void> => {
-        await options.release?.()
+        try {
+          await options.release?.()
+        } finally {
+          // Work may outlast the lease; renew until its last mutation has settled.
+          await heartbeat?.stop()
+          heartbeat = undefined
+        }
         // The row is given up here, while the registry is still open.
         //
         // `ControllerLifecycle.dispose` closes the stores **before** it releases

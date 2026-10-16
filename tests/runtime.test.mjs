@@ -138,7 +138,10 @@ function fakeDsh(options = {}) {
       if (session === undefined || !attached.has(sessionId)) return undefined
       // The live agent is the platform's own object, and its `status` is the turn
       // state the roster is derived from (`list.ts:114`).
-      return { session: { id: sessionId }, status: session.running ? 'running' : 'idle' }
+      return {
+        session: { id: sessionId }, status: session.running ? 'running' : 'idle',
+        ...(options.inboxUnavailable ? {} : { inbox: { hasPending: session.pending ?? false } }),
+      }
     },
   }
 
@@ -245,8 +248,10 @@ function fakeDsh(options = {}) {
       }
       // The admitted prompt is what opens the turn: `followup` on an idle driver
       // starts one, and `steer` joins the open one (`commands.ts:364-365`).
-      sessions.get(request.sessionId).running = true
-      emit(request.sessionId, 'turn/start')
+      const session = sessions.get(request.sessionId)
+      session.pending = options.queuePrompt === true
+      session.running = !session.pending
+      if (session.running) emit(request.sessionId, 'turn/start')
       return { accepted: true }
     },
 
@@ -297,6 +302,27 @@ function fakeDsh(options = {}) {
 function dshFailure(code, message) {
   return Object.assign(new Error(message), { code })
 }
+
+test('a queued prompt stays running while the roster still reports idle', async () => {
+  const host = fakeDsh({ queuePrompt: true })
+  const runtime = new controller.DshAgentRuntime(host.api)
+  const handle = await runtime.start({ runId: 'queued', workspacePath: '/w', prompt: 'work' })
+  assert.equal(host.sessions.get(handle.sessionId).running, false, 'maintenance has not started the turn')
+  assert.equal((await runtime.status(handle)).running, true, 'pending input is unfinished work')
+  host.sessions.get(handle.sessionId).pending = false
+  host.sessions.get(handle.sessionId).running = true
+  assert.equal((await runtime.status(handle)).running, true)
+  host.sessions.get(handle.sessionId).running = false
+  assert.equal((await runtime.status(handle)).running, false, 'a drained idle agent has completed')
+})
+
+test('idle status without an observable inbox refuses instead of completing the attempt', async () => {
+  const host = fakeDsh({ inboxUnavailable: true })
+  const runtime = new controller.DshAgentRuntime(host.api)
+  const handle = await runtime.start({ runId: 'unknown-inbox', workspacePath: '/w', prompt: 'work' })
+  host.sessions.get(handle.sessionId).running = false
+  await assert.rejects(runtime.status(handle), adapterErrorWith('unavailable'))
+})
 
 test('the §39 agent-runtime suite covers create, resume, stop, status, late event, cancellation, and restart', async () => {
   const host = new adapterTesting.FakeAgentHost()
@@ -506,11 +532,8 @@ test('resume after a process restart re-asserts the scope on the same real sessi
 
   // A rebuilt process: nothing survives but the recorded identity and scope.
   const after = new controller.DshAgentRuntime(dsh.api)
-  assert.deepEqual(await after.status(handle), {
-    runId: 'run-restart',
-    sessionId: handle.sessionId,
-    running: false,
-  }, 'the roster is the truth after a restart, and a detached session reports not running')
+  await assert.rejects(after.status(handle), adapterErrorWith('unavailable'),
+    'a detached session has no observable pending input, so completion is unknown until adoption')
 
   const resumed = await after.resume({
     runId: 'run-restart',

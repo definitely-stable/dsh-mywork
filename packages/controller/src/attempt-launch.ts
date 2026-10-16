@@ -298,6 +298,8 @@ export interface AttemptLaunch {
    *   the same counters as {@link AttemptLaunch.launch}.
    */
   resume(request: AttemptResumeRequest): Promise<AttemptLaunchRecord>
+  /** Attempts currently executing in this process; used to reserve whole-run capacity. */
+  activeAttemptIds(): readonly AttemptId[]
   /** The retained records, oldest first. */
   entries(): readonly AttemptLaunchRecord[]
   /** A frozen snapshot of the counters. */
@@ -404,8 +406,7 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
   async function identityOf(admission: SchedulerAdmission): Promise<SchedulerAgent | undefined> {
     const declared = await declaredAgents()
     if (declared === undefined) return undefined
-    return declared.find(agent => agent.blueprint.id === admission.blueprintId)
-      ?? declared.find(agent => agent.identity.id === admission.agentId)
+    return declared.find(agent => agent.identity.id === admission.agentId && agent.blueprint.id === admission.blueprintId)
   }
 
   /**
@@ -552,6 +553,9 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
   }
 
   return {
+    activeAttemptIds(): readonly AttemptId[] {
+      return Object.freeze([...inFlight])
+    },
     async precheck(admission: SchedulerAdmission): Promise<AttemptLaunchPrecheck> {
       const at = clock.now()
       const base = { at, taskId: admission.taskId }

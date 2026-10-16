@@ -345,7 +345,7 @@ export function createAdapterRegistry<TContext = undefined>(
       return Object.freeze({
         manifest,
         adapter,
-        unregister: (): boolean => take(manifest) !== undefined,
+        unregister: (): boolean => entries.get(key) === entry && take(manifest) !== undefined,
       })
     },
 

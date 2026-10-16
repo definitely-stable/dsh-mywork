@@ -87,12 +87,12 @@ export interface LeaseStorePort {
    */
   heartbeat(request: ControllerAcquireRequest): ControllerLeaseResult
   /**
-   * Read the current row without changing it.
+   * Read the current row without changing it, including a released lease's epoch.
    * @param scopeId - installation scope to read.
    */
   read(scopeId: string): ControllerLease | undefined
   /**
-   * Release the lease this controller holds, if it still holds it.
+   * Release the lease this controller holds, preserving its epoch for reacquisition.
    * @param request - the identity and epoch releasing leadership.
    */
   release(request: ControllerReleaseRequest): boolean

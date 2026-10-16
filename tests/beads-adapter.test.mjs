@@ -1330,6 +1330,27 @@ test('an create-only plan applies as one atomic composite (real bd)', { skip: !H
   assert.deepEqual(child.dependsOn, [rootId])
 })
 
+test('a mixed staged plan preserves dependencies between its new tasks (real bd)', { skip: !HAS_BD }, async () => {
+  const dir = makeRealWorkspace()
+  const existing = createTask(dir, 'existing task')
+  const adapter = new beads.BeadsTaskGraphAdapter({ runner: beads.createProcessRunner(), cwd: dir })
+  const result = await adapter.mutatePlan({
+    baseRevision: 1,
+    meta: meta(),
+    update: [{ id: existing, title: 'Renamed existing task' }],
+    create: [
+      { key: 'child', title: 'Child', dependsOnKeys: ['root'] },
+      { key: 'root', title: 'Root' },
+    ],
+  })
+
+  assert.equal(result.mode, 'staged')
+  assert.deepEqual(await adapter.dependencies(result.created.child), [
+    { from: result.created.child, to: result.created.root, kind: 'blocks' },
+  ])
+  assert.equal((await adapter.get(existing)).title, 'Renamed existing task')
+})
+
 test('a staged plan applies dep remove, which no atomic primitive covers (real bd)', { skip: !HAS_BD }, async () => {
   const dir = makeRealWorkspace()
   const adapter = realAdapter(dir)

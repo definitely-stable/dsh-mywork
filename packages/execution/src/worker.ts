@@ -65,7 +65,7 @@ import type { ArtifactStore } from '@dsh-mywork/evidence'
 import type { MyWorkStore } from '@dsh-mywork/storage'
 
 import { ExecutionError } from './errors.ts'
-import { evidenceIdentifier } from './evidence-id.ts'
+import { evidenceIdentifier } from '@dsh-mywork/evidence'
 import { assertGatesSatisfied, REVIEW_ADMISSION_REFUSAL, type GateAdmission } from './gates-admission.ts'
 import type { ClaimSaga } from './service.ts'
 import { readAttempt, requireCounter, requireObject, requireText } from './store.ts'

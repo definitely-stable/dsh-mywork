@@ -298,17 +298,15 @@ test('a reconnecting client finds the same state and the epoch of the durable ro
   assert.equal(durable.instanceId, 'resident-reconnect')
   assert.equal(durable.epoch, epoch)
 
-  // A controller restart keeps the same external state. The lease row is deleted
-  // by the release (packages/lease/src/lease.ts:253-263), so a released scope
-  // starts a fresh sequence: what must hold is that the epoch is again exactly
-  // the epoch of the row, and that it never moves backwards.
+  // A controller restart keeps the same external state. Release expires the
+  // lease row while preserving its epoch, so reacquisition must advance it.
   await app.stop()
   await app.start()
   const afterRestart = await readLeaseRow(home)
   assert.equal(app.store.path, statePath)
   assert.equal(app.deployment.stateDir, join(home, 'dsh-mywork', 'state'))
   assert.equal(afterRestart.epoch, app.lease.heldEpoch)
-  assert.equal(app.lease.heldEpoch >= epoch, true, 'a failover token never moves backwards')
+  assert.equal(app.lease.heldEpoch > epoch, true, 'a released failover token never becomes current again')
 
   await app.stop()
 })

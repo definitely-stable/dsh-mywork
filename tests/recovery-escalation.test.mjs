@@ -246,8 +246,7 @@ test('R-89: a refused intent is escalated once, and a second activation writes n
   // runtime, it only carries it (`stall.ts:334-338`), so nothing below would
   // reject a value this suite failed to check.
   assert.ok(contracts.NEEDS_ATTENTION_REASONS.includes(REFUSAL_REASON), `${REFUSAL_REASON} must be in the catalogue`)
-  assert.equal(contracts.NEEDS_ATTENTION_REASONS.at(-1), REFUSAL_REASON, 'the value is the appended one')
-  assert.equal(contracts.NEEDS_ATTENTION_REASONS.length, 9, 'the catalogue grew by exactly one value')
+  assert.equal(new Set(contracts.NEEDS_ATTENTION_REASONS).size, contracts.NEEDS_ATTENTION_REASONS.length, 'catalogue entries are unique')
 
   // --- the graph is the acceptance surface, not the attention list ---
   const firstRound = await escalator.escalate(first.attention)
@@ -361,3 +360,43 @@ test('R-89: a throw with no usable code is named claim-threw in the escalation a
   assert.match(outcome.attention[0].detail, /claim-threw/, 'the record carries the same token as the entry')
   assert.equal(Object.hasOwn(outcome.attention[0], 'attemptId'), false)
 })
+
+for (const open of [false, true]) for (const throws of [false, true]) {
+  test(`lease recovery ${open ? 'revokes' : 'settles'} and escalates ${throws ? 'thrown' : 'typed'} refusals`, async () => {
+    const attempts = ['poisoned', 'healthy'].map(name => ({
+      id: `A-${name}`, operationId: `op-${name}`, taskId: `T-${name}`,
+      agentId: 'Neo-1', revision: 1, fence: 1, controllerEpoch: 3, leaseExpiresAt: NOW_MS - 1,
+    }))
+    const settled = []
+    const mutate = async request => {
+      const attemptId = request.authority?.attemptId ?? attempts.find(item => item.operationId === request.operationId).id
+      if (attemptId === 'A-poisoned') {
+        const error = new core.MyWorkError('ADAPTER_UNAVAILABLE', 'backend unavailable')
+        if (throws) throw error
+        return core.fail(error, request.meta ?? meta({ operationId: request.operationId }))
+      }
+      settled.push(attemptId)
+      return { ok: true, value: {} }
+    }
+    const outcome = await execution.createReconciler({
+      clock: new adapterTesting.FakeClock(NOW_MS), workspaceId: WORKSPACE_ID,
+      epoch: () => 4, liveness: () => false,
+      saga: {
+        openIntents: () => open ? attempts.filter(item => !settled.includes(item.id)) : [],
+        liveAttempts: () => attempts, settle: mutate, revoke: mutate,
+        recover: async () => ({ ok: true, value: { state: 'completed' } }),
+      },
+    }).reconcile()
+    assert.equal(outcome.leases, 1)
+    assert.deepEqual(settled, ['A-healthy'])
+    assert.deepEqual(outcome.attention.map(item => [item.taskId, item.reason]), [
+      ['T-poisoned', 'attempt-recovery-refused'], ['T-healthy', 'lease-lost-without-successor'],
+    ])
+    assert.match(outcome.attention[0].detail, /ADAPTER_UNAVAILABLE/)
+    assert.equal(outcome.attention[0].attemptId, 'A-poisoned')
+    assert.ok(contracts.NEEDS_ATTENTION_REASONS.includes('attempt-recovery-refused'))
+    const graph = graphDouble([{ id: 'T-poisoned', state: 'executing', revision: 7 }])
+    assert.equal((await escalatorOver(graph).escalate([outcome.attention[0]]))[0].outcome, 'escalated')
+    assert.equal(graph.commands[0].meta.reason, 'attempt-recovery-refused')
+  })
+}

@@ -353,6 +353,25 @@ test('the worker pool never admits past its §14 ceiling', () => {
   assert.deepEqual(plan.occupancy.pools, {}, 'the occupancy is what the tick read, before its own admissions')
 })
 
+test('an executing attempt reserves capacity without inventing a model or tool phase', () => {
+  const reservation = { attemptId: 'A-1', agentId: 'Neo-1', pool: 'workers', roleId: 'backend-developer', workspaceId: 'W-1' }
+  for (const [limits, reason] of [
+    [{ pools: { workers: { minActive: 0, maxActive: 1 } } }, 'pool-capacity'],
+    [{ limits: { maxWorkers: 1 } }, 'workspace-capacity'],
+    [{ roles: { 'backend-developer': { maxActive: 1 } } }, 'role-capacity'],
+  ]) {
+    const plan = core.planSchedulerTick(tick({
+      agents: [worker()], workers: [ready('T-2')],
+      reservations: [reservation], workspaces: [workspace(limits)],
+    }))
+    assert.deepEqual(reasons(plan), [reason])
+    assert.equal(plan.admissions.length, 0)
+    assert.equal(plan.occupancy.activeAttempts, 1)
+    assert.equal(plan.occupancy.llmCalls, 0)
+    assert.equal(plan.occupancy.heavyTools, 0)
+  }
+})
+
 test('a declared ceiling of zero is a hard stop, not an absent limit', () => {
   const plan = core.planSchedulerTick(tick({
     agents: [worker()],
