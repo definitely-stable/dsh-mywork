@@ -186,10 +186,42 @@ export interface BoardPlacement {
 }
 
 /**
+ * The states a drop may move a card **into** (B-06).
+ *
+ * A closed union, because a rezone is a `TaskState` change and the board may
+ * only perform the changes nobody else owns. Every other state is produced by a
+ * subsystem with checks of its own: `assigned`/`executing` by admission and the
+ * run, the review states and `changes-requested` by the review, `integrating`
+ * and `done` by integration, `failed` and `needs-attention` by the run's
+ * outcome or its recovery, `superseded` by a plan revision. A drop that named
+ * one of those would skip exactly the checks that make the state true.
+ */
+export type RezoneTarget = Extract<TaskState, 'planned' | 'ready' | 'blocked' | 'cancelled'>
+
+/** Every rezone target, in `TASK_STATES` order. */
+export const REZONE_TARGETS: readonly RezoneTarget[] = Object.freeze(['planned', 'ready', 'blocked', 'cancelled'])
+
+/**
+ * Rezone targets that need a stated reason (MW-050): a card parked as
+ * `blocked` or closed as `cancelled` without one leaves the next reader
+ * guessing why. A drop into either without a reason is `REASON_REQUIRED`.
+ */
+export const REASON_REQUIRED_TARGETS: readonly RezoneTarget[] = Object.freeze(['blocked', 'cancelled'])
+
+/** Longest reason a rezone may carry, in UTF-16 code units. */
+export const REZONE_REASON_MAX_LENGTH = 500
+
+/**
  * What a drag-and-drop builds (ADR017). An intent is a *request*, not a write:
  * it is resolved into a MyWork command and may be refused with a typed error.
  */
 export interface DropIntent {
+  /**
+   * Idempotency key of the gesture (B-35). A retry of the same request carries
+   * the same id and is answered with the first outcome; a second gesture is a
+   * new id, and the column revision then refuses a duplicate move.
+   */
+  readonly operationId: string
   /** View the drag happened in. */
   readonly viewId: string
   /** Task being dragged. */
@@ -199,6 +231,13 @@ export interface DropIntent {
   /** Zone the pointer is over. */
   readonly toZone: BoardZone
   /**
+   * State the card must reach, when the person chose one. Required when the
+   * zone (or the lane the UI drew it in) admits more than one legal target:
+   * the resolver never guesses (`TARGET_STATE_REQUIRED`). Its zone must be
+   * `toZone`, or the intent contradicts itself (`CONTRACT_MISMATCH`).
+   */
+  readonly toState?: TaskState
+  /**
    * Card the dragged card is dropped before, or absent when it lands at the end
    * of the zone. Together with `orderKeyOf` this names the insertion point.
    */
@@ -207,6 +246,57 @@ export interface DropIntent {
   readonly afterTaskId?: TaskId
   /** Zone revision the drag observed; a mismatch is `STALE_COLUMN_REVISION`. */
   readonly expectedColumnRevision: Revision
+  /** Why the card moves; required for {@link REASON_REQUIRED_TARGETS}. */
+  readonly reason?: string
+}
+
+/** The two placement commands a drop resolves into (B-06). */
+export type BoardMoveCommand =
+  /** Same zone, same state: only the order key changes. */
+  | 'board.reorder'
+  /** A state change into a {@link RezoneTarget}, placed at the drop point. */
+  | 'board.rezone'
+
+/**
+ * What a board command did (B-14). Returned for a fresh move and, verbatim, for
+ * a retry that carries the same `operationId` — then `replayed` is `true`.
+ */
+export interface BoardMoveResult {
+  /** Idempotency key the move was recorded under. */
+  readonly operationId: string
+  /** Which command the drop resolved into. */
+  readonly command: BoardMoveCommand
+  /** Task that moved. */
+  readonly taskId: TaskId
+  /** State before the move. */
+  readonly fromState: TaskState
+  /** State after the move; equal to `fromState` for a reorder. */
+  readonly toState: TaskState
+  /** Zone the card now renders in. */
+  readonly zone: BoardZone
+  /** Order key the card was written with. */
+  readonly order: string
+  /** Board revision after the move was projected. */
+  readonly boardRevision: Revision
+  /** True when this answer is the recorded outcome of an earlier identical request. */
+  readonly replayed: boolean
+}
+
+/**
+ * The moves a board accepts, as data the UI highlights from (B-35).
+ *
+ * Carried on the snapshot so the UI never re-derives the state machine: a
+ * target outside `rezoneTargets[state]` is not highlighted and cannot be
+ * dropped on. Absent on a snapshot from a board that cannot write (no MyWork
+ * store), which the UI shows as read-only.
+ */
+export interface BoardMoves {
+  /** For each state, the states a drop may move a card in that state to; empty means reorder only. */
+  readonly rezoneTargets: Readonly<Record<TaskState, readonly RezoneTarget[]>>
+  /** Targets a move into needs a reason for. */
+  readonly reasonRequired: readonly RezoneTarget[]
+  /** The zone each target renders in, so a client builds `toZone` without a table of its own. */
+  readonly targetZones: Readonly<Record<RezoneTarget, BoardZone>>
 }
 
 /** Commands a card's controls issue, all of them real domain mutations. */
@@ -225,8 +315,10 @@ export type CardCommand =
   | 'review.request-changes'
   /** Answer a `needs-attention` trigger. */
   | 'task.resolve-attention'
-  /** Reorder or rezone the card; the only command that writes placement. */
-  | 'board.move'
+  /** Move the card inside its zone; writes the order key only. */
+  | 'board.reorder'
+  /** Change the card's state to a {@link RezoneTarget} and place it at the drop point. */
+  | 'board.rezone'
 
 /** Every card command, so the UI can bind controls exhaustively. */
 export const CARD_COMMANDS: readonly CardCommand[] = Object.freeze([
@@ -237,7 +329,8 @@ export const CARD_COMMANDS: readonly CardCommand[] = Object.freeze([
   'review.approve',
   'review.request-changes',
   'task.resolve-attention',
-  'board.move',
+  'board.reorder',
+  'board.rezone',
 ])
 
 /**
@@ -375,6 +468,12 @@ export interface BoardCard extends BoardPlacement {
   readonly epicId?: string
   /** Clock reading the task was completed, for terminal cards. */
   readonly completedAt?: EpochMs
+  /**
+   * The reason given when the card was last moved into its current state on
+   * the board (B-35). MyWork's own record, shown only while the task is still
+   * in the state the reason was given for.
+   */
+  readonly moveReason?: string
 }
 
 /** One zone of a snapshot, with its cards in board order (B-11). */
@@ -409,6 +508,11 @@ export interface BoardSnapshot {
   readonly zones: readonly BoardSnapshotZone[]
   /** What the snapshot could not refresh, when it is `degraded`. */
   readonly degraded?: DegradedProjection
+  /**
+   * The moves this board accepts; absent when it cannot write, in which case
+   * the board is read-only (B-35).
+   */
+  readonly moves?: BoardMoves
   /** Clock reading the snapshot was produced. */
   readonly generatedAt: EpochMs
 }

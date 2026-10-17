@@ -15,6 +15,10 @@
  *
  * The layout follows the panel's width through a container query, with the
  * thresholds of `board/layout.ts`.
+ *
+ * Moves (B-34, B-35) add one visual rule: while a card is dragged, a lane the
+ * server allows is outlined in its own tone and every other lane recedes and
+ * says why. The drag never lights a target the server would refuse.
  * @module
  */
 
@@ -49,6 +53,9 @@ export const BOARD_CSS = `
   --mw-danger: var(--dsw-alias-state-error-primary, crimson);
   --mw-idle: var(--dsw-alias-state-idle-primary, gray);
   --mw-link: var(--dsw-alias-link, LinkText);
+  --mw-primary-fill: var(--dsw-alias-button-primary-fill, CanvasText);
+  --mw-primary-hover: var(--dsw-alias-button-primary-hover, color-mix(in oklab, CanvasText 82%, Canvas));
+  --mw-on-primary: var(--dsw-alias-label-primary-foreground, Canvas);
   --mw-focus-width: var(--dsw-focus-ring-width, 2px);
   --mw-focus-color: var(--dsw-focus-ring-color, var(--mw-accent));
   --mw-radius-sm: var(--dsw-radius-sm, 8px);
@@ -197,20 +204,65 @@ export const BOARD_CSS = `
 }
 .mw-button:hover { background: var(--mw-hover); }
 .mw-button:active { background: var(--mw-pressed); }
+.mw-button[disabled] { cursor: default; opacity: .45; background: var(--mw-surface); }
+.mw-button-primary { border-color: transparent; background: var(--mw-primary-fill); color: var(--mw-on-primary); }
+.mw-button-primary:hover { background: var(--mw-primary-hover); }
+/* A waiting primary button keeps its fill: the plain disabled rule above would
+   put its light label on a light surface and make "Moving…" invisible. */
+.mw-button-primary[disabled], .mw-button-primary[disabled]:hover { background: var(--mw-primary-fill); }
+.mw-icon-button {
+  all: unset;
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--mw-radius-sm);
+  color: var(--mw-text-3);
+}
+.mw-icon-button:hover { background: var(--mw-hover); color: var(--mw-text); }
+
+/* ---- the move answer ------------------------------------------------- */
+.mw-notice {
+  /* Over the lanes, not in their flow: an answer must not shift the cards the
+     person is looking at. Bottom-left, where the sheet (bottom-right) is not. */
+  position: absolute;
+  left: 24px;
+  bottom: 24px;
+  z-index: 6;
+  width: min(440px, calc(100% - 48px));
+  margin: 0;
+  box-shadow: var(--mw-shadow-lift);
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 14px;
+  border-radius: var(--mw-radius-md);
+  border: 0.5px solid color-mix(in oklab, var(--mw-tone) 45%, var(--mw-line-1));
+  background: color-mix(in oklab, var(--mw-tone) 9%, var(--mw-surface));
+  animation: mw-rise var(--mw-normal) var(--mw-ease);
+}
 
 /* ---- lanes ----------------------------------------------------------- */
+/* Each lane is its own vertical scroller under a fixed header: a lane with more
+   cards than fit keeps its background around all of them, and its header never
+   slides over a card. The lanes row scrolls sideways only. */
 .mw-lanes {
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
   grid-template-columns: repeat(var(--mw-lane-count, 7), minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
   gap: 12px;
   padding: 16px 24px 24px;
-  overflow: auto;
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 .mw-lane {
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   border-radius: var(--mw-radius-lg);
@@ -218,8 +270,8 @@ export const BOARD_CSS = `
   border: 0.5px solid var(--mw-line-1);
 }
 .mw-lane-head {
-  position: sticky;
-  top: 0;
+  position: relative;
+  flex: none;
   z-index: 1;
   display: grid;
   grid-template-columns: auto 1fr auto;
@@ -252,7 +304,18 @@ export const BOARD_CSS = `
   background: color-mix(in oklab, var(--mw-tone) 14%, transparent);
 }
 .mw-lane-hint { grid-column: 1 / -1; display: inline-flex; align-items: center; gap: 5px; color: var(--mw-warn-text); font-size: 11.5px; font-weight: 550; }
-.mw-lane-body { display: flex; flex-direction: column; gap: 8px; padding: 2px 10px 12px; }
+.mw-lane-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 10px 12px;
+}
+.mw-lane-body > * { flex: none; }
 .mw-lane-empty {
   margin: 4px 0 0;
   padding: 18px 8px;
@@ -348,6 +411,142 @@ export const BOARD_CSS = `
 .mw-details dt { color: var(--mw-text-3); }
 .mw-details dd { margin: 0; overflow-wrap: anywhere; }
 
+/* ---- moves: drag, drop targets, the sheet ----------------------------- */
+[data-mw-board] { position: relative; }
+.mw-card[draggable="true"] { cursor: grab; }
+.mw-card[draggable="true"]:active { cursor: grabbing; }
+.mw-card-tools { display: inline-flex; align-items: center; gap: 4px; }
+.mw-card-move { opacity: 0; transition: opacity var(--mw-fast) var(--mw-ease); }
+.mw-card:hover .mw-card-move, .mw-card:focus-within .mw-card-move, .mw-card-move:focus-visible { opacity: 1; }
+/* A touch laptop reports a hovering mouse too: any coarse pointer shows the
+   button, at a size a finger can hit. */
+@media (any-hover: none), (pointer: coarse) { .mw-card-move { opacity: 1; min-width: 32px; min-height: 32px; } }
+.mw-card[data-mw-dragging] { opacity: .4; transform: scale(.98); box-shadow: none; }
+.mw-card[data-mw-pending] { opacity: .65; }
+.mw-card[data-mw-pending]::after {
+  content: "";
+  position: absolute;
+  inset: auto 12px 0;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--mw-accent), transparent);
+  background-size: 40% 100%;
+  background-repeat: no-repeat;
+  animation: mw-scan 1.1s var(--mw-ease) infinite;
+}
+.mw-move-reason {
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: var(--mw-radius-sm);
+  background: color-mix(in oklab, var(--mw-tone) 7%, transparent);
+  color: var(--mw-text-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.mw-move-reason-label { margin-right: 6px; color: var(--mw-text-3); font-weight: 600; }
+
+.mw-lane { transition: opacity var(--mw-normal) var(--mw-ease), box-shadow var(--mw-normal) var(--mw-ease), background var(--mw-normal) var(--mw-ease); }
+/* The drop affordance is the host's action colour, not the lane's tone: an
+   idle-toned lane must be as clearly "you can drop here" as a coloured one. */
+.mw-lane[data-mw-drop="legal"] {
+  background: color-mix(in oklab, var(--mw-accent) 7%, var(--mw-fill-quiet));
+  box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--mw-accent) 70%, transparent);
+}
+.mw-lane[data-mw-drop="home"] { box-shadow: inset 0 0 0 1px var(--mw-line-2); }
+.mw-lane[data-mw-drop="refused"] { opacity: .46; }
+.mw-lane[data-mw-drop="refused"] .mw-card { pointer-events: none; }
+.mw-drop-note {
+  grid-column: 1 / -1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 560;
+  color: var(--mw-text-2);
+  animation: mw-rise var(--mw-fast) var(--mw-ease);
+}
+.mw-lane[data-mw-drop="legal"] .mw-drop-note { color: color-mix(in oklab, var(--mw-accent) 80%, var(--mw-text)); }
+/* The gap the card would land in. Its negative margins take back exactly the
+   flex gap it adds, so showing it moves no card. */
+.mw-drop-line {
+  flex: none;
+  height: 3px;
+  margin: -5.5px 6px;
+  border-radius: 2px;
+  background: var(--mw-tone, var(--mw-accent));
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--mw-tone, var(--mw-accent)) 18%, transparent);
+  pointer-events: none;
+}
+.mw-seg[data-mw-drop="legal"] { background: color-mix(in oklab, var(--mw-tone) 14%, transparent); box-shadow: inset 0 0 0 1.5px var(--mw-tone); }
+.mw-seg[data-mw-drop="refused"] { opacity: .45; }
+.mw-sheet-error {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--mw-radius-sm);
+  font-size: 12.5px;
+  color: color-mix(in oklab, var(--mw-danger) 75%, var(--mw-text));
+  background: color-mix(in oklab, var(--mw-danger) 9%, transparent);
+}
+.mw-sheet-error svg { flex: none; margin-top: 2px; }
+
+.mw-sheet {
+  position: absolute;
+  right: 24px;
+  bottom: 24px;
+  z-index: 5;
+  width: min(360px, calc(100% - 32px));
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--mw-radius-lg);
+  background: var(--mw-surface-raised);
+  border: 0.5px solid var(--mw-line-2);
+  box-shadow: var(--mw-shadow-lift);
+  animation: mw-rise var(--mw-normal) var(--mw-ease);
+}
+.mw-sheet-head { display: grid; gap: 3px; }
+.mw-sheet-kicker { display: inline-flex; align-items: center; gap: 6px; color: var(--mw-text-3); font-size: 11.5px; font-weight: 600; }
+.mw-sheet-title { margin: 0; font-size: 14px; font-weight: 620; overflow-wrap: anywhere; }
+.mw-sheet-targets { display: grid; gap: 4px; }
+.mw-target {
+  all: unset;
+  cursor: pointer;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 8px 10px;
+  border-radius: var(--mw-radius-sm);
+  border: 0.5px solid var(--mw-line-1);
+}
+.mw-target:hover { background: color-mix(in oklab, var(--mw-tone) 9%, transparent); border-color: color-mix(in oklab, var(--mw-tone) 45%, var(--mw-line-1)); }
+.mw-target .mw-chip-dot { background: var(--mw-tone); }
+.mw-target-state { font-weight: 600; }
+.mw-target-lane { color: var(--mw-text-3); font-size: 12px; }
+.mw-target-note { grid-column: 2 / -1; color: var(--mw-warn-text); font-size: 11.5px; }
+.mw-sheet-target { margin: 0; display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+.mw-sheet-target .mw-chip-dot { background: var(--mw-tone); }
+.mw-sheet-label { font-size: 12px; color: var(--mw-text-2); font-weight: 550; }
+.mw-reason {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 72px;
+  resize: vertical;
+  padding: 8px 10px;
+  border-radius: var(--mw-radius-sm);
+  border: 0.5px solid var(--mw-line-2);
+  background: var(--mw-surface);
+  color: var(--mw-text);
+  font: inherit;
+}
+.mw-reason:focus-visible { outline: var(--mw-focus-width) solid var(--mw-focus-color); outline-offset: 1px; }
+.mw-sheet-order { display: flex; gap: 6px; }
+.mw-sheet-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.mw-sheet-empty { margin: 0; color: var(--mw-text-2); font-size: 12.5px; }
+
 /* ---- whole-board states ---------------------------------------------- */
 .mw-state {
   flex: 1 1 auto;
@@ -381,8 +580,11 @@ export const BOARD_CSS = `
   .mw-head { padding: 16px 16px 12px; }
   .mw-banner { margin: 12px 16px 0; grid-template-columns: auto 1fr; }
   .mw-banner .mw-button { grid-column: 2; justify-self: start; }
-  .mw-lanes { grid-auto-flow: row; grid-auto-columns: auto; grid-auto-rows: max-content; grid-template-columns: minmax(0, 1fr); padding: 12px 16px 20px; }
-  .mw-lane-head { position: static; }
+  .mw-notice { left: 16px; right: 16px; bottom: 16px; width: auto; }
+  .mw-sheet { left: 16px; right: 16px; bottom: 16px; width: auto; }
+  .mw-lanes { grid-auto-flow: row; grid-auto-columns: auto; grid-auto-rows: max-content; grid-template-rows: none; grid-template-columns: minmax(0, 1fr); padding: 12px 16px 20px; overflow-y: auto; }
+  .mw-lane { overflow: visible; }
+  .mw-lane-body { overflow: visible; }
   .mw-rail { flex-direction: column; }
   .mw-rail-exits { padding-left: 0; border-left: 0; }
   .mw-skeleton { grid-template-columns: minmax(0, 1fr); }
@@ -397,6 +599,7 @@ export const BOARD_CSS = `
 @keyframes mw-scan { 0% { background-position: -50% 0; } 100% { background-position: 150% 0; } }
 @keyframes mw-breathe { 0%, 100% { box-shadow: 0 0 0 3px color-mix(in oklab, var(--mw-tone) 22%, transparent); } 50% { box-shadow: 0 0 0 5px color-mix(in oklab, var(--mw-tone) 8%, transparent); } }
 @keyframes mw-shimmer { from { opacity: .55; } to { opacity: 1; } }
+@keyframes mw-rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
   [data-mw-panel] *, [data-mw-panel] *::before, [data-mw-panel] *::after {
     animation: none !important;
@@ -406,10 +609,15 @@ export const BOARD_CSS = `
 @media (prefers-contrast: more) {
   [data-mw-panel] { --mw-line-1: var(--mw-line-3); --mw-line-2: var(--mw-line-3); --mw-text-3: var(--mw-text-2); --mw-text-dim: var(--mw-text-2); }
   .mw-chip, .mw-lane-count { border: 1px solid var(--mw-tone); }
+  .mw-lane[data-mw-drop="legal"] { box-shadow: inset 0 0 0 2px var(--mw-accent); }
 }
 @media (forced-colors: active) {
   .mw-card, .mw-lane, .mw-banner, .mw-chip, .mw-seg { border: 1px solid CanvasText; }
   .mw-seg-bar, .mw-chip-dot, .mw-pulse, .mw-lane-head::before { background: Highlight; forced-color-adjust: none; }
   .mw-seg[aria-pressed="true"] { outline: 2px solid Highlight; }
+  .mw-lane[data-mw-drop="legal"] { outline: 2px dashed Highlight; }
+  .mw-sheet, .mw-notice, .mw-target { border: 1px solid CanvasText; }
+  .mw-drop-line { background: Highlight; forced-color-adjust: none; }
+  .mw-seg[data-mw-drop="legal"] { outline: 2px dashed Highlight; }
 }
 `

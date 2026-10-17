@@ -138,10 +138,17 @@ test('assertSinglePlacement refuses a snapshot with one taskId in two zones', ()
   assert.equal(core.assertSinglePlacement(many, M).ok, true)
 })
 
-test('legalDropTargets equals allowedTaskTransitions without the admission-only edges', () => {
+test('legalDropTargets equals the transitions the board owns', () => {
   // The edge that only admission may perform: `ready -> assigned`.
   assert.equal(core.canTransitionTask('ready', 'assigned'), true)
-  const admissionOnly = new Set(['assigned'])
+  // Restated here rather than read from core, so the rule is checked and not
+  // merely echoed: a drop may only reach a rezone target, and never moves a card
+  // whose state a run, a review, integration or an attention trigger owns.
+  const owned = new Set(['planned', 'ready', 'blocked', 'cancelled'])
+  const locked = new Set([
+    'assigned', 'executing', 'awaiting-review', 'reviewing', 'approved', 'integrating', 'needs-attention',
+  ])
+  assert.deepEqual([...contracts.REZONE_TARGETS].sort(), [...owned].sort())
   let inspected = 0
   for (const state of contracts.TASK_STATES) {
     inspected += 1
@@ -149,12 +156,17 @@ test('legalDropTargets equals allowedTaskTransitions without the admission-only 
     // Expected zone set: every reachable target's zone, plus the card's own zone
     // (dropping a card where it already is means a reorder, not a transition).
     const expected = new Set([core.projectTaskZone(state)])
+    const targets = []
     for (const target of transitions) {
-      // Targets that require an attempt the current state does not hold are
-      // reachable only through admitAttempt.
-      if (admissionOnly.has(target) && !core.requiresActiveAttempt(state)) continue
+      if (locked.has(state) || !owned.has(target)) continue
+      targets.push(target)
       expected.add(core.projectTaskZone(target))
     }
+    assert.deepEqual(
+      [...core.rezoneTargetsOf(state)],
+      contracts.REZONE_TARGETS.filter(target => targets.includes(target)),
+      `rezone targets of "${state}"`,
+    )
     const actual = [...core.legalDropTargets(state)]
     assert.deepEqual(
       actual,
@@ -175,8 +187,13 @@ test('legalDropTargets equals allowedTaskTransitions without the admission-only 
   // A `planned` card may drop back into backlog (its own zone), forward to
   // ready, blocked, or cancelled.
   assert.deepEqual([...core.legalDropTargets('planned')], ['backlog', 'ready', 'blocked', 'cancelled'])
-  // An `approved` card may drop into review (its own zone, reorder) and integrate.
-  assert.ok(core.legalDropTargets('approved').includes('review'))
+  // An `approved` card is the integrator's to move: it may only be reordered.
+  assert.deepEqual([...core.legalDropTargets('approved')], ['review'])
+  // A running card is stopped through its command, never dragged out of the run.
+  assert.deepEqual([...core.legalDropTargets('executing')], ['in-progress'])
+  assert.deepEqual([...core.rezoneTargetsOf('needs-attention')], [])
+  // A failed card may be retried or closed.
+  assert.deepEqual([...core.rezoneTargetsOf('failed')], ['ready', 'cancelled'])
   // A terminal card has nowhere to go but its own zone.
   assert.deepEqual([...core.legalDropTargets('done')], ['done'])
 })
@@ -627,8 +644,10 @@ test('the panel states and needs-attention catalogue are closed and exhaustive',
   for (const reason of contracts.NEEDS_ATTENTION_REASONS) {
     assert.equal(typeof reason, 'string')
   }
-  // Every command a card control issues is declared, and the move verb is one.
-  assert.ok(contracts.CARD_COMMANDS.includes('board.move'))
+  // Every command a card control issues is declared; the move is two verbs (B-06).
+  assert.equal(contracts.CARD_COMMANDS.includes('board.move'), false)
+  assert.ok(contracts.CARD_COMMANDS.includes('board.reorder'))
+  assert.ok(contracts.CARD_COMMANDS.includes('board.rezone'))
   assert.ok(contracts.CARD_COMMANDS.includes('task.stop-and-cancel'))
 })
 

@@ -4,9 +4,12 @@
  *
  * The board is a **projection**, never an authority: this service reads the Task
  * Graph, hands the tasks to the pure projector in `@dsh-mywork/core`, and keeps
- * the one piece of memory the projector needs — the revisions it last issued. It
- * writes nothing, owns no table, and losing it loses no work; a restart only
- * restarts the counters, which the cursor epoch tells clients.
+ * the one piece of memory the projector needs — the revisions it last issued.
+ * With a MyWork store (B-12) that memory lives in `board_revision`, together with
+ * the order a person gave the cards (`board_placement`), so a restart that
+ * projects the same content keeps the same revisions and cursor. Without one it
+ * lives in this process, and a restart restarts the counters under a new epoch.
+ * It never writes a task, and losing its tables loses no work.
  *
  * Three rules shape everything below:
  *
@@ -29,6 +32,7 @@
 import {
   BOARD_ZONES,
   type BoardEventFrame,
+  type BoardMoves,
   type BoardSnapshot,
   type BoardZone,
   type ClockPort,
@@ -41,9 +45,12 @@ import {
 import {
   isTaskZone,
   projectBoardSnapshot,
+  projectTaskZone,
   type BoardProjectionState,
+  type BoardStoredPlacement,
   type BoardTaskFacts,
 } from '@dsh-mywork/core'
+import type { BoardPersistence, BoardStaleRow } from './board-store.ts'
 
 /**
  * How long a projection is served to a snapshot request without a new backend
@@ -55,7 +62,7 @@ export const BOARD_FRESH_MS = 1000
 /** Default interval between two background reads while someone is subscribed. */
 export const BOARD_POLL_INTERVAL_MS = 4000
 
-/** View the slice serves: there is one default view and no view table yet (B-12 is deferred). */
+/** View the board serves: one default view; `board_view` holds its row. */
 export const DEFAULT_BOARD_VIEW_ID = 'default'
 
 /** Zones that hold tasks, in reading order: what a failed read leaves stale. */
@@ -122,6 +129,18 @@ export interface BoardReadOptions {
   readonly viewId?: string
   /** Timer seam; defaults to the platform timers, unref'd so a poll never holds the process open. */
   readonly timers?: BoardTimers
+  /**
+   * The board's tables, or `undefined` while there are none (the store is not
+   * open yet, or this deployment has none). Called on every read: the store
+   * opens after this service is built. A persistence that throws is treated as
+   * absent for that read — the board still shows, on in-memory counters.
+   */
+  readonly persistence?: () => BoardPersistence | undefined
+  /**
+   * The moves the board accepts right now, or `undefined` for a read-only
+   * board. Called on every read; the snapshot carries the answer (B-35).
+   */
+  readonly moves?: () => BoardMoves | undefined
 }
 
 /** The read-only board, as the HTTP layer sees it. */
@@ -147,6 +166,12 @@ export interface BoardReadService {
   subscribe(listener: (frame: BoardEventFrame) => void, onEnd?: () => void): () => void
   /** Read the graph now and notify listeners if the board changed. */
   refresh(): Promise<void>
+  /**
+   * A projection that started **after** this call: a read already in flight is
+   * awaited and then a new one is made, so a write that just landed is seen.
+   * The command service decides against this, never against a cached board.
+   */
+  fresh(): Promise<BoardSnapshot>
   /** Stop polling, end every subscription (calling its `onEnd`) and drop it; idempotent. */
   stop(): void
 }
@@ -156,6 +181,24 @@ interface LastGood {
   readonly tasks: readonly Task[]
   readonly facts: ReadonlyMap<TaskId, BoardTaskFacts>
   readonly generatedAt: number
+}
+
+/** The stored side of one projection: whose counters, which placements. */
+interface Stored {
+  /** Persistence of this read, when it answered. */
+  readonly persistence?: BoardPersistence
+  /** Epoch the counters of this read belong to. */
+  readonly epoch: string
+  /** The memo to continue from under that epoch, if any. */
+  readonly previous?: BoardProjectionState
+  /** Stored placements, empty without persistence. */
+  readonly placements: ReadonlyMap<TaskId, BoardStoredPlacement>
+  /**
+   * The board has tables but they could not be read this time. The projection
+   * then shows derived order — and must not offer moves: a move decided against
+   * that picture would rewrite the zone with it and erase the person's order.
+   */
+  readonly unreadable?: boolean
 }
 
 /** What one read of the graph produced. */
@@ -242,6 +285,12 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
   /** Listener → its end callback (a no-op when the subscriber gave none). */
   const listeners = new Map<(frame: BoardEventFrame) => void, () => void>()
   let projection: BoardProjectionState | undefined
+  /** Epoch `projection` belongs to; a different epoch never continues it. */
+  let projectionEpoch = epoch
+  /** Epoch and memo of the stored view, read once per persistence. */
+  let opened: { readonly persistence: BoardPersistence; readonly epoch: string; readonly state?: BoardProjectionState } | undefined
+  /** The memo the store is known to hold, so an unchanged one is not rewritten and a failed save is retried. */
+  let savedMemo: { readonly persistence: BoardPersistence; readonly epoch: string; readonly json: string } | undefined
   let latest: BoardSnapshot | undefined
   let lastGood: LastGood | undefined
   let inflight: Promise<BoardSnapshot> | undefined
@@ -292,34 +341,138 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
       : candidate
   }
 
+  /**
+   * The stored side of this read. The view's epoch and memo are read once per
+   * persistence; placements on every read, because the command service writes
+   * them. A persistence that throws reads as none: the board keeps showing.
+   */
+  const storedSide = (): Stored => {
+    let persistence: BoardPersistence | undefined
+    try {
+      persistence = options.persistence?.()
+    } catch {
+      persistence = undefined
+    }
+    if (persistence !== undefined) {
+      try {
+        if (opened === undefined || opened.persistence !== persistence) {
+          // A clock reading alone could repeat across restarts (a frozen or
+          // reset clock); the random tail makes a minted epoch new for certain.
+          const view = persistence.openView(viewId, () => `${clock.now().toString(36)}${globalThis.crypto.randomUUID().slice(0, 8)}`)
+          opened = { persistence, ...view }
+          if (view.state !== undefined) savedMemo = { persistence, epoch: view.epoch, json: JSON.stringify(view.state) }
+        }
+        const placements = persistence.placements(viewId)
+        const previous = projectionEpoch === opened.epoch ? projection : opened.state
+        return { persistence, epoch: opened.epoch, ...(previous === undefined ? {} : { previous }), placements }
+      } catch {
+        // The tables could not be read: the in-memory counters carry on, and the
+        // board shows, but takes no move until the tables answer again.
+        const previous = projectionEpoch === epoch ? projection : undefined
+        return { epoch, ...(previous === undefined ? {} : { previous }), placements: new Map(), unreadable: true }
+      }
+    }
+    const previous = projectionEpoch === epoch ? projection : undefined
+    return { epoch, ...(previous === undefined ? {} : { previous }), placements: new Map() }
+  }
+
+  /**
+   * Keep the memo of a finished projection, in memory and in the store. The store
+   * is written whenever the memo differs from the one it **holds** — not from the
+   * one last projected — so a save that failed is retried on the next read
+   * instead of waiting for the content to change again; until it lands, a
+   * restart could otherwise reissue a revision a client saw under the same epoch.
+   */
+  const remember = (stored: Stored, state: BoardProjectionState): void => {
+    projection = state
+    projectionEpoch = stored.epoch
+    const persistence = stored.persistence
+    if (persistence === undefined) return
+    const json = JSON.stringify(state)
+    if (savedMemo?.persistence === persistence && savedMemo.epoch === stored.epoch && savedMemo.json === json) return
+    try {
+      persistence.saveProjection(viewId, stored.epoch, state)
+      savedMemo = { persistence, epoch: stored.epoch, json }
+      if (opened !== undefined && opened.persistence === persistence) opened = { ...opened, state }
+    } catch {
+      // Not saved: `savedMemo` still names the old memo, so the next read retries.
+    }
+  }
+
+  /**
+   * After a **complete** read, drop what the stored rows say that is no longer
+   * true. A row whose task left the graph, or now renders in another zone, is
+   * deleted: it is ignored today, and kept it would bring an old order and an
+   * old reason back if the task ever returned to that zone by another path. A
+   * row whose task changed state inside its zone keeps its place and loses its
+   * reason, which was given for the old state. The projection already ignores
+   * both, so this moves no revision; it writes only when something is stale.
+   */
+  const tidy = (stored: Stored, tasks: readonly Task[]): void => {
+    const persistence = stored.persistence
+    if (persistence === undefined || stored.placements.size === 0) return
+    const byId = new Map(tasks.map(task => [task.id, task]))
+    // The rows are passed as read: the store touches a row only if it is still
+    // that row. The placements were read before the graph, and a move can land
+    // its fresh row in between; that row must not be "tidied" away.
+    const forget: BoardStaleRow[] = []
+    const clear: BoardStaleRow[] = []
+    for (const [taskId, row] of stored.placements) {
+      const task = byId.get(taskId)
+      const seen = { taskId, zone: row.zone, exactState: row.exactState, order: row.order }
+      if (task === undefined || projectTaskZone(task.state) !== row.zone) forget.push(seen)
+      else if (row.exactState !== task.state && row.reason !== undefined) clear.push(seen)
+    }
+    try {
+      persistence.forgetPlacements(viewId, forget)
+      persistence.clearReasons(viewId, clear)
+    } catch {
+      // Stale rows stay ignored; the next complete read tries again.
+    }
+  }
+
+  /** The moves the snapshot carries, or none when the board cannot write. */
+  const movesNow = (): BoardMoves | undefined => {
+    try {
+      return options.moves?.()
+    } catch {
+      return undefined
+    }
+  }
+
   /** Project `tasks` (the last good ones) under a degradation. */
   const projectDegraded = (
     base: { readonly viewId: string; readonly epoch: string; readonly at: number; readonly previous?: BoardProjectionState },
+    stored: Stored,
     degraded: DegradedProjection,
     kept: LastGood | undefined,
   ): BoardSnapshot => {
     const workspaceId = kept === undefined ? undefined : commonWorkspace(kept.tasks)
+    // A degraded board accepts no move: it is showing cards it could not
+    // confirm, and a move decided against them could undo someone else's.
     const result = projectBoardSnapshot({
       ...base,
       tasks: kept?.tasks ?? [],
       ...(kept === undefined ? {} : { facts: kept.facts }),
       ...(workspaceId === undefined ? {} : { workspaceId }),
+      placements: stored.placements,
       degraded: stabilised(degraded),
     })
-    projection = result.state
+    remember(stored, result.state)
     return result.snapshot
   }
 
   /** One read of the graph and one projection of it. */
   const readAndProject = async (): Promise<BoardSnapshot> => {
     const at = clock.now()
-    const base = { viewId, epoch, at, ...(projection === undefined ? {} : { previous: projection }) }
+    const stored = storedSide()
+    const base = { viewId, epoch: stored.epoch, at, ...(stored.previous === undefined ? {} : { previous: stored.previous }) }
     let read: GraphRead
     try {
       const graph = options.resolveGraph()
       if (graph === undefined) {
         const result = projectBoardSnapshot({ ...base, tasks: [], registered: false })
-        projection = result.state
+        remember(stored, result.state)
         return result.snapshot
       }
       read = await readGraph(graph)
@@ -328,6 +481,7 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
       // cards and says so; it is never empty and never an exception.
       return projectDegraded(
         base,
+        stored,
         {
           reason: 'adapter-unavailable',
           detail: `the task graph could not be read (${failureCode(error)})`,
@@ -340,11 +494,14 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
 
     const facts = await factsOf(read.tasks)
     const workspaceId = commonWorkspace(read.tasks)
+    const moves = read.partial || stored.unreadable === true ? undefined : movesNow()
     try {
       const result = projectBoardSnapshot({
         ...base,
         tasks: read.tasks,
         facts,
+        placements: stored.placements,
+        ...(moves === undefined ? {} : { moves }),
         ...(workspaceId === undefined ? {} : { workspaceId }),
         ...(read.partial
           ? {
@@ -357,8 +514,9 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
             }
           : {}),
       })
-      projection = result.state
+      remember(stored, result.state)
       lastGood = { tasks: read.tasks, facts, generatedAt: at }
+      if (!read.partial) tidy(stored, read.tasks)
       return result.snapshot
     } catch (error) {
       // The graph answered with a set the projector refuses (a duplicated task
@@ -366,6 +524,7 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
       // `reconciliation-pending` names. The last good cards stay on screen.
       return projectDegraded(
         base,
+        stored,
         {
           reason: 'reconciliation-pending',
           detail: `the task graph answered with an inconsistent task set (${failureCode(error)})`,
@@ -457,6 +616,11 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
     },
     async refresh(): Promise<void> {
       await run()
+    },
+    async fresh(): Promise<BoardSnapshot> {
+      const pending = inflight
+      if (pending !== undefined) await pending.catch(() => undefined)
+      return run()
     },
     stop(): void {
       if (stopped) return

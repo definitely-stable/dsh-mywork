@@ -9,7 +9,7 @@ import { createElement, type ReactElement } from 'react'
 import type { BoardLane } from './board/lanes.ts'
 
 /** Glyph names the panel draws. */
-export type GlyphName = BoardLane | 'board' | 'refresh' | 'alert' | 'plug' | 'inbox' | 'attempt' | 'role' | 'clock' | 'link'
+export type GlyphName = BoardLane | 'board' | 'refresh' | 'alert' | 'plug' | 'inbox' | 'attempt' | 'role' | 'clock' | 'link' | 'move' | 'close'
 
 /** Path data per glyph, on a 16×16 grid. */
 const PATHS: Readonly<Record<GlyphName, readonly string[]>> = Object.freeze({
@@ -29,6 +29,8 @@ const PATHS: Readonly<Record<GlyphName, readonly string[]>> = Object.freeze({
   role: ['M8 7.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z', 'M3 13.5a5 5 0 0 1 10 0'],
   clock: ['M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0z', 'M8 4.8V8l2.2 1.4'],
   link: ['M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.6.6', 'M9.2 6.8a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l.6-.6'],
+  move: ['M8 2v12', 'M2 8h12', 'M6.2 3.8 8 2l1.8 1.8', 'M6.2 12.2 8 14l1.8-1.8', 'M3.8 6.2 2 8l1.8 1.8', 'M12.2 6.2 14 8l-1.8 1.8'],
+  close: ['M4 4l8 8', 'M12 4l-8 8'],
 })
 
 /**

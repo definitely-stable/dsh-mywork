@@ -32,6 +32,29 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 scratchDshHome('adapters')
 assertScratchHome()
 
+/** The user's live MyWork home: never this suite's to write. */
+const liveHome = join(process.env.USERPROFILE ?? process.env.HOME ?? '', '.dsh', 'dsh-mywork')
+
+/**
+ * Every file under the live home, by relative path, without SQLite's transient
+ * side files. Names only: once the owner runs MyWork live, its own controller
+ * keeps writing there (a lease heartbeat moves sizes and times), so a leak is
+ * recognised by a file that was not there before, not by a changed one.
+ */
+function liveFiles(dir = liveHome, prefix = '') {
+  if (!existsSync(dir)) return []
+  const found = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const name = `${prefix}${entry.name}`
+    if (entry.isDirectory()) found.push(...liveFiles(join(dir, entry.name), `${name}/`))
+    else if (!/-(wal|shm|journal)$/.test(entry.name)) found.push(name)
+  }
+  return found.sort()
+}
+
+/** The live home's files before this suite mounted anything. */
+const liveFilesBefore = liveFiles()
+
 /**
  * Drop comments in a single left-to-right pass, keeping string and template
  * contents, so prose cannot be mistaken for a branch or for a module specifier
@@ -488,8 +511,14 @@ test('the controller publishes myworkAdapters and drops every registration on un
   // Mounting the controller opens its SQLite state under `DSH_HOME`. That
   // variable is pinned to a scratch directory at the top of this file, so the
   // user's real home must still carry no state of ours.
-  const liveHome = join(process.env.USERPROFILE ?? process.env.HOME ?? '', '.dsh', 'dsh-mywork')
-  assert.equal(existsSync(liveHome), false, `the suite must not write state into the live home (${liveHome})`)
+  // Negatively, on any machine: no file appeared in the live home.
+  const appeared = liveFiles().filter(name => !liveFilesBefore.includes(name))
+  assert.deepEqual(appeared, [], `the suite must not write state into the live home (${liveHome})`)
+  // Positively: the mount opened its state in the scratch home — so it did not
+  // open it anywhere else.
+  assertScratchHome()
+  const scratchState = join(process.env.DSH_HOME ?? '', 'dsh-mywork', 'state')
+  assert.ok(existsSync(scratchState), `the mount must have opened its state under the scratch home (${scratchState})`)
 })
 
 test('core and contracts keep no provider-specific branch', () => {

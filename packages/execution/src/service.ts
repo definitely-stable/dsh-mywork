@@ -621,6 +621,43 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
     }
   }
 
+  /** Project and bind from one observation; callers own their failure policy and commits. */
+  async function projectTask(
+    intent: ClaimIntent,
+    attemptId: AttemptId,
+    meta: OperationMeta,
+    task: Task | undefined,
+  ): Promise<Result<{ readonly task: Task; readonly detail: string }>> {
+    if (task?.state !== 'assigned') {
+      try {
+        task = await graph.transition({
+          id: intent.taskId,
+          to: 'assigned',
+          meta,
+          expectedRevision: intent.baseRevision,
+          expectedAssignee: intent.claimant,
+        })
+      } catch (error) {
+        if (refusalCodeOf(error) === 'TASK_CONFLICT') {
+          const observed = (await readTask(intent.taskId)).task
+          if (
+            observed?.state !== 'assigned'
+            || observed.assignee !== intent.claimant
+            || (observed.activeAttemptId !== undefined && observed.activeAttemptId !== attemptId)
+          ) throw error
+          // Binding must use the revision that confirmed the projection, not a later read.
+          task = observed
+        } else {
+          const refusal = refusalShape(error)
+          if (refusal === undefined) throw error
+          return fail(refusal, meta)
+        }
+      }
+    }
+    // Recovery repeats the binding even when the state transition landed before a crash.
+    return ok(await bindAttemptToTask(task, attemptId, meta), meta)
+  }
+
   /**
    * The attempt a claim names, when it may be adopted (R-81).
    *
@@ -1031,29 +1068,9 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
     // it means the projection landed in an earlier run of this saga (or of a
     // previous one on the same task), and re-issuing `assigned → assigned` would
     // be an illegal transition on every backend. The observation decides.
-    let task: Task | undefined = (await readTask(intent.taskId)).task
-    let projectionFailure: string | undefined
-    if (task?.state !== 'assigned') {
-      try {
-        task = await graph.transition({
-          id: intent.taskId,
-          to: 'assigned',
-          meta,
-          expectedRevision: intent.baseRevision,
-          expectedAssignee: intent.claimant,
-        })
-      } catch (error) {
-        const refusal = refusalShape(error)
-        if (refusal === undefined) throw error
-        const observed = (await readTask(intent.taskId)).task
-        if (refusal.code === 'TASK_CONFLICT' && observed?.state === 'assigned') {
-          task = observed
-        } else {
-          projectionFailure = `${refusal.code}: ${refusal.message}`
-        }
-      }
-    }
-    if (projectionFailure !== undefined) {
+    const projected = await projectTask(intent, attempt.id, meta, (await readTask(intent.taskId)).task)
+    if (!projected.ok) {
+      const projectionFailure = `${projected.error.code}: ${projected.error.message}`
       store.transaction(tx => {
         writeSteps(tx, intent.operationId, markStep(readSteps(tx, intent.operationId), 'projection', 'failed', projectionFailure))
       })
@@ -1070,19 +1087,7 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
       )
     }
 
-    // §9 step 4b: the binding (`R-76`). The move into `assigned` cannot carry it
-    // — a graph is told a state, not the attempt that owns it — so the fact is
-    // written next, by the one writer §9 names: this projection. The task the
-    // port returns replaces the observation, because it is the same task with
-    // the binding now recorded; a `beads` graph, for instance, reads a bound
-    // `in_progress` task back as `executing`, which is the state the next move
-    // starts from.
-    let bindingDetail: string | undefined
-    if (task !== undefined) {
-      const bound = await bindAttemptToTask(task, attempt.id, meta)
-      task = bound.task
-      bindingDetail = bound.detail
-    }
+    const { task, detail: bindingDetail } = projected.value
 
     // §9 step 5: completed, with the operation identity carried through. The
     // projection is recorded as its own state first, so the window between step 4
@@ -1555,50 +1560,19 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
           // an edge in the table, and the real adapter refuses it too — so the
           // observation is what decides, not a re-issue of the call. Without this
           // the one window §9 names would be permanently unrecoverable.
-          const alreadyProjected = observed.task?.state === 'assigned'
-          let task: Task | undefined = observed.task
-          if (!alreadyProjected) {
-            try {
-              task = await graph.transition({
-                id: intent.taskId,
-                to: 'assigned',
-                meta,
-                expectedRevision: intent.baseRevision,
-                expectedAssignee: intent.claimant,
-              })
-            } catch (error) {
-              const refusal = refusalShape(error)
-              if (refusal === undefined) throw error
-              // A transition the graph refuses because the task is already where
-              // the saga wanted it is the crash window, not a failure: the
-              // projection did land, and the saga may finish.
-              const movedAlready = refusal.code === 'TASK_CONFLICT'
-                && (await readTask(intent.taskId)).task?.state === 'assigned'
-              if (!movedAlready) {
-                store.transaction(tx => {
-                  writeSteps(
-                    tx,
-                    intent.operationId,
-                    markStep(readSteps(tx, intent.operationId), 'projection', 'failed', `${refusal.code}: ${refusal.message}`),
-                  )
-                })
-                return fail(refusal, meta)
-              }
-              task = (await readTask(intent.taskId)).task
-            }
+          const projected = await projectTask(intent, sagaAttempt.id, meta, observed.task)
+          if (!projected.ok) {
+            const refusal = projected.error
+            store.transaction(tx => {
+              writeSteps(
+                tx,
+                intent.operationId,
+                markStep(readSteps(tx, intent.operationId), 'projection', 'failed', `${refusal.code}: ${refusal.message}`),
+              )
+            })
+            return fail(refusal, meta)
           }
-          // The binding is re-issued here, and that is the point of this branch:
-          // a recovery that finds the task already in the attempt-holding state
-          // is exactly the crash window in which the move landed and the binding
-          // did not. Skipping the write because the state looks right would leave
-          // the reason this branch exists unfixed. Writing it again is harmless —
-          // the attempt is the saga's own, and the port refuses a stale revision.
-          let bindingDetail: string | undefined
-          if (task !== undefined) {
-            const bound = await bindAttemptToTask(task, sagaAttempt.id, meta)
-            task = bound.task
-            bindingDetail = bound.detail
-          }
+          const { task, detail: bindingDetail } = projected.value
           store.transaction(tx => {
             const steps = markStep(
               markStep(readSteps(tx, intent.operationId), 'projection', 'applied', bindingDetail),

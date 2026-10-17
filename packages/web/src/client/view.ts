@@ -1,12 +1,17 @@
 /**
- * The board page and its parts (B-30, B-31, B-33).
+ * The board page and its parts (B-30, B-31, B-33, B-34, B-35).
  *
- * Read-only by construction: nothing here issues a command. The page reads two
- * sources and owns neither — the server's snapshot through the feed, and the
- * view state (focused lane, expanded card) through the slot store's
- * `useStore`/`actions` (D18, B-28). No component keeps state of its own, which
- * is what lets the layout unmount the board when another panel is selected and
- * remount it without losing a thing.
+ * The page reads three sources and owns none — the server's snapshot through
+ * the feed, the view state (focused lane, expanded card) through the slot
+ * store's `useStore`/`actions` (D18, B-28), and the transient interaction (the
+ * drag, the move sheet, the last answer) through the moves store. No component
+ * keeps state of its own, which is what lets the layout unmount the board when
+ * another panel is selected and remount it without losing a thing.
+ *
+ * A move is never written here: a drop or a menu choice is handed to the moves
+ * store, which sends an intent and waits for the server's snapshot. While a
+ * card is dragged, only the lanes the server's `moves` allow are lit; every
+ * other lane says why it refuses, before the card is let go.
  *
  * Anchors live in the panel's own `data-mw-*` namespace (B-27); their values are
  * machine words (lane ids, task states), never localised text.
@@ -14,14 +19,22 @@
  */
 
 import { createElement as h, useEffect, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
-import type { BoardCard, BoardSnapshot, BoardZone, EpochMs } from '@dsh-mywork/contracts'
+import type { BoardCard, BoardMoves, BoardSnapshot, BoardZone, EpochMs, RezoneTarget } from '@dsh-mywork/contracts'
 import { BOARD_LANES, EXIT_LANES, FLOW_LANES, LANE_TONES, laneOfState, type BoardLane, type LaneTone } from './board/lanes.ts'
+import { gapAt, isFinal, laneVerdict, needsReason, stepPoint, type DropVerdict, type LaneSlot } from './board/moves.ts'
 import type { BoardFeed, FeedLink, FeedState } from './feed.ts'
 import { glyph } from './icons.ts'
-import type { Translate } from './locales.ts'
+import type { RefusalCode, Translate, WordKey } from './locales.ts'
+import { KNOWN_REFUSALS, type BoardMoves as MovesHandle, type MovesState } from './moves.ts'
+
+/** Refusal codes that have their own words; anything else reads as `other`. */
+const KNOWN_REFUSAL_WORDS: ReadonlySet<string> = new Set(KNOWN_REFUSALS)
 
 /** Panel id: the sidebar row's `id` and the `main` seat's `key` (B-26). */
 export const MYWORK_PANEL_ID = 'mywork'
+
+/** Id of the hidden keyboard hint movable cards describe themselves with. */
+const MOVE_KEYS_ID = 'mw-move-keys'
 
 /** View state held in the slot store. */
 export interface BoardViewState {
@@ -47,8 +60,22 @@ export interface BoardPanelProps {
   readonly actions: BoardViewActions
   /** The data feed, from the registration's `inject`. */
   readonly feed: BoardFeed
+  /** The moves, from the registration's `inject`. */
+  readonly moves: MovesHandle
   /** Translate, from the registration's `inject`. */
   readonly t: Translate
+}
+
+/** What the lanes and cards need to take part in a move. */
+interface MoveContext {
+  /** The moves store. */
+  readonly moves: MovesHandle
+  /** Its current state. */
+  readonly interaction: MovesState
+  /** The server's moves; absent on a read-only board. */
+  readonly allowed: BoardMoves | undefined
+  /** The card being dragged, if any. */
+  readonly dragged: BoardCard | undefined
 }
 
 /** Cards of one lane, in board order. */
@@ -131,16 +158,58 @@ function isLive(card: BoardCard): boolean {
  * @param props - the seat's share plus the registration's face.
  */
 export function BoardPanel(props: BoardPanelProps): ReactElement {
-  const { feed, t, actions } = props
+  const { feed, t, actions, moves } = props
   const state = useSyncExternalStore(feed.subscribe, feed.getState)
+  const interaction = useSyncExternalStore(moves.subscribe, moves.getState)
   const view = props.useStore(snapshot => snapshot)
   useEffect(() => feed.retain(), [feed])
+  // The end of a drag reaches the document in most browsers even when its card
+  // unmounted mid-way; where it does not, the moves store ends the drag itself
+  // once the card leaves the snapshot. Either way the dimmed lanes never
+  // outlive it.
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined
+    const end = (): void => moves.endDrag()
+    document.addEventListener('dragend', end)
+    document.addEventListener('drop', end)
+    return () => {
+      document.removeEventListener('dragend', end)
+      document.removeEventListener('drop', end)
+    }
+  }, [moves])
+  // Focus follows the card (B-34). After a keyboard move the card is rendered
+  // anew where the server put it — often in another lane, so its old node and
+  // the focus on it are gone — and the sheet's buttons left with the sheet. The
+  // store asks for focus only once the moved card is in the snapshot, so this
+  // runs after the card is where the person sees it.
+  const returnFocus = interaction.returnFocus
+  const returnTo = interaction.returnTo
+  useEffect(() => {
+    if (returnFocus === undefined || typeof document === 'undefined') return
+    const card = [...document.querySelectorAll<HTMLElement>('[data-mw-card]')].find(node => node.getAttribute('data-mw-card') === returnFocus)
+    const move = card?.querySelector<HTMLElement>('.mw-card-move')
+    const toggle = card?.querySelector<HTMLElement>('.mw-card-toggle')
+    const target = returnTo === 'move' ? move ?? toggle : toggle ?? move
+    target?.focus()
+    moves.focusReturned()
+  }, [returnFocus, returnTo, moves])
 
   const snapshot = state.snapshot
   // `offline` is the panel's own word: the controller did not answer at all,
   // which is not the contract's `unavailable` (answered, but no task graph).
   const panelState = snapshot?.panelState ?? (state.link === 'offline' ? 'offline' : 'loading')
-  const children: ReactNode[] = [h(Header, { key: 'head', state, t, view, actions })]
+  const allCards = snapshot?.zones.flatMap(zone => zone.cards) ?? []
+  const context: MoveContext = {
+    moves,
+    interaction,
+    allowed: snapshot?.moves,
+    dragged: interaction.dragging === undefined ? undefined : allCards.find(card => card.taskId === interaction.dragging),
+  }
+  const children: ReactNode[] = [
+    h(Header, { key: 'head', state, t, view, actions, context }),
+    // The keyboard hint every movable card points at with `aria-describedby`.
+    h('span', { key: 'keys', id: MOVE_KEYS_ID, className: 'mw-visually-hidden' }, t('move.keys')),
+  ]
 
   if (snapshot === undefined) {
     children.push(state.link === 'offline'
@@ -151,10 +220,24 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
   } else {
     const banner = bannerOf(snapshot, state.now, t)
     if (banner !== undefined) children.push(h(Banner, { key: 'banner', ...banner, t, onRetry: () => void feed.refresh() }))
+    // The polite region is always in the document, so a screen reader announces
+    // the text put into it rather than missing a region that arrived with it.
+    children.push(h(Announcer, { key: 'announce', notice: interaction.notice, snapshot, t }))
+    if (interaction.notice?.kind === 'refused') {
+      children.push(h(Notice, { key: 'notice', notice: interaction.notice, snapshot, moves, t }))
+    }
     if (snapshot.panelState === 'empty') {
       children.push(h(BoardState, { key: 'state', kind: 'empty', t }))
     } else {
-      children.push(h(Lanes, { key: 'lanes', groups: groupByLane(snapshot), view, actions, t, now: state.now }))
+      const cards = allCards
+      const groups = groupByLane(snapshot)
+      children.push(h(Lanes, { key: 'lanes', groups, view, actions, t, now: state.now, context }))
+      const sheet = interaction.sheet
+      const sheetCard = sheet === undefined ? undefined : cards.find(card => card.taskId === sheet.taskId)
+      if (sheet !== undefined && sheetCard !== undefined) {
+        const laneCards = groups.find(group => group.lane === laneOfState(sheetCard.exactState))?.cards ?? []
+        children.push(h(MoveSheetView, { key: 'sheet', card: sheetCard, laneCards, context, t }))
+      }
     }
   }
 
@@ -162,6 +245,7 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
     'data-mw-panel': MYWORK_PANEL_ID,
     'data-mw-board': '',
     'data-mw-panel-state': panelState,
+    'data-mw-dragging': interaction.dragging === undefined ? undefined : '',
     'aria-label': t('board.title'),
   }, ...children)
 }
@@ -172,8 +256,9 @@ function Header(props: {
   readonly view: BoardViewState
   readonly actions: BoardViewActions
   readonly t: Translate
+  readonly context: MoveContext
 }): ReactElement {
-  const { state, t, view, actions } = props
+  const { state, t, view, actions, context } = props
   const snapshot = state.snapshot
   return h('header', { className: 'mw-head' },
     h('div', { className: 'mw-head-row' },
@@ -182,7 +267,7 @@ function Header(props: {
         h('p', { className: 'mw-subtitle' }, t('board.subtitle'))),
       h(Status, { link: state.link, snapshot, now: state.now, t })),
     snapshot !== undefined && snapshot.panelState !== 'unavailable'
-      ? h(FlowRail, { groups: groupByLane(snapshot), focus: view.focusLane, actions, t })
+      ? h(FlowRail, { groups: groupByLane(snapshot), focus: view.focusLane, actions, t, context })
       : null)
 }
 
@@ -220,13 +305,23 @@ function FlowRail(props: {
   readonly focus: BoardLane | null
   readonly actions: BoardViewActions
   readonly t: Translate
+  readonly context: MoveContext
 }): ReactElement {
-  const { groups, focus, actions, t } = props
+  const { groups, focus, actions, t, context } = props
   const byLane = new Map(groups.map(group => [group.lane, group]))
+  const dragged = context.dragged
   const segment = (lane: BoardLane): ReactElement => {
     const group = byLane.get(lane)
     const count = group?.cards.length ?? 0
     const pressed = focus === lane
+    // While a card is dragged, a segment is a drop target for another lane the
+    // card may go to — at the end of that lane. With one lane focused, this is
+    // the only way a drag reaches the others. Its own lane is not a target here:
+    // "the end of my own lane" from the rail would be a surprise, not a choice.
+    const verdict = dragged === undefined || laneOfState(dragged.exactState) === lane
+      ? undefined
+      : laneVerdict(dragged, lane, context.allowed)
+    const target = verdict?.kind === 'rezone' ? verdict : undefined
     return h('button', {
       key: lane,
       type: 'button',
@@ -235,11 +330,22 @@ function FlowRail(props: {
       'data-mw-tone': LANE_TONES[lane],
       'data-mw-empty': count === 0 ? '' : undefined,
       'data-mw-live': group?.cards.some(isLive) === true ? '' : undefined,
+      'data-mw-drop': verdict === undefined ? undefined : dropMark(verdict),
       'aria-pressed': pressed ? 'true' : 'false',
       'aria-label': `${t('lane.count', { n: count, lane: t(`lane.${lane}`) })}. ${pressed ? t('lane.unfocus') : t('lane.focus', { lane: t(`lane.${lane}`) })}`,
       title: t(`lane.${lane}.hint`),
       style: { '--mw-weight': String(Math.max(1, count)) },
       onClick: () => actions.focusLane(pressed ? null : lane),
+      onDragOver: (event: BoardDragEvent) => {
+        if (target === undefined) return
+        event.preventDefault()
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+      },
+      onDrop: (event: BoardDragEvent) => {
+        if (target === undefined || dragged === undefined) return
+        event.preventDefault()
+        context.moves.drop(dragged, target, { lane, index: Number.MAX_SAFE_INTEGER })
+      },
     },
     h('span', { className: 'mw-seg-top' },
       h('span', { className: 'mw-seg-label' }, t(`lane.${lane}`)),
@@ -308,8 +414,9 @@ function Lanes(props: {
   readonly actions: BoardViewActions
   readonly t: Translate
   readonly now: EpochMs
+  readonly context: MoveContext
 }): ReactElement {
-  const { groups, view, actions, t, now } = props
+  const { groups, view, actions, t, now, context } = props
   // The focus is persisted; a value from an older build that names no lane
   // must not hide the whole board.
   const focus = view.focusLane !== null && BOARD_LANES.includes(view.focusLane) ? view.focusLane : null
@@ -318,7 +425,43 @@ function Lanes(props: {
     className: 'mw-lanes',
     'data-mw-lanes': '',
     style: { '--mw-lane-count': String(shown.length) },
-  }, ...shown.map(group => h(Lane, { key: group.lane, group, view, actions, t, now })))
+  }, ...shown.map(group => h(Lane, { key: group.lane, group, view, actions, t, now, context })))
+}
+
+/** A drag event, as much of it as the board uses (named apart from the DOM's own `DragEvent`). */
+interface BoardDragEvent {
+  preventDefault(): void
+  stopPropagation(): void
+  readonly clientY?: number
+  readonly currentTarget?: { querySelectorAll?(selector: string): ArrayLike<{ getAttribute(name: string): string | null; getBoundingClientRect(): { readonly top: number; readonly height: number } }> } | null
+  readonly dataTransfer?: { dropEffect?: string; effectAllowed?: string; setData?(type: string, data: string): void } | null
+}
+
+/**
+ * The gap of a lane the pointer is over, measured against the middles of the
+ * cards the lane renders (the dragged card left out). Without a layout to
+ * measure — no DOM — the gap is the end of the lane.
+ * @param event - the drag event on the lane.
+ * @param lane - the lane.
+ * @param draggedId - the card being dragged.
+ * @param fallback - the gap when nothing can be measured.
+ */
+function slotOfEvent(event: BoardDragEvent, lane: BoardLane, draggedId: string, fallback: number): LaneSlot {
+  const nodes = event.currentTarget?.querySelectorAll?.('[data-mw-card]')
+  if (nodes === undefined || typeof event.clientY !== 'number') return { lane, index: fallback }
+  const middles: number[] = []
+  for (let index = 0; index < nodes.length; index += 1) {
+    const node = nodes[index]
+    if (node === undefined || node.getAttribute('data-mw-card') === draggedId) continue
+    const box = node.getBoundingClientRect()
+    middles.push(box.top + box.height / 2)
+  }
+  return { lane, index: gapAt(middles, event.clientY) }
+}
+
+/** The anchor value a lane or card shows for a verdict. */
+function dropMark(verdict: DropVerdict): 'home' | 'legal' | 'refused' {
+  return verdict.kind === 'reorder' ? 'home' : verdict.kind === 'rezone' ? 'legal' : 'refused'
 }
 
 /** One lane: header with tone cap, count and hint; then its cards. */
@@ -328,15 +471,62 @@ function Lane(props: {
   readonly actions: BoardViewActions
   readonly t: Translate
   readonly now: EpochMs
+  readonly context: MoveContext
 }): ReactElement {
-  const { group, view, actions, t, now } = props
+  const { group, view, actions, t, now, context } = props
   const headingId = `mw-lane-${group.lane}`
+  const dragged = context.dragged
+  const verdict = dragged === undefined ? undefined : laneVerdict(dragged, group.lane, context.allowed)
+  /** The lane's cards other than the dragged one: the gaps are counted among them. */
+  const others = dragged === undefined ? group.cards : group.cards.filter(card => card.taskId !== dragged.taskId)
+  const hover = context.interaction.hover
+  const lineAt = dragged !== undefined && verdict !== undefined && verdict.kind !== 'refused' && hover?.lane === group.lane
+    ? Math.min(hover.index, others.length)
+    : undefined
+  /** The cards as rendered, with the insertion line in the gap the pointer is over. */
+  const body: ReactNode[] = []
+  let gap = 0
+  for (const card of group.cards) {
+    const moving = card.taskId === dragged?.taskId
+    if (!moving && gap === lineAt) body.push(h('div', { key: 'drop-line', className: 'mw-drop-line', 'aria-hidden': 'true' }))
+    body.push(h(Card, {
+      key: card.taskId,
+      card,
+      laneCards: group.cards,
+      expanded: view.expandedCardId === card.taskId,
+      onToggle: () => actions.toggleCard(card.taskId),
+      t,
+      now,
+      context,
+    }))
+    if (!moving) gap += 1
+  }
+  if (lineAt !== undefined && lineAt >= others.length) body.push(h('div', { key: 'drop-line', className: 'mw-drop-line', 'aria-hidden': 'true' }))
   return h('section', {
     className: 'mw-lane',
     'data-mw-lane': group.lane,
     'data-mw-tone': LANE_TONES[group.lane],
     'data-mw-stale': group.stale ? '' : undefined,
+    'data-mw-drop': verdict === undefined ? undefined : dropMark(verdict),
     'aria-labelledby': headingId,
+    onDragOver: (event: BoardDragEvent) => {
+      // Only a lit lane accepts the drop; elsewhere the browser shows "no".
+      if (dragged === undefined || verdict === undefined || verdict.kind === 'refused') return
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+      context.moves.hoverAt(slotOfEvent(event, group.lane, dragged.taskId, others.length))
+    },
+    onDragLeave: (event: BoardDragEvent & { readonly relatedTarget?: unknown }) => {
+      // Leaving for a child of the lane is not leaving the lane.
+      const into = event.relatedTarget as { closest?(selector: string): unknown } | null | undefined
+      const inside = into?.closest?.(`section[data-mw-lane="${group.lane}"]`)
+      if ((inside === null || inside === undefined) && context.interaction.hover?.lane === group.lane) context.moves.hoverAt(undefined)
+    },
+    onDrop: (event: BoardDragEvent) => {
+      event.preventDefault()
+      if (dragged === undefined || verdict === undefined) return
+      context.moves.drop(dragged, verdict, slotOfEvent(event, group.lane, dragged.taskId, others.length))
+    },
   },
   h('header', { className: 'mw-lane-head' },
     h('span', { className: 'mw-lane-glyph' }, glyph(group.lane)),
@@ -344,18 +534,16 @@ function Lane(props: {
     h('span', { className: 'mw-lane-count', 'aria-label': t('lane.count', { n: group.cards.length, lane: t(`lane.${group.lane}`) }) }, String(group.cards.length)),
     // The lane's meaning is the rail segment's tooltip; under the header only
     // the fact that changes how the cards should be read: they are stale.
-    group.stale ? h('span', { className: 'mw-lane-hint' }, glyph('clock', 12), t('lane.stale')) : null),
+    group.stale ? h('span', { className: 'mw-lane-hint' }, glyph('clock', 12), t('lane.stale')) : null,
+    verdict?.kind === 'refused'
+      ? h('span', { className: 'mw-drop-note' }, glyph('alert', 12), t(`drop.${verdict.reason}`))
+      : verdict?.kind === 'rezone'
+        ? h('span', { className: 'mw-drop-note' }, glyph('move', 12), verdict.states.map(state => t(`state.${state}`)).join(' · '))
+        : null),
   h('div', { className: 'mw-lane-body', role: 'list' },
-    group.cards.length === 0
+    group.cards.length === 0 && lineAt === undefined
       ? h('p', { className: 'mw-lane-empty' }, t('lane.empty'))
-      : group.cards.map(card => h(Card, {
-        key: card.taskId,
-        card,
-        expanded: view.expandedCardId === card.taskId,
-        onToggle: () => actions.toggleCard(card.taskId),
-        t,
-        now,
-      }))))
+      : body))
 }
 
 /** Highest priority MyWork stores (Beads `P0` inverted, ADR023). */
@@ -376,15 +564,34 @@ function Priority(props: { readonly priority: number; readonly t: Translate }): 
   }, ...[0, 1, 2, 3].map(index => h('i', { key: index, 'data-mw-on': index < level ? '' : undefined })))
 }
 
-/** One card (B-31). */
+/** A key event, as much of it as a card uses. */
+interface KeyEvent {
+  readonly key: string
+  /** The physical key, independent of the keyboard layout. */
+  readonly code?: string
+  readonly altKey: boolean
+  readonly ctrlKey: boolean
+  readonly metaKey: boolean
+  readonly shiftKey: boolean
+  preventDefault(): void
+}
+
+/** One card (B-31), draggable and keyboard-movable on a board that can write (B-34, B-35). */
 function Card(props: {
   readonly card: BoardCard
+  readonly laneCards: readonly BoardCard[]
   readonly expanded: boolean
   readonly onToggle: () => void
   readonly t: Translate
   readonly now: EpochMs
+  readonly context: MoveContext
 }): ReactElement {
-  const { card, expanded, onToggle, t, now } = props
+  const { card, laneCards, expanded, onToggle, t, now, context } = props
+  const { moves, interaction, allowed, dragged } = context
+  const pending = interaction.pending.includes(card.taskId)
+  const movable = allowed !== undefined && !pending
+  // Where a dragged card lands is the lane's to decide, from the pointer's gap
+  // between cards (`Lane`); a card is not a drop target of its own.
   const detailsId = `mw-card-details-${card.taskId}`
   const meta: ReactNode[] = [h('span', { key: 'id', className: 'mw-card-id' }, card.taskId)]
   if (card.roleId !== undefined) meta.push(h('span', { key: 'role', className: 'mw-meta-item' }, glyph('role', 12), card.roleId))
@@ -395,6 +602,7 @@ function Card(props: {
   if (card.completedAt !== undefined) {
     meta.push(h('span', { key: 'done', className: 'mw-meta-item' }, glyph('clock', 12), t('card.finished', { t: relativeAge(card.completedAt, now, t) })))
   }
+  const title = card.title === '' ? card.taskId : card.title
 
   return h('article', {
     className: 'mw-card',
@@ -405,26 +613,73 @@ function Card(props: {
     'data-mw-card-expanded': expanded ? '' : undefined,
     'data-mw-live': isLive(card) ? '' : undefined,
     'data-mw-attention': card.attention?.reason,
+    'data-mw-pending': pending ? '' : undefined,
+    'data-mw-dragging': dragged?.taskId === card.taskId ? '' : undefined,
+    'aria-busy': pending ? 'true' : undefined,
+    draggable: movable ? 'true' : undefined,
     onClick: onToggle,
+    onDragStart: (event: BoardDragEvent) => {
+      if (!movable) return
+      event.dataTransfer?.setData?.('text/plain', card.taskId)
+      if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+      // The browser takes the drag image after this handler returns; marking the
+      // card as dragged (it dims) right now would put the dimmed card in it.
+      const begin = (): void => moves.beginDrag(card.taskId)
+      if (typeof globalThis.requestAnimationFrame === 'function') globalThis.requestAnimationFrame(begin)
+      else globalThis.setTimeout(begin, 0)
+    },
+    onDragEnd: () => moves.endDrag(),
+    onKeyDown: (event: KeyEvent) => {
+      if (!movable || event.ctrlKey || event.metaKey) return
+      // By the physical key as well as the character: on a Russian layout the
+      // M key types "ь".
+      const isM = event.code === 'KeyM' || event.key === 'm' || event.key === 'M'
+      if (isM && !event.altKey && !event.shiftKey) {
+        event.preventDefault()
+        moves.openMenu(card)
+      } else if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+        event.preventDefault()
+        moves.step(card, laneCards, event.key === 'ArrowUp' ? -1 : 1)
+      }
+    },
   },
   h('div', { className: 'mw-card-top' },
     h('span', { className: 'mw-chip' }, h('span', { className: 'mw-chip-dot', 'aria-hidden': 'true' }), t(`state.${card.exactState}`)),
-    card.priority === undefined ? null : h(Priority, { priority: card.priority, t })),
+    h('span', { className: 'mw-card-tools' },
+      card.priority === undefined ? null : h(Priority, { priority: card.priority, t }),
+      movable
+        ? h('button', {
+          type: 'button',
+          className: 'mw-icon-button mw-card-move',
+          'aria-label': t('move.open', { title }),
+          'aria-keyshortcuts': 'M',
+          title: t('move.hint'),
+          onClick: (event: { stopPropagation(): void }) => {
+            event.stopPropagation()
+            moves.openMenu(card)
+          },
+        }, glyph('move', 14))
+        : null)),
   h('h3', { className: 'mw-card-title' },
     h('button', {
       type: 'button',
       className: 'mw-card-toggle',
       'aria-expanded': expanded ? 'true' : 'false',
       'aria-controls': detailsId,
+      'aria-describedby': movable ? MOVE_KEYS_ID : undefined,
+      'aria-keyshortcuts': movable ? 'M Alt+ArrowUp Alt+ArrowDown' : undefined,
       title: expanded ? t('card.collapse') : t('card.expand'),
       onClick: (event: { stopPropagation(): void }) => {
         event.stopPropagation()
         onToggle()
       },
-    }, card.title === '' ? card.taskId : card.title)),
+    }, title)),
   card.attention === undefined
     ? null
     : h('div', { className: 'mw-attention' }, h('span', null, glyph('alert', 14)), t(`attention.${card.attention.reason}`)),
+  card.moveReason === undefined
+    ? null
+    : h('p', { className: 'mw-move-reason' }, h('span', { className: 'mw-move-reason-label' }, t('card.reason')), card.moveReason),
   h('div', { className: 'mw-card-meta' }, ...meta),
   expanded ? h(CardDetails, { card, id: detailsId, t }) : null)
 }
@@ -443,6 +698,164 @@ function CardDetails(props: { readonly card: BoardCard; readonly id: string; rea
   if (card.dependsOn.length > 0) row('deps', t('card.dependsOn'), card.dependsOn.join(', '))
   if (card.epicId !== undefined) row('epic', t('details.epic'), card.epicId)
   return h('div', { className: 'mw-details', id }, h('dl', null, ...rows))
+}
+
+/** The name a notice uses for its card: the title, or the id. */
+function nameOf(snapshot: BoardSnapshot, taskId: string): string {
+  const card = snapshot.zones.flatMap(zone => zone.cards).find(entry => entry.taskId === taskId)
+  return card === undefined || card.title === '' ? taskId : card.title
+}
+
+/**
+ * The polite live region. Always present; it holds the words of the last move
+ * that landed — the card moving is the visible answer, this is the audible one.
+ */
+function Announcer(props: {
+  readonly notice: MovesState['notice']
+  readonly snapshot: BoardSnapshot
+  readonly t: Translate
+}): ReactElement {
+  const { notice, snapshot, t } = props
+  const words = notice?.kind !== 'moved'
+    ? ''
+    : notice.position !== undefined
+      ? t('notice.reordered', { title: nameOf(snapshot, notice.taskId), n: notice.position.n, of: notice.position.of })
+      : t('notice.moved', { title: nameOf(snapshot, notice.taskId), state: t(`state.${notice.code}` as WordKey) })
+  // The words sit in a child keyed by the answer, so the same words for a second
+  // answer (Alt+Down twice) are a new node — and are announced again.
+  return h('div', { className: 'mw-visually-hidden', role: 'status', 'aria-live': 'polite' },
+    words === '' ? null : h('span', { key: String(notice?.at ?? 0) }, words))
+}
+
+/** A refusal: an alert with its reason, until dismissed or replaced by the next answer. */
+function Notice(props: {
+  readonly notice: NonNullable<MovesState['notice']>
+  readonly snapshot: BoardSnapshot
+  readonly moves: MovesHandle
+  readonly t: Translate
+}): ReactElement {
+  const { notice, snapshot, moves, t } = props
+  const name = nameOf(snapshot, notice.taskId)
+  const reason = notice.code.startsWith('drop.')
+    ? t(notice.code as WordKey)
+    : t(`refusal.${(KNOWN_REFUSAL_WORDS.has(notice.code) ? notice.code : 'other') as RefusalCode}`)
+  return h('div', { className: 'mw-notice', role: 'alert', 'data-mw-refusal': notice.code, 'data-mw-tone': 'danger' },
+    h('span', { className: 'mw-banner-icon' }, glyph('alert', 18)),
+    h('div', null,
+      h('div', { className: 'mw-banner-title' }, t(notice.code === 'partial' ? 'notice.partial' : 'notice.refused', { title: name })),
+      h('div', { className: 'mw-banner-body' }, reason)),
+    h('button', { type: 'button', className: 'mw-icon-button', 'aria-label': t('notice.dismiss'), onClick: () => moves.dismiss() }, glyph('close', 14)))
+}
+
+/**
+ * The move sheet (B-34): the keyboard's whole menu, or the one step a drop
+ * needs to finish — choosing between states, or giving the reason a target asks
+ * for. Every target listed is one the server offers; a card with none says so.
+ */
+function MoveSheetView(props: {
+  readonly card: BoardCard
+  readonly laneCards: readonly BoardCard[]
+  readonly context: MoveContext
+  readonly t: Translate
+}): ReactElement {
+  const { card, laneCards, context, t } = props
+  const { moves, allowed } = context
+  const sheet = context.interaction.sheet
+  const headingId = `mw-sheet-${card.taskId}`
+  const title = card.title === '' ? card.taskId : card.title
+  const sending = sheet?.sending === true
+  const body: ReactNode[] = []
+  // A refusal of this sheet's move is shown here, where the typed reason still
+  // is, instead of closing the sheet and losing it.
+  if (sheet?.error !== undefined) {
+    const code = sheet.error
+    body.push(h('p', { key: 'error', className: 'mw-sheet-error', role: 'alert', 'data-mw-refusal': code },
+      glyph('alert', 14),
+      code.startsWith('drop.') ? t(code as WordKey) : t(`refusal.${(KNOWN_REFUSAL_WORDS.has(code) ? code : 'other') as RefusalCode}`)))
+  }
+  if (sheet?.chosen !== undefined) {
+    const chosen = sheet.chosen
+    const reasonId = `mw-sheet-reason-${card.taskId}`
+    body.push(
+      h('p', { key: 'target', className: 'mw-sheet-target', 'data-mw-tone': LANE_TONES[laneOfState(chosen)] },
+        h('span', { className: 'mw-chip-dot', 'aria-hidden': 'true' }), t('move.to', { state: t(`state.${chosen}`) })),
+      h('label', { key: 'label', className: 'mw-sheet-label', htmlFor: reasonId }, t('move.reason')),
+      h('textarea', {
+        key: 'reason',
+        id: reasonId,
+        className: 'mw-reason',
+        rows: 3,
+        maxLength: 500,
+        autoFocus: true,
+        value: sheet.reason,
+        placeholder: t(`move.reason.${chosen}`),
+        onChange: (event: { readonly target: { readonly value: string } }) => moves.setReason(event.target.value),
+        onKeyDown: (event: KeyEvent) => {
+          if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+            event.preventDefault()
+            moves.confirm()
+          }
+        },
+      }),
+      h('div', { key: 'actions', className: 'mw-sheet-actions' },
+        h('button', { type: 'button', className: 'mw-button', onClick: () => moves.closeSheet() }, t('move.cancel')),
+        h('button', {
+          type: 'button',
+          className: 'mw-button mw-button-primary',
+          disabled: sending || sheet.reason.trim() === '',
+          'aria-busy': sending ? 'true' : undefined,
+          onClick: () => moves.confirm(),
+        }, sending ? t('move.sending') : t('move.confirm'))),
+    )
+  } else {
+    const states = sheet?.states ?? []
+    if (states.length === 0) {
+      body.push(h('p', { key: 'none', className: 'mw-sheet-empty' }, t(allowed === undefined ? 'drop.read-only' : isFinal(card) ? 'move.final' : 'move.none')))
+    } else {
+      body.push(h('div', { key: 'targets', className: 'mw-sheet-targets', role: 'group', 'aria-label': t('move.targets') },
+        ...states.map((state: RezoneTarget, index: number) => h('button', {
+          key: state,
+          type: 'button',
+          className: 'mw-target',
+          'data-mw-target': state,
+          'data-mw-tone': LANE_TONES[laneOfState(state)],
+          autoFocus: index === 0,
+          disabled: sending,
+          onClick: () => moves.choose(state),
+        },
+        h('span', { className: 'mw-chip-dot', 'aria-hidden': 'true' }),
+        h('span', { className: 'mw-target-state' }, t(`state.${state}`)),
+        h('span', { className: 'mw-target-lane' }, t(`lane.${laneOfState(state)}`)),
+        needsReason(allowed, state) ? h('span', { className: 'mw-target-note' }, t('move.needsReason')) : null))))
+    }
+    if (sheet?.menu === true) {
+      const up = stepPoint(laneCards, card, -1)
+      const down = stepPoint(laneCards, card, 1)
+      body.push(h('div', { key: 'order', className: 'mw-sheet-order', role: 'group', 'aria-label': t('move.order') },
+        h('button', { type: 'button', className: 'mw-button', disabled: up === undefined, 'aria-keyshortcuts': 'Alt+ArrowUp', onClick: () => moves.step(card, laneCards, -1) }, t('move.up')),
+        h('button', { type: 'button', className: 'mw-button', disabled: down === undefined, 'aria-keyshortcuts': 'Alt+ArrowDown', onClick: () => moves.step(card, laneCards, 1) }, t('move.down'))))
+    }
+    body.push(h('div', { key: 'actions', className: 'mw-sheet-actions' },
+      h('button', { type: 'button', className: 'mw-button', autoFocus: states.length === 0, onClick: () => moves.closeSheet() }, t('move.cancel'))))
+  }
+  return h('div', {
+    className: 'mw-sheet',
+    role: 'dialog',
+    'aria-modal': 'false',
+    'aria-labelledby': headingId,
+    'data-mw-move-menu': sheet?.chosen !== undefined ? 'reason' : sheet?.menu === true ? 'menu' : 'choose',
+    onKeyDown: (event: KeyEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        moves.closeSheet()
+      }
+    },
+  },
+  h('header', { className: 'mw-sheet-head' },
+    h('span', { className: 'mw-sheet-kicker' }, glyph('move', 14), t('move.title')),
+    h('h2', { className: 'mw-sheet-title', id: headingId }, title),
+    h('span', { className: 'mw-card-id' }, `${card.taskId} · ${t(`state.${card.exactState}`)}`)),
+  ...body)
 }
 
 /** Whole-board states that replace the lanes. */

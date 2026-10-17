@@ -309,9 +309,10 @@ export {
 } from './claim.ts'
 export { assertCredentialReference, authorizeOperation, isWithinRoot } from './security.ts'
 export {
-  applyDropIntent,
   assertSinglePlacement,
+  boardMoves,
   boardOrdering,
+  fingerprintOf,
   isOrderKey,
   isTaskZone,
   legalDropTargets,
@@ -321,6 +322,7 @@ export {
   projectTaskZone,
   renumberKeys,
   resolveInsertion,
+  rezoneTargetsOf,
   taskStatesOfZone,
   zoneOfState,
   type BoardProjection,
@@ -328,14 +330,23 @@ export {
   type BoardProjectionResult,
   type BoardProjectionState,
   type BoardReadOutcome,
+  type BoardStoredPlacement,
   type BoardTaskFacts,
   type BoardZoneMemo,
   type InsertionResolution,
   type OrderedCard,
   type PanelStateInput,
-  type PlacementChange,
   type ProjectedZone,
 } from './board.ts'
+export {
+  applyDropIntent,
+  resolveDropIntent,
+  type PlacementChange,
+  type DropPosition,
+  type ResolvedDrop,
+  type ResolvedReorder,
+  type ResolvedRezone,
+} from './board-resolve.ts'
 export { SURFACE_TARGETS, resolveSurfacePolicy, suppressesMotion, type SurfaceTarget } from './theme.ts'
 export {
   formatModelRoute,

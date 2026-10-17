@@ -1030,7 +1030,11 @@ export function createWorker(deps: WorkerDeps): Worker {
         })
         return ok(written.ref, meta)
       })
-      if (!stored.ok) return stored
+      if (!stored.ok) {
+        return fail(new MyWorkError(stored.error.code, stored.error.message, {
+          details: { ...stored.error.details, artifactRefs: Object.freeze([...refs]) },
+        }), meta)
+      }
       refs.push(stored.value)
     }
     const written = Object.freeze(refs)
@@ -1091,6 +1095,51 @@ export function createWorker(deps: WorkerDeps): Worker {
     // `R-73` (D5) in one line: the head that was read is the pin, and a deployment
     // that mounted no reader keeps the pin of the registration.
     return collectGateVerdicts(attempt, worktree, headSha ?? worktree.headSha, meta)
+  }
+
+  /** One completion path keeps the head, gate evidence and settlement identical after run and resume. */
+  async function finishRun(
+    attempt: AttemptRecord,
+    worktree: WorktreeRef,
+    run: AttemptRunOutcome,
+    base: Omit<SettlementInput, 'outcome' | 'reused'>,
+  ): Promise<Result<AttemptRunReport>> {
+    const { meta } = base
+    const sessionId = run.sessionId
+    const reason = run.reason
+    // §19, E-17: the verdicts are asked for and recorded after the session
+    // answered and before a `completed` report is possible. A set that did not
+    // pass settles the attempt as failed, so nothing can queue a review of work
+    // that nothing verified.
+    const runRefs = Object.freeze([...base.artifactRefs, ...run.artifactRefs])
+    // `R-73` (D5): one reading of the attempt's head, taken after the work and
+    // before the gates, serves both statements that must not disagree — the pin
+    // every verdict answers about, and the head the attempt settles with.
+    const head = await attemptHead(worktree, run.outcome, meta)
+    if (!head.ok) return refuse({ ...base, artifactRefs: runRefs }, head.error)
+    const settlesWith =
+      head.value === undefined
+        ? {}
+        : { headSha: head.value, worktree: Object.freeze({ ...worktree, headSha: head.value }) }
+    const verdicts = await gateVerdictsFor(attempt, worktree, head.value, run.outcome, meta)
+    if (!verdicts.ok) {
+      // The verdicts written before the judgement are still this attempt's
+      // evidence, so the report of the failed attempt names them too.
+      const written = verdicts.error.details?.['artifactRefs'] as readonly ArtifactRef[] | undefined
+      return refuse(
+        { ...base, ...settlesWith, artifactRefs: Object.freeze([...runRefs, ...(written ?? [])]) },
+        verdicts.error,
+      )
+    }
+    return settle({
+      ...base,
+      ...settlesWith,
+      artifactRefs: Object.freeze([...runRefs, ...verdicts.value]),
+      outcome: run.outcome,
+      ...(sessionId === undefined ? {} : { sessionId }),
+      ...(reason === undefined ? {} : { reason }),
+      reused: false,
+    })
   }
 
   /** Start the attempt's session: the run path, where no session exists yet. */
@@ -1242,41 +1291,7 @@ export function createWorker(deps: WorkerDeps): Worker {
         options,
       )
       if (!ran.ok) return refuse(withSnapshot, ran.error)
-      const sessionId = ran.value.sessionId
-      const reason = ran.value.reason
-      // §19, E-17: the verdicts are asked for and recorded after the session
-      // answered and before a `completed` report is possible. A set that did not
-      // pass settles the attempt as failed, so nothing can queue a review of work
-      // that nothing verified.
-      const runRefs = Object.freeze([snapshot.value, ...ran.value.artifactRefs])
-      // `R-73` (D5): one reading of the attempt's head, taken after the work and
-      // before the gates, serves both statements that must not disagree — the pin
-      // every verdict answers about, and the head the attempt settles with.
-      const head = await attemptHead(worktree, ran.value.outcome, meta)
-      if (!head.ok) return refuse({ ...withSnapshot, artifactRefs: runRefs }, head.error)
-      const settlesWith =
-        head.value === undefined
-          ? {}
-          : { headSha: head.value, worktree: Object.freeze({ ...worktree, headSha: head.value }) }
-      const verdicts = await gateVerdictsFor(attempt, worktree, head.value, ran.value.outcome, meta)
-      if (!verdicts.ok) {
-        // The verdicts written before the judgement are still this attempt's
-        // evidence, so the report of the failed attempt names them too.
-        const written = verdicts.error.details?.['artifactRefs'] as readonly ArtifactRef[] | undefined
-        return refuse(
-          { ...withSnapshot, ...settlesWith, artifactRefs: Object.freeze([...runRefs, ...(written ?? [])]) },
-          verdicts.error,
-        )
-      }
-      return settle({
-        ...withSnapshot,
-        ...settlesWith,
-        artifactRefs: Object.freeze([...runRefs, ...verdicts.value]),
-        outcome: ran.value.outcome,
-        ...(sessionId === undefined ? {} : { sessionId }),
-        ...(reason === undefined ? {} : { reason }),
-        reused: false,
-      })
+      return finishRun(attempt, worktree, ran.value, withSnapshot)
     },
 
     async resumeAttempt(
@@ -1341,35 +1356,7 @@ export function createWorker(deps: WorkerDeps): Worker {
         options,
       )
       if (!ran.ok) return refuse(withSnapshot, ran.error)
-      const sessionId = ran.value.sessionId
-      const reason = ran.value.reason
-      // An adopted attempt answers for its gates exactly like a fresh run: a
-      // restart that skipped verification would let a crash launder a review. Its
-      // head is read the same way, from the checkout the restart adopted (`R-73`).
-      const runRefs = Object.freeze([snapshot.value, ...ran.value.artifactRefs])
-      const head = await attemptHead(worktree, ran.value.outcome, meta)
-      if (!head.ok) return refuse({ ...withSnapshot, artifactRefs: runRefs }, head.error)
-      const settlesWith =
-        head.value === undefined
-          ? {}
-          : { headSha: head.value, worktree: Object.freeze({ ...worktree, headSha: head.value }) }
-      const verdicts = await gateVerdictsFor(attempt, worktree, head.value, ran.value.outcome, meta)
-      if (!verdicts.ok) {
-        const written = verdicts.error.details?.['artifactRefs'] as readonly ArtifactRef[] | undefined
-        return refuse(
-          { ...withSnapshot, ...settlesWith, artifactRefs: Object.freeze([...runRefs, ...(written ?? [])]) },
-          verdicts.error,
-        )
-      }
-      return settle({
-        ...withSnapshot,
-        ...settlesWith,
-        artifactRefs: Object.freeze([...runRefs, ...verdicts.value]),
-        outcome: ran.value.outcome,
-        ...(sessionId === undefined ? {} : { sessionId }),
-        ...(reason === undefined ? {} : { reason }),
-        reused: false,
-      })
+      return finishRun(attempt, worktree, ran.value, withSnapshot)
     },
   })
 }

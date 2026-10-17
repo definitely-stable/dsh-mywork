@@ -176,8 +176,10 @@ test('the error vocabulary is exactly the one the architecture lists', () => {
   // refusal. `STALE_APPROVAL` closes the list because E-23 adds it for an
   // approval whose head moved; the integrator reads the catalogue at run time and
   // answers with `STALE_REVISION` while the member is absent, so the addition is
-  // additive rather than a rename (MW-025). Keeping them in one pinned list is
-  // what makes an accidental removal or rename fail loudly.
+  // additive rather than a rename (MW-025). The board's drop refusals (B-07)
+  // follow it: admission-only edges, an ambiguous target, and a missing reason.
+  // Keeping them in one pinned list is what makes an accidental removal or
+  // rename fail loudly.
   assert.deepEqual([...contracts.MYWORK_ERROR_CODES], [
     'ADAPTER_UNAVAILABLE',
     'CAPABILITY_UNSUPPORTED',
@@ -200,5 +202,8 @@ test('the error vocabulary is exactly the one the architecture lists', () => {
     'PLAN_MUTATION_RECOVERY',
     'ENTITY_CYCLE',
     'STALE_APPROVAL',
+    'ADMISSION_REQUIRED',
+    'TARGET_STATE_REQUIRED',
+    'REASON_REQUIRED',
   ])
 })

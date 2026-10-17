@@ -81,6 +81,18 @@ export type MyWorkErrorCode =
    * changed and must be reviewed again.
    */
   | 'STALE_APPROVAL'
+  /**
+   * The move needs admission, not a drop: `ready → assigned` is reachable only
+   * through `admitAttempt` (ADR018, §17), so the card is started, not dragged.
+   */
+  | 'ADMISSION_REQUIRED'
+  /**
+   * The drop target admits more than one state and the request named none; the
+   * resolver never guesses which one was meant (B-07).
+   */
+  | 'TARGET_STATE_REQUIRED'
+  /** The move needs a stated reason and carried none (MW-050). */
+  | 'REASON_REQUIRED'
 
 /** Every error code, in the order the architecture lists them. */
 export const MYWORK_ERROR_CODES: readonly MyWorkErrorCode[] = Object.freeze([
@@ -105,6 +117,9 @@ export const MYWORK_ERROR_CODES: readonly MyWorkErrorCode[] = Object.freeze([
   'PLAN_MUTATION_RECOVERY',
   'ENTITY_CYCLE',
   'STALE_APPROVAL',
+  'ADMISSION_REQUIRED',
+  'TARGET_STATE_REQUIRED',
+  'REASON_REQUIRED',
 ])
 
 /**

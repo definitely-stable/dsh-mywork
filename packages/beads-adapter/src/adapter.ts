@@ -368,6 +368,18 @@ export class BeadsTaskGraphAdapter implements TaskGraphPort {
    * @param id - task to read.
    */
   async get(id: TaskId): Promise<Task> {
+    const task = await this.readRow(id)
+    const dependencies = await this.dependencies(id)
+    return Object.freeze({ ...task, dependsOn: Object.freeze(dependencies.map(edge => edge.to)) })
+  }
+
+  /**
+   * One task without its edges: a single `bd show`. For reads that need the
+   * state and revision only — a guard — where `get`'s extra `bd dep list` would
+   * cost a whole process start for nothing.
+   * @param id - task to read.
+   */
+  private async readRow(id: TaskId): Promise<Task> {
     await this.requireWorkspace()
     const result = await this.run(['show', id, '--json'])
     if (result.code !== 0) throw this.failedCommand(`show ${id}`, result.code, result.stderr)
@@ -378,9 +390,7 @@ export class BeadsTaskGraphAdapter implements TaskGraphPort {
         details: { taskId: id },
       })
     }
-    const dependencies = await this.dependencies(id)
-    const task = this.toTask(row)
-    return Object.freeze({ ...task, dependsOn: Object.freeze(dependencies.map(edge => edge.to)) })
+    return this.toTask(row)
   }
 
   /**
@@ -638,7 +648,9 @@ export class BeadsTaskGraphAdapter implements TaskGraphPort {
       // Re-read to learn the current status the guard must name: `--if-status`
       // compares against a literal, and the caller gave us a revision, not a
       // status. The read also makes the stale check explicit before the write.
-      const current = await this.get(command.id)
+      // Only the row is needed — status and revision — not its edges, so this is
+      // one `bd show` instead of `get`'s two commands.
+      const current = await this.readRow(command.id)
       if (command.expectedRevision !== undefined && current.revision !== command.expectedRevision) {
         throw new MyWorkError('STALE_REVISION', `dsh-mywork: task "${command.id}" moved on`, {
           details: {
