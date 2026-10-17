@@ -62,12 +62,50 @@ export interface BoardPlacementRow extends BoardStoredPlacement {
   readonly boardRevision: number
 }
 
-/** A move the board accepted, as recorded under its `operationId`. */
+/**
+ * A rezone whose state change was started but whose place is not saved yet.
+ *
+ * Written **before** the graph is asked to move the task, so a crash, a thrown
+ * placement write or a transition that answered with an error after it landed
+ * leaves a record a retry can finish from: it carries everything the rows need
+ * that the graph does not keep — above all the reason a `blocked` or
+ * `cancelled` drop must have.
+ */
+export interface BoardPendingMove {
+  /** Idempotency key of the move. */
+  readonly operationId: string
+  /** Task being moved. */
+  readonly taskId: TaskId
+  /** State the task was moved from. */
+  readonly fromState: TaskState
+  /** State the task is being moved to. */
+  readonly toState: TaskState
+  /** Zone the card lands in. */
+  readonly zone: BoardZone
+  /** Reason the drop carried, when it had one. */
+  readonly reason?: string
+}
+
+/** One zone revision a move changed: `[zone, before, after]`. */
+export type BoardColumnChange = readonly [zone: BoardZone, before: number, after: number]
+
+/**
+ * A move as recorded under its `operationId`: either finished (`outcome`) or
+ * started and not finished (`pending`) — never both.
+ */
 export interface BoardOperationRecord {
-  /** Digest of the request the outcome answers; a different one is a reused key. */
+  /** Digest of the request the record answers; a different one is a reused key. */
   readonly fingerprint: string
-  /** The outcome as first answered. */
-  readonly outcome: BoardMoveResult
+  /** The outcome as first answered, once the move finished. */
+  readonly outcome?: BoardMoveResult
+  /** The started rezone, while it has not finished. */
+  readonly pending?: BoardPendingMove
+  /**
+   * Zone revisions the finished move changed. A retried batch replays its
+   * finished members from here so the members that failed the first time are
+   * judged against the zones as the batch itself left them.
+   */
+  readonly columns?: readonly BoardColumnChange[]
   /** Clock reading of the record. */
   readonly at: number
 }
@@ -104,16 +142,49 @@ export interface BoardPersistence {
    */
   writePlacements(viewId: string, rows: readonly BoardPlacementRow[], record?: BoardOperationRecord): void
   /**
-   * Replace a recorded outcome (the board revision is known only after the
-   * write is projected). A missing record is left missing.
-   * @param outcome - the outcome, keyed by its `operationId`.
+   * Record a started rezone before the graph is asked to move the task. An
+   * existing record under the key — pending or finished — is left as it is.
+   * @param viewId - the view.
+   * @param record - the pending record.
    */
-  updateOperation(outcome: BoardMoveResult): void
+  beginOperation(viewId: string, record: BoardOperationRecord & { readonly pending: BoardPendingMove }): void
   /**
-   * The recorded outcome of a move, if one was recorded.
+   * Replace a recorded outcome (the board revision and the zone revisions are
+   * known only after the write is projected). A missing record is left missing.
+   * @param outcome - the outcome, keyed by its `operationId`.
+   * @param columns - the zone revisions the move changed.
+   */
+  updateOperation(outcome: BoardMoveResult, columns?: readonly BoardColumnChange[]): void
+  /**
+   * The record of a move, if one was recorded.
    * @param operationId - the move's idempotency key.
    */
   operation(operationId: string): BoardOperationRecord | undefined
+  /**
+   * Delete move records older than `before`. Retries only make sense within a
+   * client's retry horizon; past it a record is dead weight in a table that
+   * would otherwise grow with every drag.
+   * @param before - clock reading; strictly older records go.
+   * @returns how many records were deleted.
+   */
+  pruneOperations(before: number): number
+  /**
+   * Delete placement rows that no longer describe a card: its task left the
+   * graph, or it now renders in another zone. Such a row is already ignored by
+   * the projection; deleting it keeps an old order or reason from coming back
+   * when the task returns to that zone by another path.
+   * @param viewId - the view.
+   * @param taskIds - tasks whose rows go.
+   */
+  forgetPlacements(viewId: string, taskIds: readonly TaskId[]): void
+  /**
+   * Clear the stored reason of rows whose task changed state inside the same
+   * zone: the order stays the person's, but a reason given for the old state
+   * must not be shown for the new one.
+   * @param viewId - the view.
+   * @param taskIds - tasks whose reasons go.
+   */
+  clearReasons(viewId: string, taskIds: readonly TaskId[]): void
 }
 
 const ZONES = new Set<string>(BOARD_ZONES)
@@ -153,31 +224,83 @@ function memoOf(json: string | undefined): BoardProjectionState | undefined {
   })
 }
 
-/** Insert a move record; a second record under the same key is ignored, so the first outcome stays the answer. */
+/** The stored JSON of a record: a finished outcome (with its zone changes) or a pending move. */
+function recordJson(record: BoardOperationRecord): string {
+  if (record.outcome !== undefined) {
+    return JSON.stringify(record.columns === undefined ? record.outcome : { ...record.outcome, columns: record.columns })
+  }
+  return JSON.stringify({ pending: record.pending })
+}
+
+/**
+ * Insert a move record. A pending record never replaces anything; a finished
+ * one replaces only the **pending** record of the same request — so the first
+ * finished outcome stays the answer, and a pending record is upgraded by the
+ * write that finishes its move.
+ */
 function insertOperation(tx: SqlExecutor, viewId: string, record: BoardOperationRecord): void {
+  const operationId = record.outcome?.operationId ?? record.pending?.operationId
+  const taskId = record.outcome?.taskId ?? record.pending?.taskId
+  if (operationId === undefined || taskId === undefined) throw new TypeError('dsh-mywork: a board operation record needs an outcome or a pending move')
   tx.run(
-    `INSERT INTO board_operation (operation_id, view_id, task_id, fingerprint, outcome_json, recorded_at)
-     VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(operation_id) DO NOTHING`,
-    record.outcome.operationId,
+    record.outcome === undefined
+      ? `INSERT INTO board_operation (operation_id, view_id, task_id, fingerprint, outcome_json, recorded_at)
+         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(operation_id) DO NOTHING`
+      : `INSERT INTO board_operation (operation_id, view_id, task_id, fingerprint, outcome_json, recorded_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(operation_id) DO UPDATE SET outcome_json = excluded.outcome_json, recorded_at = excluded.recorded_at
+         WHERE board_operation.fingerprint = excluded.fingerprint
+           AND json_extract(board_operation.outcome_json, '$.pending') IS NOT NULL`,
+    operationId,
     viewId,
-    record.outcome.taskId,
+    taskId,
     record.fingerprint,
-    JSON.stringify(record.outcome),
+    recordJson(record),
     record.at,
   )
 }
 
-/** A recorded outcome read back, or `undefined` when it is unreadable. */
-function outcomeOf(json: string | undefined): BoardMoveResult | undefined {
+/** The readable parts of a stored record, or `undefined` when it is not this build's shape. */
+function recordOf(json: string | undefined): Pick<BoardOperationRecord, 'outcome' | 'pending' | 'columns'> | undefined {
   if (json === undefined) return undefined
+  let parsed: unknown
   try {
-    const parsed = JSON.parse(json) as Partial<BoardMoveResult>
-    if (typeof parsed.taskId !== 'string' || typeof parsed.operationId !== 'string') return undefined
-    if (parsed.command !== 'board.reorder' && parsed.command !== 'board.rezone') return undefined
-    return Object.freeze(parsed as BoardMoveResult)
+    parsed = JSON.parse(json)
   } catch {
     return undefined
   }
+  if (parsed === null || typeof parsed !== 'object') return undefined
+  const raw = parsed as Record<string, unknown>
+  if (raw.pending !== undefined) {
+    const pending = raw.pending as Partial<BoardPendingMove> | null
+    if (pending === null || typeof pending !== 'object') return undefined
+    if (typeof pending.operationId !== 'string' || typeof pending.taskId !== 'string') return undefined
+    if (!STATES.has(String(pending.fromState)) || !STATES.has(String(pending.toState)) || !ZONES.has(String(pending.zone))) return undefined
+    return Object.freeze({
+      pending: Object.freeze({
+        operationId: pending.operationId,
+        taskId: pending.taskId,
+        fromState: pending.fromState as TaskState,
+        toState: pending.toState as TaskState,
+        zone: pending.zone as BoardZone,
+        ...(typeof pending.reason === 'string' && pending.reason !== '' ? { reason: pending.reason } : {}),
+      }),
+    })
+  }
+  if (typeof raw.taskId !== 'string' || typeof raw.operationId !== 'string') return undefined
+  if (raw.command !== 'board.reorder' && raw.command !== 'board.rezone') return undefined
+  const { columns, ...outcome } = raw
+  const changes = Array.isArray(columns)
+    ? columns.filter((entry): entry is BoardColumnChange => Array.isArray(entry)
+      && entry.length === 3
+      && ZONES.has(String(entry[0]))
+      && Number.isSafeInteger(entry[1])
+      && Number.isSafeInteger(entry[2]))
+    : undefined
+  return Object.freeze({
+    outcome: Object.freeze(outcome as unknown as BoardMoveResult),
+    ...(changes === undefined ? {} : { columns: Object.freeze(changes) }),
+  })
 }
 
 /**
@@ -288,21 +411,52 @@ export function createBoardPersistence(backend: BoardStoreBackend): BoardPersist
       })
     },
 
+    beginOperation(viewId: string, record: BoardOperationRecord & { readonly pending: BoardPendingMove }): void {
+      backend.transaction(tx => {
+        insertOperation(tx, viewId, { fingerprint: record.fingerprint, pending: record.pending, at: record.at })
+      })
+    },
+
     operation(operationId: string): BoardOperationRecord | undefined {
       return backend.read(reader => {
         const row = reader.get('SELECT fingerprint, outcome_json, recorded_at FROM board_operation WHERE operation_id = ?', operationId)
         if (row === undefined) return undefined
         const fingerprint = text(row, 'fingerprint')
-        const outcome = outcomeOf(text(row, 'outcome_json'))
-        return fingerprint === undefined || outcome === undefined
+        const parts = recordOf(text(row, 'outcome_json'))
+        return fingerprint === undefined || parts === undefined
           ? undefined
-          : Object.freeze({ fingerprint, outcome, at: Number(row.recorded_at) })
+          : Object.freeze({ fingerprint, ...parts, at: Number(row.recorded_at) })
       })
     },
 
-    updateOperation(outcome: BoardMoveResult): void {
+    updateOperation(outcome: BoardMoveResult, columns?: readonly BoardColumnChange[]): void {
       backend.transaction(tx => {
-        tx.run('UPDATE board_operation SET outcome_json = ? WHERE operation_id = ?', JSON.stringify(outcome), outcome.operationId)
+        tx.run(
+          // Only a finished record is updated; a pending one is finished by the
+          // placement write, never by this.
+          `UPDATE board_operation SET outcome_json = ?
+           WHERE operation_id = ? AND json_extract(outcome_json, '$.pending') IS NULL`,
+          JSON.stringify(columns === undefined ? outcome : { ...outcome, columns }),
+          outcome.operationId,
+        )
+      })
+    },
+
+    pruneOperations(before: number): number {
+      return backend.transaction(tx => tx.run('DELETE FROM board_operation WHERE recorded_at < ?', before))
+    },
+
+    forgetPlacements(viewId: string, taskIds: readonly TaskId[]): void {
+      if (taskIds.length === 0) return
+      backend.transaction(tx => {
+        for (const taskId of taskIds) tx.run('DELETE FROM board_placement WHERE view_id = ? AND task_id = ?', viewId, taskId)
+      })
+    },
+
+    clearReasons(viewId: string, taskIds: readonly TaskId[]): void {
+      if (taskIds.length === 0) return
+      backend.transaction(tx => {
+        for (const taskId of taskIds) tx.run('UPDATE board_placement SET reason = NULL WHERE view_id = ? AND task_id = ?', viewId, taskId)
       })
     },
   })

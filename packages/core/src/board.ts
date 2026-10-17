@@ -795,6 +795,10 @@ export function projectBoardSnapshot(input: BoardProjectionInput): BoardProjecti
       exactState: task.state,
       ...(attention === undefined ? {} : { attention }),
       order,
+      // The pin is the person's, carried by the stored row; a card that lost it
+      // here would also lose it on disk, because a move rewrites its zone's rows
+      // from the cards.
+      ...(stored?.pinned === true ? { pinned: true } : {}),
       title: task.title,
       ...(task.priority === undefined ? {} : { priority: task.priority }),
       ...(task.roleRequirement === undefined ? {} : { roleId: task.roleRequirement }),

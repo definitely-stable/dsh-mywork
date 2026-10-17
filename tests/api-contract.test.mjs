@@ -163,10 +163,29 @@ test('B-19: a drop takes the request key; batch members take <key>:<index>', asy
   const commands = fakeCommands()
   const route = movesRoute({ connection: pass, commands })
   await call(route, postRequest({ body: { operationId: 'op-one', intent: INTENT } }))
-  const batch = await call(route, postRequest({ body: { operationId: 'op-many', intents: [INTENT, { ...INTENT, operationId: 'own' }] } }))
-  assert.deepEqual(commands.calls.map(intent => intent.operationId), ['op-one', 'op-many:0', 'own'])
+  const batch = await call(route, postRequest({ body: { operationId: 'op-many', intents: [INTENT, { ...INTENT, operationId: 'op-many:1' }] } }))
+  assert.deepEqual(commands.calls.map(intent => intent.operationId), ['op-one', 'op-many:0', 'op-many:1'])
   assert.equal(batch.statusCode, 200)
   assert.equal(batch.body().value.results.length, 2)
+})
+
+test('review F7: an intent may not name a key other than its request\'s, and a batch key leaves room for its suffix', async () => {
+  const commands = fakeCommands()
+  const route = movesRoute({ connection: pass, commands })
+  const single = await call(route, postRequest({ body: { operationId: 'op-one', intent: { ...INTENT, operationId: 'other' } } }))
+  assert.equal(single.statusCode, 400)
+  assert.equal(single.body().error.code, 'operation-id-mismatch')
+  const member = await call(route, postRequest({ body: { operationId: 'op-many', intents: [INTENT, { ...INTENT, operationId: 'own' }] } }))
+  assert.equal(member.statusCode, 400)
+  assert.equal(member.body().error.code, 'operation-id-mismatch')
+  assert.equal(commands.calls.length, 0, 'a refused request applies none of its members')
+  // A batch key so long that `<key>:<19>` would pass the limit is refused up front.
+  const longKey = 'k'.repeat(contracts.API_OPERATION_ID_MAX_LENGTH - 2)
+  const long = await call(route, postRequest({ body: { operationId: longKey, intents: [INTENT] } }))
+  assert.equal(long.statusCode, 400)
+  assert.equal(long.body().error.code, 'invalid-request')
+  const fits = await call(route, postRequest({ body: { operationId: longKey, intent: INTENT } }))
+  assert.equal(fits.statusCode, 200, 'a single drop may use the whole length')
 })
 
 /** A route over the real command service and a real store. */
@@ -205,13 +224,13 @@ test('B-19 (в): a stale column revision is 409 STALE_COLUMN_REVISION and change
   try {
     const seen = await h.board.fresh()
     const intent = dropOf(seen, 'T-1', { toZone: 'blocked', reason: 'x', expectedColumnRevision: 99 })
-    const res = await call(h.route, postRequest({ body: { operationId: 'op-stale', intent } }))
+    const res = await call(h.route, postRequest({ body: { operationId: 'op-stale', intent: { ...intent, operationId: 'op-stale' } } }))
     assert.equal(res.statusCode, 409)
     assert.equal(res.body().ok, false)
     assert.equal(res.body().error.code, 'STALE_COLUMN_REVISION')
     assert.deepEqual(h.graph.transitions, [])
     // A domain refusal keeps what the caller needs to repair the drop.
-    const illegal = await call(h.route, postRequest({ body: { operationId: 'op-bad', intent: dropOf(seen, 'T-1', { toZone: 'error' }) } }))
+    const illegal = await call(h.route, postRequest({ body: { operationId: 'op-bad', intent: dropOf(seen, 'T-1', { toZone: 'error', operationId: 'op-bad' }) } }))
     assert.equal(illegal.statusCode, 409)
     assert.equal(illegal.body().error.code, 'TASK_CONFLICT')
     assert.deepEqual(illegal.body().error.details.legalTargets, ['ready', 'blocked', 'cancelled'])
@@ -252,10 +271,47 @@ test('review nit: an intent that contradicts itself is a 400, a refused move a 4
   const h = await liveRoute([task('T-1')])
   try {
     const seen = await h.board.fresh()
-    const contradicted = await call(h.route, postRequest({ body: { operationId: 'op-c', intent: dropOf(seen, 'T-1', { toZone: 'ready', toState: 'blocked' }) } }))
+    const contradicted = await call(h.route, postRequest({ body: { operationId: 'op-c', intent: dropOf(seen, 'T-1', { toZone: 'ready', toState: 'blocked', operationId: 'op-c' }) } }))
     assert.equal(contradicted.statusCode, 400)
     assert.equal(contradicted.body().error.code, 'CONTRACT_MISMATCH')
   } finally {
     h.close()
+  }
+})
+
+test('review F5: a body that keeps streaming past the drain bound is cut off, not read forever', async () => {
+  const { createServer, request } = await import('node:http')
+  const commands = fakeCommands()
+  const route = movesRoute({ connection: pass, commands })
+  let received = 0
+  const server = createServer((req, res) => {
+    req.on('data', chunk => { received += chunk.length })
+    void route.handler(req, res)
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const { port } = server.address()
+    const outcome = await new Promise(resolve => {
+      const req = request({ host: '127.0.0.1', port, path: MOVES, method: 'POST', headers: { 'content-type': 'application/json' } }, res => {
+        res.resume()
+        res.on('end', () => resolve({ status: res.statusCode }))
+      })
+      req.on('error', error => resolve({ error: error.code }))
+      // A client that never stops: 16 KiB chunks until the socket goes away.
+      const chunk = 'x'.repeat(16 * 1024)
+      const pump = () => {
+        if (req.destroyed) return
+        if (req.write(chunk)) setImmediate(pump)
+        else req.once('drain', pump)
+      }
+      req.on('close', () => resolve({ closed: true }))
+      pump()
+    })
+    assert.ok(outcome.status === 413 || outcome.error !== undefined || outcome.closed === true, 'the server answered or hung up')
+    // The server stopped reading a little past the bound, never anywhere near "forever".
+    assert.ok(received < 2 * 1024 * 1024 + 64 * 1024, `the server kept reading: ${received} bytes`)
+    assert.equal(commands.calls.length, 0)
+  } finally {
+    await new Promise(resolve => server.close(resolve))
   }
 })

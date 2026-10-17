@@ -45,6 +45,7 @@ import {
 import {
   isTaskZone,
   projectBoardSnapshot,
+  projectTaskZone,
   type BoardProjectionState,
   type BoardStoredPlacement,
   type BoardTaskFacts,
@@ -192,6 +193,12 @@ interface Stored {
   readonly previous?: BoardProjectionState
   /** Stored placements, empty without persistence. */
   readonly placements: ReadonlyMap<TaskId, BoardStoredPlacement>
+  /**
+   * The board has tables but they could not be read this time. The projection
+   * then shows derived order — and must not offer moves: a move decided against
+   * that picture would rewrite the zone with it and erase the person's order.
+   */
+  readonly unreadable?: boolean
 }
 
 /** What one read of the graph produced. */
@@ -359,7 +366,10 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
         const previous = projectionEpoch === opened.epoch ? projection : opened.state
         return { persistence, epoch: opened.epoch, ...(previous === undefined ? {} : { previous }), placements }
       } catch {
-        // The tables could not be read: fall through to the in-memory counters.
+        // The tables could not be read: the in-memory counters carry on, and the
+        // board shows, but takes no move until the tables answer again.
+        const previous = projectionEpoch === epoch ? projection : undefined
+        return { epoch, ...(previous === undefined ? {} : { previous }), placements: new Map(), unreadable: true }
       }
     }
     const previous = projectionEpoch === epoch ? projection : undefined
@@ -386,6 +396,34 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
       if (opened !== undefined && opened.persistence === persistence) opened = { ...opened, state }
     } catch {
       // Not saved: `savedMemo` still names the old memo, so the next read retries.
+    }
+  }
+
+  /**
+   * After a **complete** read, drop what the stored rows say that is no longer
+   * true. A row whose task left the graph, or now renders in another zone, is
+   * deleted: it is ignored today, and kept it would bring an old order and an
+   * old reason back if the task ever returned to that zone by another path. A
+   * row whose task changed state inside its zone keeps its place and loses its
+   * reason, which was given for the old state. The projection already ignores
+   * both, so this moves no revision; it writes only when something is stale.
+   */
+  const tidy = (stored: Stored, tasks: readonly Task[]): void => {
+    const persistence = stored.persistence
+    if (persistence === undefined || stored.placements.size === 0) return
+    const byId = new Map(tasks.map(task => [task.id, task]))
+    const forget: TaskId[] = []
+    const clear: TaskId[] = []
+    for (const [taskId, row] of stored.placements) {
+      const task = byId.get(taskId)
+      if (task === undefined || projectTaskZone(task.state) !== row.zone) forget.push(taskId)
+      else if (row.exactState !== task.state && row.reason !== undefined) clear.push(taskId)
+    }
+    try {
+      persistence.forgetPlacements(viewId, forget)
+      persistence.clearReasons(viewId, clear)
+    } catch {
+      // Stale rows stay ignored; the next complete read tries again.
     }
   }
 
@@ -452,7 +490,7 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
 
     const facts = await factsOf(read.tasks)
     const workspaceId = commonWorkspace(read.tasks)
-    const moves = read.partial ? undefined : movesNow()
+    const moves = read.partial || stored.unreadable === true ? undefined : movesNow()
     try {
       const result = projectBoardSnapshot({
         ...base,
@@ -474,6 +512,7 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
       })
       remember(stored, result.state)
       lastGood = { tasks: read.tasks, facts, generatedAt: at }
+      if (!read.partial) tidy(stored, read.tasks)
       return result.snapshot
     } catch (error) {
       // The graph answered with a set the projector refuses (a duplicated task

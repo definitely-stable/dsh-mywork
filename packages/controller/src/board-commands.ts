@@ -40,10 +40,12 @@ import {
   type DropIntent,
   type MyWorkErrorCode,
   type TaskGraphPort,
+  type TaskState,
 } from '@dsh-mywork/contracts'
 import {
   defineOperationMeta,
   isMyWorkError,
+  MyWorkError,
   renumberKeys,
   resolveDropIntent,
   resolveInsertion,
@@ -51,7 +53,7 @@ import {
   type OrderedCard,
   type ResolvedDrop,
 } from '@dsh-mywork/core'
-import type { BoardPlacementRow, BoardPersistence } from './board-store.ts'
+import type { BoardColumnChange, BoardPendingMove, BoardPlacementRow, BoardPersistence } from './board-store.ts'
 
 /** A refusal: a domain code, or the API's `idempotency-key-reused`. */
 export interface BoardMoveRefusal {
@@ -86,7 +88,35 @@ export interface BoardCommandOptions {
   readonly clock: ClockPort
   /** View the moves act on; default `'default'`. */
   readonly viewId?: string
+  /**
+   * Whether this controller may write the board now: it holds the MyWork lease.
+   * The queue makes the compare-and-set safe inside one process; the lease is
+   * what keeps a second controller sharing the home from writing beside it.
+   * Default: always (tests, a single embedded controller without a lease).
+   */
+  readonly writer?: () => boolean
+  /** Deadline of one task-graph call; default {@link BOARD_GRAPH_TIMEOUT_MS}. */
+  readonly graphTimeoutMs?: number
+  /** How long move records are kept; default {@link BOARD_OPERATION_RETENTION_MS}. */
+  readonly retentionMs?: number
 }
+
+/** Deadline of one task-graph call made by a move. */
+export const BOARD_GRAPH_TIMEOUT_MS = 30_000
+
+/**
+ * How long a move record answers retries: far beyond any client retry, short
+ * enough that the table does not grow with every drag forever.
+ */
+export const BOARD_OPERATION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+
+/**
+ * Longest order key a move leaves in a zone before the zone is renumbered.
+ * Newcomers get keys after the highest stored one and every move rewrites the
+ * zone, so without a bound a busy zone's keys would grow by a few characters
+ * per cycle forever.
+ */
+export const BOARD_ORDER_KEY_MAX_LENGTH = 16
 
 /** The command service. */
 export interface BoardCommandService {
@@ -206,7 +236,7 @@ interface Slot {
  * The drop point among `others`, or `undefined` when the neighbours the UI
  * named are not adjacent any more (somebody moved them since).
  */
-function slotOf(others: readonly BoardCard[], drop: ResolvedDrop): Slot | undefined {
+function slotOf(others: readonly BoardCard[], drop: Pick<ResolvedDrop, 'beforeTaskId' | 'afterTaskId'>): Slot | undefined {
   const indexOf = (taskId: string): number => others.findIndex(card => card.taskId === taskId)
   if (drop.beforeTaskId !== undefined) {
     const at = indexOf(drop.beforeTaskId)
@@ -250,8 +280,13 @@ interface BatchZones {
 export function createBoardCommandService(options: BoardCommandOptions): BoardCommandService {
   const viewId = options.viewId ?? 'default'
   const { board, clock } = options
+  const graphTimeoutMs = options.graphTimeoutMs ?? BOARD_GRAPH_TIMEOUT_MS
+  const retentionMs = options.retentionMs ?? BOARD_OPERATION_RETENTION_MS
+  const writer = options.writer ?? (() => true)
   /** Tail of the queue: every move starts after the previous one settled. */
   let queue: Promise<unknown> = Promise.resolve()
+  /** When records were last pruned, per persistence. */
+  let pruned: { readonly persistence: BoardPersistence; readonly at: number } | undefined
 
   const resolve = (): { readonly graph: TaskGraphPort; readonly persistence: BoardPersistence } | undefined => {
     try {
@@ -263,6 +298,227 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
     }
   }
 
+  /**
+   * One graph call with a deadline. A `bd` process that hangs would otherwise
+   * hold the queue — and with it every later move — forever. A call that times
+   * out may still land; every caller of a *write* re-reads the task before it
+   * decides what happened.
+   */
+  const timed = <T>(work: Promise<T>, what: string): Promise<T> => new Promise<T>((done, fail) => {
+    const timer = setTimeout(() => {
+      fail(new MyWorkError('ADAPTER_UNAVAILABLE', `dsh-mywork: the task graph did not answer ${what} within ${String(graphTimeoutMs)} ms`))
+    }, graphTimeoutMs)
+    timer.unref?.()
+    work.then(value => {
+      clearTimeout(timer)
+      done(value)
+    }, (error: unknown) => {
+      clearTimeout(timer)
+      fail(error)
+    })
+  })
+
+  /** The task's state now, or `undefined` when the graph cannot say. */
+  const stateNow = async (graph: TaskGraphPort, taskId: string): Promise<TaskState | undefined> => {
+    try {
+      return (await timed(graph.get(taskId), `reading task "${taskId}"`)).state
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Drop records past the retention window, at most once an hour. */
+  const prune = (persistence: BoardPersistence): void => {
+    const now = clock.now()
+    if (pruned !== undefined && pruned.persistence === persistence && now - pruned.at < 3_600_000) return
+    pruned = { persistence, at: now }
+    try {
+      persistence.pruneOperations(now - retentionMs)
+    } catch {
+      // A failed prune only leaves old records; the next window retries.
+    }
+  }
+
+  /** A refusal when this controller may not write the board now (another one leads). */
+  const notWriter = (): BoardMoveOutcome | undefined => {
+    let leading: boolean
+    try {
+      leading = writer()
+    } catch {
+      leading = false
+    }
+    return leading
+      ? undefined
+      : refused('LEASE_LOST', 'this controller does not hold the MyWork lease, so another one owns the board; read it again')
+  }
+
+  /**
+   * The rows that place `card` at `slot` in the target zone, and its order key.
+   * The target zone's current order is written whole — the rows are few, and a
+   * zone whose keys were only derived must not let a later newcomer slip between
+   * them. A gap that cannot be split, or a key that has grown past
+   * {@link BOARD_ORDER_KEY_MAX_LENGTH}, renumbers the zone.
+   */
+  const placeRows = (
+    snapshot: BoardSnapshot,
+    card: BoardCard,
+    zone: BoardZone,
+    exactState: TaskState,
+    reason: string | undefined,
+    slot: Slot,
+    others: readonly BoardCard[],
+  ): { readonly rows: BoardPlacementRow[]; readonly order: string } => {
+    const columnRevision = snapshot.zones.find(entry => entry.zone === zone)?.columnRevision ?? 0
+    const rowOf = (other: BoardCard, order: string): BoardPlacementRow => Object.freeze({
+      taskId: other.taskId,
+      zone: other.zone,
+      exactState: other.exactState,
+      order,
+      ...(other.pinned === true ? { pinned: true } : {}),
+      ...(other.moveReason === undefined ? {} : { reason: other.moveReason }),
+      columnRevision,
+      boardRevision: snapshot.boardRevision,
+    })
+    const ordered = (neighbour: BoardCard | undefined): OrderedCard | undefined =>
+      neighbour === undefined ? undefined : { taskId: neighbour.taskId, order: neighbour.order }
+    const insertion = resolveInsertion(ordered(slot.lower), ordered(slot.upper))
+    const tooLong = (keys: readonly string[]): boolean => keys.some(key => key.length > BOARD_ORDER_KEY_MAX_LENGTH)
+    let rows: BoardPlacementRow[]
+    let order: string
+    if (insertion.ok && !tooLong([insertion.order, ...others.map(other => other.order)])) {
+      order = insertion.order
+      rows = others.map(other => rowOf(other, other.order))
+    } else {
+      const keys = renumberKeys(others.length + 1)
+      order = keys[slot.index] ?? ''
+      rows = others.map((other, index) => rowOf(other, keys[index < slot.index ? index : index + 1] ?? ''))
+    }
+    rows.push(Object.freeze({
+      taskId: card.taskId,
+      zone,
+      exactState,
+      order,
+      // A pin belongs to the card, not to where it was dropped.
+      ...(card.pinned === true ? { pinned: true } : {}),
+      ...(reason === undefined ? {} : { reason }),
+      columnRevision,
+      boardRevision: snapshot.boardRevision,
+    }))
+    return { rows, order }
+  }
+
+  /** Feed the zone changes of a finished move into a batch's rebase memory. */
+  const noteColumns = (batch: BatchZones | undefined, columns: readonly BoardColumnChange[] | undefined): void => {
+    if (batch === undefined || columns === undefined) return
+    for (const [zone, before, after] of columns) {
+      if (!batch.origin.has(zone)) batch.origin.set(zone, before)
+      batch.last.set(zone, after)
+    }
+  }
+
+  /**
+   * Write the rows with the finished record, project, and answer. A rezone's
+   * pending record (if any) is upgraded by the same transaction that saves the
+   * place, so a retry can never find the rows without their record.
+   */
+  const finish = async (
+    persistence: BoardPersistence,
+    snapshot: BoardSnapshot,
+    rows: readonly BoardPlacementRow[],
+    decided: BoardMoveResult,
+    digest: string,
+    batch: BatchZones | undefined,
+  ): Promise<BoardMoveOutcome> => {
+    // A controller that lost the lease writes nothing more. A rezone that already
+    // landed keeps its pending record, so the leader's retry finishes it.
+    const stop = notWriter()
+    if (stop !== undefined) {
+      return stop.ok || decided.command === 'board.reorder'
+        ? stop
+        : refused(stop.error.code, stop.error.message, { taskId: decided.taskId, stateChanged: true })
+    }
+    try {
+      persistence.writePlacements(viewId, rows, { fingerprint: digest, outcome: decided, at: clock.now() })
+    } catch {
+      // A rezone's state change already landed in the graph: the card shows in
+      // its new zone, at the end of it. Its pending record stays, so a retry with
+      // the same key finishes the placement — reason included — instead of
+      // being refused as stale.
+      return refused('ADAPTER_UNAVAILABLE', `task "${decided.taskId}" changed state, but its place in zone "${decided.zone}" could not be saved yet; retry the same move`, {
+        taskId: decided.taskId,
+        stateChanged: decided.command === 'board.rezone',
+      })
+    }
+    const after = await board.fresh()
+    const columns: BoardColumnChange[] = []
+    for (const zone of after.zones) {
+      const before = snapshot.zones.find(entry => entry.zone === zone.zone)?.columnRevision
+      if (before !== undefined && before !== zone.columnRevision) columns.push([zone.zone, before, zone.columnRevision])
+    }
+    noteColumns(batch, columns)
+    const outcome: BoardMoveResult = Object.freeze({ ...decided, boardRevision: after.boardRevision })
+    try {
+      persistence.updateOperation(outcome, columns)
+    } catch {
+      // The record stands with the revision the move was decided against; a
+      // replay then reports that one. The move itself is done.
+    }
+    return { ok: true, value: outcome }
+  }
+
+  /**
+   * Finish a rezone a previous attempt started: its record is pending. Answers
+   * `undefined` when the state change never landed, so the move runs again
+   * from the top, as if new.
+   */
+  const recover = async (
+    graph: TaskGraphPort,
+    persistence: BoardPersistence,
+    snapshot: BoardSnapshot,
+    intent: DropIntent,
+    pending: BoardPendingMove,
+    digest: string,
+    batch: BatchZones | undefined,
+  ): Promise<BoardMoveOutcome | undefined> => {
+    const state = await stateNow(graph, pending.taskId)
+    if (state === undefined) {
+      return refused('ADAPTER_UNAVAILABLE', `task "${pending.taskId}" could not be read to finish its move`, { taskId: pending.taskId })
+    }
+    if (state === pending.fromState) return undefined
+    if (state !== pending.toState) {
+      return refused('STALE_COLUMN_REVISION', `task "${pending.taskId}" is "${state}" now, so its unfinished move to "${pending.toState}" no longer applies`, {
+        taskId: pending.taskId,
+        state,
+      })
+    }
+    // The state change landed; only the place is missing. The neighbours the
+    // request named are used when they are still adjacent, the end otherwise.
+    const target = snapshot.zones.find(zone => zone.zone === pending.zone)
+    const card = target?.cards.find(candidate => candidate.taskId === pending.taskId)
+    if (card === undefined) {
+      return refused('STALE_COLUMN_REVISION', `task "${pending.taskId}" is not in zone "${pending.zone}" on the board`, { taskId: pending.taskId })
+    }
+    const others = (target?.cards ?? []).filter(other => other.taskId !== pending.taskId)
+    const slot = slotOf(others, {
+      ...(intent.beforeTaskId === undefined ? {} : { beforeTaskId: intent.beforeTaskId }),
+      ...(intent.afterTaskId === undefined ? {} : { afterTaskId: intent.afterTaskId }),
+    }) ?? slotOf(others, {})
+    if (slot === undefined) return undefined
+    const { rows, order } = placeRows(snapshot, card, pending.zone, pending.toState, pending.reason, slot, others)
+    const decided: BoardMoveResult = Object.freeze({
+      operationId: pending.operationId,
+      command: 'board.rezone',
+      taskId: pending.taskId,
+      fromState: pending.fromState,
+      toState: pending.toState,
+      zone: pending.zone,
+      order,
+      boardRevision: snapshot.boardRevision,
+      replayed: false,
+    })
+    return finish(persistence, snapshot, rows, decided, digest, batch)
+  }
+
   const apply = async (requested: DropIntent, batch?: BatchZones): Promise<BoardMoveOutcome> => {
     let intent = requested
     const parts = resolve()
@@ -270,22 +526,36 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       return refused('ADAPTER_UNAVAILABLE', 'the board cannot accept moves: no task graph or no MyWork store is available')
     }
     const { graph, persistence } = parts
+    const stop = notWriter()
+    if (stop !== undefined) return stop
     if (intent.viewId !== viewId) {
       return refused('CONTRACT_MISMATCH', `the board has no view "${intent.viewId}"`, { viewId: intent.viewId })
     }
+    prune(persistence)
     const digest = requestDigest(intent)
     const recorded = persistence.operation(intent.operationId)
-    if (recorded !== undefined) {
-      return recorded.fingerprint === digest
-        ? { ok: true, value: Object.freeze({ ...recorded.outcome, replayed: true }) }
-        : refused('idempotency-key-reused', `operation "${intent.operationId}" was already used for a different move`)
+    if (recorded !== undefined && recorded.fingerprint !== digest) {
+      return refused('idempotency-key-reused', `operation "${intent.operationId}" was already used for a different move`)
+    }
+    if (recorded?.outcome !== undefined) {
+      noteColumns(batch, recorded.columns)
+      return { ok: true, value: Object.freeze({ ...recorded.outcome, replayed: true }) }
     }
 
     const snapshot = await board.fresh()
-    if (snapshot.panelState === 'degraded' || snapshot.panelState === 'unavailable' || snapshot.moves === undefined) {
+    if (
+      snapshot.panelState === 'degraded'
+      || snapshot.panelState === 'unavailable'
+      || snapshot.panelState === 'recovery'
+      || snapshot.moves === undefined
+    ) {
       return refused('ADAPTER_UNAVAILABLE', 'the board is not current, so it accepts no move until it is', {
         panelState: snapshot.panelState,
       })
+    }
+    if (recorded?.pending !== undefined) {
+      const recovered = await recover(graph, persistence, snapshot, intent, recorded.pending, digest, batch)
+      if (recovered !== undefined) return recovered
     }
     if (batch !== undefined) {
       const current = snapshot.zones.find(zone => zone.zone === intent.fromZone)?.columnRevision
@@ -322,7 +592,7 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       // board's picture can be older than the graph.
       let task
       try {
-        task = await graph.get(card.taskId)
+        task = await timed(graph.get(card.taskId), `reading task "${card.taskId}"`)
       } catch (error) {
         return refusalOf(error, `task "${card.taskId}" could not be read`)
       }
@@ -334,56 +604,50 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       }
       const pure = transitionTask(task, { to: drop.toState, expectedRevision: task.revision, at: clock.now() }, meta)
       if (!pure.ok) return refused(pure.error.code, pure.error.message, pure.error.details)
+      // The pending record lands before the graph is asked: whatever happens
+      // after this line, a retry with the same key can tell what to finish.
       try {
-        await graph.transition({ id: card.taskId, to: drop.toState, meta, expectedRevision: task.revision })
+        persistence.beginOperation(viewId, {
+          fingerprint: digest,
+          pending: Object.freeze({
+            operationId: intent.operationId,
+            taskId: card.taskId,
+            fromState: drop.fromState,
+            toState: drop.toState,
+            zone: drop.zone,
+            ...(drop.reason === undefined ? {} : { reason: drop.reason }),
+          }),
+          at: clock.now(),
+        })
+      } catch {
+        return refused('ADAPTER_UNAVAILABLE', `task "${card.taskId}" was not moved: the board could not record the move first`, {
+          taskId: card.taskId,
+          stateChanged: false,
+        })
+      }
+      const late = notWriter()
+      if (late !== undefined) return late
+      try {
+        await timed(graph.transition({ id: card.taskId, to: drop.toState, meta, expectedRevision: task.revision }), `moving task "${card.taskId}"`)
       } catch (error) {
-        return refusalOf(error, `task "${card.taskId}" could not be moved to "${drop.toState}"`)
+        // A transition can fail after it landed (the backend wrote, then its
+        // read-back failed or timed out). Ask the graph instead of guessing.
+        const landed = await stateNow(graph, card.taskId)
+        if (landed !== drop.toState) {
+          const failure = refusalOf(error, `task "${card.taskId}" could not be moved to "${drop.toState}"`)
+          return failure.ok
+            ? failure
+            : refused(failure.error.code, failure.error.message, {
+              taskId: card.taskId,
+              stateChanged: false,
+              ...(landed === undefined ? { stateUnknown: true } : {}),
+            })
+        }
       }
     }
 
-    // Place the card. The target zone's current order is written whole on every
-    // move — the rows are few, and a zone whose keys were only derived must not
-    // let a later newcomer slip between them; a gap that cannot be split
-    // renumbers the zone.
     const reason = drop.command === 'board.rezone' ? drop.reason : card.moveReason
-    const columnRevision = target?.columnRevision ?? 0
-    const rowOf = (other: BoardCard, order: string): BoardPlacementRow => Object.freeze({
-      taskId: other.taskId,
-      zone: other.zone,
-      exactState: other.exactState,
-      order,
-      ...(other.pinned === true ? { pinned: true } : {}),
-      ...(other.moveReason === undefined ? {} : { reason: other.moveReason }),
-      columnRevision,
-      boardRevision: snapshot.boardRevision,
-    })
-    const ordered = (cards: readonly BoardCard[]): readonly OrderedCard[] => cards.map(other => ({ taskId: other.taskId, order: other.order }))
-    const [lower] = ordered(slot.lower === undefined ? [] : [slot.lower])
-    const [upper] = ordered(slot.upper === undefined ? [] : [slot.upper])
-    const insertion = resolveInsertion(lower, upper)
-    let rows: BoardPlacementRow[]
-    let order: string
-    if (insertion.ok) {
-      order = insertion.order
-      rows = others.map(other => rowOf(other, other.order))
-    } else {
-      const keys = renumberKeys(others.length + 1)
-      order = keys[slot.index] ?? ''
-      rows = others.map((other, index) => rowOf(other, keys[index < slot.index ? index : index + 1] ?? ''))
-    }
-    rows.push(Object.freeze({
-      taskId: card.taskId,
-      zone: drop.zone,
-      exactState: toState,
-      order,
-      ...(reason === undefined ? {} : { reason }),
-      columnRevision,
-      boardRevision: snapshot.boardRevision,
-    }))
-    // The record of the move lands in the same transaction as its rows, so a move
-    // whose place was saved is always answered from the record on a retry. Its
-    // board revision is the one decided against until the projection below
-    // tells the real one.
+    const { rows, order } = placeRows(snapshot, card, drop.zone, toState, reason, slot, others)
     const decided: BoardMoveResult = Object.freeze({
       operationId: intent.operationId,
       command: drop.command,
@@ -395,40 +659,17 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       boardRevision: snapshot.boardRevision,
       replayed: false,
     })
-    try {
-      persistence.writePlacements(viewId, rows, { fingerprint: digest, outcome: decided, at: clock.now() })
-    } catch {
-      // The state change (if any) already landed in the graph: the card shows in
-      // its new zone, at the end of it, without its reason. The answer says so —
-      // `stateChanged` — instead of reading as "nothing moved".
-      return refused('ADAPTER_UNAVAILABLE', `task "${card.taskId}" changed state, but its place in zone "${drop.zone}" could not be saved`, {
-        taskId: card.taskId,
-        stateChanged: drop.command === 'board.rezone',
-      })
-    }
-
-    const after = await board.fresh()
-    if (batch !== undefined) {
-      for (const zone of after.zones) {
-        const before = snapshot.zones.find(entry => entry.zone === zone.zone)?.columnRevision
-        if (before === undefined || before === zone.columnRevision) continue
-        if (!batch.origin.has(zone.zone)) batch.origin.set(zone.zone, before)
-        batch.last.set(zone.zone, zone.columnRevision)
-      }
-    }
-    const outcome: BoardMoveResult = Object.freeze({ ...decided, boardRevision: after.boardRevision })
-    try {
-      persistence.updateOperation(outcome)
-    } catch {
-      // The record stands with the revision the move was decided against; a
-      // replay then reports that one. The move itself is done.
-    }
-    return { ok: true, value: outcome }
+    return finish(persistence, snapshot, rows, decided, digest, batch)
   }
 
   const enqueue = (intent: DropIntent, batch?: BatchZones): Promise<BoardMoveOutcome> => {
-    const next = queue.then(() => apply(intent, batch)).catch((error: unknown) => refusalOf(error, 'the move could not be applied'))
-    queue = next
+    // A typed failure is a refusal like any other; anything else is a defect and
+    // propagates, so the route answers `500 internal` instead of blaming the graph.
+    const next = queue.then(() => apply(intent, batch)).catch((error: unknown) => {
+      if (isMyWorkError(error)) return refused(error.code, 'the move could not be applied')
+      throw error
+    })
+    queue = next.catch(() => undefined)
     return next
   }
 

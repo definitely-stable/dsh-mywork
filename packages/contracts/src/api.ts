@@ -16,18 +16,7 @@
  * @module
  */
 
-import type { Revision } from './ids.ts'
 import type { DropIntent } from './board.ts'
-
-/** A mutation request. `operationId` is required on every non-GET route. */
-export interface ApiRequest<T> {
-  /** The body the route acts on. */
-  readonly body: T
-  /** Idempotency key: a retry with the same key gets the first outcome. */
-  readonly operationId: string
-  /** Revision the caller observed, for routes that compare one. */
-  readonly expectedRevision?: Revision
-}
 
 /** Every answer, success or failure. */
 export interface ApiResponse<T> {
@@ -52,6 +41,8 @@ export type ApiEnvelopeErrorCode =
   | 'idempotency-key-required'
   /** The `operationId` was used before for a different request (409). */
   | 'idempotency-key-reused'
+  /** An intent named an `operationId` other than its request's (400). */
+  | 'operation-id-mismatch'
   /** The body is not `application/json` (415). */
   | 'unsupported-media-type'
   /** The body is larger than the route accepts (413). */
@@ -63,6 +54,7 @@ export type ApiEnvelopeErrorCode =
 export const API_ENVELOPE_ERROR_CODES: readonly ApiEnvelopeErrorCode[] = Object.freeze([
   'idempotency-key-required',
   'idempotency-key-reused',
+  'operation-id-mismatch',
   'unsupported-media-type',
   'payload-too-large',
   'invalid-request',

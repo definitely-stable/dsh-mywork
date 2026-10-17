@@ -111,6 +111,10 @@ export function memoryGraph(tasks) {
     put(entry) {
       byId.set(entry.id, { ...entry })
     },
+    /** Remove a task from the graph (it was deleted elsewhere). */
+    remove(id) {
+      byId.delete(id)
+    },
   }
   return graph
 }
@@ -119,8 +123,8 @@ export function memoryGraph(tasks) {
  * A read service and a command service over one store and one graph, wired the
  * way the controller wires them.
  */
-export function boardOver({ store, graph, clock = manualClock(), epoch = 'mem' }) {
-  const persistence = controller.createBoardPersistence(store)
+export function boardOver({ store, graph, clock = manualClock(), epoch = 'mem', commandOptions = {}, wrapPersistence = inner => inner }) {
+  const persistence = wrapPersistence(controller.createBoardPersistence(store))
   let commands
   const board = controller.createBoardReadService({
     clock,
@@ -134,6 +138,7 @@ export function boardOver({ store, graph, clock = manualClock(), epoch = 'mem' }
     resolveGraph: () => graph,
     persistence: () => persistence,
     clock,
+    ...commandOptions,
   })
   return { board, commands, persistence }
 }

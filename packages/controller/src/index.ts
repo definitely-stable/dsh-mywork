@@ -475,11 +475,16 @@ export {
   createBoardPersistence,
   type BoardOperationRecord,
   type BoardPersistence,
+  type BoardColumnChange,
+  type BoardPendingMove,
   type BoardPlacementRow,
   type BoardStoreBackend,
   type BoardViewRecord,
 } from './board-store.ts'
 export {
+  BOARD_GRAPH_TIMEOUT_MS,
+  BOARD_OPERATION_RETENTION_MS,
+  BOARD_ORDER_KEY_MAX_LENGTH,
   createBoardCommandService,
   parseDropIntent,
   type BoardCommandBoard,
@@ -680,7 +685,17 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     persistence,
     moves: () => (commands?.available() === true ? boardMoves() : undefined),
   })
-  commands = createBoardCommandService({ board, resolveGraph, persistence, clock })
+  commands = createBoardCommandService({
+    board,
+    resolveGraph,
+    persistence,
+    clock,
+    // The durable lease row decides, not this process's memory: a controller
+    // superseded during a failover is refused before it notices the loss.
+    // Admission being paused does not matter here — arranging the board is
+    // planning, not admitting work.
+    writer: () => app.lease?.holdsLease() === true,
+  })
   // One effect, one owner: the snapshot service settles first, then the
   // application takes the subsystems, the stores, and the registrations down.
   // Two separate effects would let one half of the row outlive the other.

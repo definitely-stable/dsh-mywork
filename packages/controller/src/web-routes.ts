@@ -136,6 +136,13 @@ type BoardRouteErrorCode =
   | 'payload-too-large'
   | 'invalid-request'
   | 'idempotency-key-required'
+  | 'operation-id-mismatch'
+
+/**
+ * Room a batch member's key suffix (`:<index>`) takes, for the largest index a
+ * batch can have.
+ */
+const BATCH_KEY_SUFFIX_LENGTH = `:${String(BOARD_MOVE_BATCH_MAX - 1)}`.length
 
 /** Plain messages, so no failure ever echoes a path, a header or a stack. */
 const MESSAGES: Readonly<Record<BoardRouteErrorCode, string>> = Object.freeze({
@@ -144,11 +151,12 @@ const MESSAGES: Readonly<Record<BoardRouteErrorCode, string>> = Object.freeze({
   forbidden: 'the request is not allowed',
   unavailable: 'the board cannot serve this request right now',
   busy: 'too many board streams are open',
-  internal: 'the board could not be read',
+  internal: 'the board could not complete this request',
   'unsupported-media-type': 'the body must be application/json',
   'payload-too-large': 'the body is larger than the board accepts',
   'invalid-request': 'the body is not a move request',
   'idempotency-key-required': 'a move needs an operationId',
+  'operation-id-mismatch': 'an intent names a different operationId than its request',
 })
 
 /** The platform timers; the interval is unref'd so an open stream never pins the process. */
@@ -198,28 +206,61 @@ type BodyFailure = 'payload-too-large' | 'invalid-request'
 
 /**
  * Read a request body up to `limit` bytes. A declared length past the limit is
- * refused before a byte is read; a stream that grows past it is cut off.
+ * refused before a byte is read; a stream that grows past it stops being read
+ * at once — the caller answers `413` with `connection: close` and then drops
+ * the connection, so a client that keeps streaming costs nothing more.
  */
-async function readBody(req: IncomingMessage, limit: number): Promise<string | BodyFailure> {
+function readBody(req: IncomingMessage, limit: number): Promise<string | BodyFailure> {
   const declared = Number(headerOf(req, 'content-length') ?? Number.NaN)
-  if (Number.isFinite(declared) && declared > limit) return 'payload-too-large'
-  const chunks: Buffer[] = []
-  let size = 0
-  let over = false
-  try {
-    // An oversize stream is drained, not abandoned: leaving the loop early
-    // destroys the request, and the client then sees a reset instead of the
-    // `413` it should get. Past the limit nothing is kept.
-    for await (const chunk of req as AsyncIterable<Buffer | string>) {
+  if (Number.isFinite(declared) && declared > limit) return Promise.resolve('payload-too-large')
+  return new Promise(settle => {
+    const chunks: Buffer[] = []
+    let size = 0
+    let settled = false
+    const done = (value: string | BodyFailure): void => {
+      if (settled) return
+      settled = true
+      req.off('data', onData)
+      req.off('end', onEnd)
+      req.off('error', onError)
+      settle(value)
+    }
+    const onData = (chunk: Buffer | string): void => {
       const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
       size += buffer.length
-      if (size > limit) over = true
-      if (!over) chunks.push(buffer)
+      if (size > limit) {
+        req.pause()
+        done('payload-too-large')
+        return
+      }
+      chunks.push(buffer)
     }
-  } catch {
-    return 'invalid-request'
-  }
-  return over ? 'payload-too-large' : Buffer.concat(chunks).toString('utf8')
+    const onEnd = (): void => done(Buffer.concat(chunks).toString('utf8'))
+    const onError = (): void => done('invalid-request')
+    req.on('data', onData)
+    req.once('end', onEnd)
+    req.once('error', onError)
+  })
+}
+
+/**
+ * How much of an oversize body is still read — and thrown away — after the
+ * `413`. Reading a little lets an ordinary client that sent a too-large body
+ * get the answer instead of a reset (it is still writing when the answer
+ * leaves); stopping at a bound keeps a client that streams forever from costing
+ * anything more.
+ */
+const OVERSIZE_DRAIN_MAX_BYTES = 1024 * 1024
+
+/** Answer `413`, discard a bounded rest of the body, then drop the connection. */
+function refuseOversize(req: IncomingMessage, res: ServerResponse): void {
+  sendFailure(res, 413, 'payload-too-large', { connection: 'close' })
+  let drained = 0
+  req.on('data', (chunk: Buffer | string) => {
+    drained += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length
+    if (drained > OVERSIZE_DRAIN_MAX_BYTES) req.destroy()
+  })
+  req.resume()
 }
 
 /**
@@ -454,8 +495,12 @@ export function createBoardRouteSet(options: BoardRoutesOptions): BoardRouteSet 
         return
       }
       const text = await readBody(req, API_BODY_MAX_BYTES)
-      if (text === 'payload-too-large' || text === 'invalid-request') {
-        sendFailure(res, text === 'payload-too-large' ? 413 : 400, text, text === 'payload-too-large' ? { connection: 'close' } : {})
+      if (text === 'payload-too-large') {
+        refuseOversize(req, res)
+        return
+      }
+      if (text === 'invalid-request') {
+        sendFailure(res, 400, text)
         return
       }
       let body: unknown
@@ -475,23 +520,36 @@ export function createBoardRouteSet(options: BoardRoutesOptions): BoardRouteSet 
         sendFailure(res, 400, 'idempotency-key-required')
         return
       }
-      if (operationId.length > API_OPERATION_ID_MAX_LENGTH) {
-        sendFailure(res, 400, 'invalid-request')
-        return
-      }
-      // One drop or a batch, never both. A drop without its own key takes the
-      // request's; a batch member takes `<request key>:<index>`, so a retried
-      // batch replays member by member.
+      // One drop or a batch, never both.
       const single = request.intent !== undefined
       const raw = single ? [request.intent] : request.intents
       if (single === (request.intents !== undefined) || !Array.isArray(raw) || raw.length === 0 || raw.length > BOARD_MOVE_BATCH_MAX) {
         sendFailure(res, 400, 'invalid-request')
         return
       }
+      // A batch member is keyed `<request key>:<index>`, so the request key must
+      // leave room for the longest suffix: a member key past the limit would be
+      // refused as malformed after the batch was half accepted.
+      const room = single ? API_OPERATION_ID_MAX_LENGTH : API_OPERATION_ID_MAX_LENGTH - BATCH_KEY_SUFFIX_LENGTH
+      if (operationId.length > room) {
+        sendFailure(res, 400, 'invalid-request')
+        return
+      }
       const intents: DropIntent[] = []
       for (const [index, item] of raw.entries()) {
-        const keyed = item !== null && typeof item === 'object' && !Array.isArray(item) && (item as { operationId?: unknown }).operationId === undefined
-          ? { ...(item as object), operationId: single ? operationId : `${operationId}:${String(index)}` }
+        // The request's key IS the idempotency key: an intent may repeat it (or,
+        // in a batch, its own member key), never name a different one — a second
+        // key would be the real one, and the request's would never be recorded.
+        const expected = single ? operationId : `${operationId}:${String(index)}`
+        const own = item !== null && typeof item === 'object' && !Array.isArray(item)
+          ? (item as { operationId?: unknown }).operationId
+          : undefined
+        if (own !== undefined && (typeof own !== 'string' || own.trim() !== expected)) {
+          sendFailure(res, 400, 'operation-id-mismatch')
+          return
+        }
+        const keyed = item !== null && typeof item === 'object' && !Array.isArray(item)
+          ? { ...(item as object), operationId: expected }
           : item
         const intent = parseDropIntent(keyed)
         if (intent === undefined) {
