@@ -309,7 +309,6 @@ export {
 } from './claim.ts'
 export { assertCredentialReference, authorizeOperation, isWithinRoot } from './security.ts'
 export {
-  applyDropIntent,
   assertSinglePlacement,
   boardMoves,
   boardOrdering,
@@ -337,11 +336,12 @@ export {
   type InsertionResolution,
   type OrderedCard,
   type PanelStateInput,
-  type PlacementChange,
   type ProjectedZone,
 } from './board.ts'
 export {
+  applyDropIntent,
   resolveDropIntent,
+  type PlacementChange,
   type DropPosition,
   type ResolvedDrop,
   type ResolvedReorder,

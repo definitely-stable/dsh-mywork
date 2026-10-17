@@ -179,6 +179,20 @@ test('MW-050: a drop into blocked or cancelled without a reason is REASON_REQUIR
   assert.equal(retried.value.reason, undefined)
 })
 
+test('move reasons strip invisible characters and reject control characters', () => {
+  const card = placement()
+  const move = reason => core.resolveDropIntent(card, intent(card, { toZone: 'blocked', reason }), M)
+  const cleaned = move(' \u200bwaiting\u2060 ')
+  assert.equal(cleaned.ok, true)
+  assert.equal(cleaned.value.reason, 'waiting')
+  assert.equal(move('\u200b\u2060').error.code, 'REASON_REQUIRED')
+  for (const control of ['\0', '\t', '\n', '\r', '\u0085', '\u2028', '\u2029']) {
+    const refused = move('waiting' + control + 'on access')
+    assert.equal(refused.ok, false, JSON.stringify(control))
+    assert.equal(refused.error.code, 'CONTRACT_MISMATCH')
+  }
+})
+
 test('a card cannot be placed next to itself, and an intent for another card is refused', () => {
   const card = placement()
   const self = core.resolveDropIntent(card, intent(card, { beforeTaskId: 'T-1' }), M)
@@ -220,9 +234,50 @@ test('B-08: a coherent reorder is applied and bumps the zone revision once', () 
   assert.equal(core.assertSinglePlacement([applied.value.placement], M).ok, true)
 })
 
-test('B-08: the drop condition is one comparison against the expected zone', () => {
-  const source = readFileSync(join(repoRoot, 'packages', 'core', 'src', 'board.ts'), 'utf8')
-  const body = source.slice(source.indexOf('export function applyDropIntent'), source.indexOf('/** What the read of the task graph'))
-  assert.match(body, /if \(intent\.toZone !== expected\)/)
-  assert.equal(body.includes('intent.toZone !== expectedZone && intent.toZone !== placement.zone'), false)
+test('legacy placement never acknowledges a state change inside the same zone', () => {
+  for (const [from, to] of [['draft', 'planned'], ['assigned', 'executing']]) {
+    const card = placement({ exactState: from })
+    const drop = intent(card, { toState: to })
+    const applied = core.applyDropIntent(card, drop, 'W', M)
+    assert.equal(applied.ok, false, from + ' -> ' + to)
+    assert.equal(applied.error.code, 'TASK_CONFLICT')
+    assert.equal(card.exactState, from)
+  }
+  const draft = placement({ exactState: 'draft' })
+  const resolved = core.resolveDropIntent(draft, intent(draft, { toState: 'planned' }), M)
+  assert.equal(resolved.ok, true)
+  assert.equal(resolved.value.command, 'board.rezone', 'a same-zone state change still needs the command path')
+})
+
+test('both drop entry points reject inconsistent intent before applying a placement', () => {
+  const card = placement()
+  const cases = [
+    [{ taskId: 'T-other' }, 'CONTRACT_MISMATCH'],
+    [{ viewId: 'other', expectedColumnRevision: 0 }, 'CONTRACT_MISMATCH'],
+    [{ fromZone: 'backlog' }, 'STALE_COLUMN_REVISION'],
+    [{ expectedColumnRevision: 0 }, 'STALE_COLUMN_REVISION'],
+    [{ toState: 'not-a-state' }, 'CONTRACT_MISMATCH'],
+    [{ toState: 'blocked' }, 'CONTRACT_MISMATCH'],
+    [{ reason: 42 }, 'CONTRACT_MISMATCH'],
+    [{ beforeTaskId: card.taskId }, 'CONTRACT_MISMATCH'],
+    [{ afterTaskId: card.taskId }, 'CONTRACT_MISMATCH'],
+  ]
+  for (const [extra, code] of cases) {
+    const drop = intent(card, extra)
+    const resolved = core.resolveDropIntent(card, drop, M)
+    const applied = core.applyDropIntent(card, drop, 'W', M)
+    for (const answer of [resolved, applied]) {
+      assert.equal(answer.ok, false, JSON.stringify(extra))
+      assert.equal(answer.error.code, code, JSON.stringify(extra))
+    }
+  }
+  const incoherent = placement({ exactState: 'done', zone: 'backlog' })
+  const drop = intent(incoherent, { expectedColumnRevision: 0 })
+  for (const answer of [
+    core.resolveDropIntent(incoherent, drop, M),
+    core.applyDropIntent(incoherent, drop, 'W', M),
+  ]) {
+    assert.equal(answer.error.code, 'CONTRACT_MISMATCH')
+    assert.equal(answer.error.details.expected, 'done', 'coherence is checked before stale revision')
+  }
 })

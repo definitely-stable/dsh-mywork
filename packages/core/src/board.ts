@@ -33,7 +33,6 @@ import {
   type BoardSnapshotZone,
   type BoardZone,
   type DegradedProjection,
-  type DropIntent,
   type EpochMs,
   type OperationMeta,
   type Result,
@@ -503,153 +502,6 @@ function encodeBase62(value: number): string {
   return out
 }
 
-/** Outcome of applying a drop intent to a snapshot. */
-export interface PlacementChange {
-  /** Placement after the move, carrying the new order key. */
-  readonly placement: BoardPlacement
-  /** The card that moved, when it had a placement before. */
-  readonly fromZone?: BoardZone
-  /** Zone revision after the move. */
-  readonly columnRevision: Revision
-}
-
-/**
- * Apply a drop intent to one placement, enforcing the zone revision.
- *
- * The intent carries the `expectedColumnRevision` it observed; a mismatch means
- * someone else moved a card in that zone first, and the answer is
- * `STALE_COLUMN_REVISION` — the caller re-reads that zone and retries, instead
- * of having the whole board invalidated (v0.2 §5.3).
- *
- * The move never writes a `TaskState`: it produces the placement, and the caller
- * pairs it with the command that performs the transition.
- * @param placement - the card's current placement.
- * @param intent - the resolved drop.
- * @param order - order key resolved by {@link resolveInsertion}.
- * @param meta - operation identity.
- */
-export function applyDropIntent(
-  placement: BoardPlacement,
-  intent: DropIntent,
-  order: string,
-  meta: OperationMeta,
-): Result<PlacementChange> {
-  if (intent.taskId !== placement.taskId) {
-    return fail(
-      new MyWorkError('CONTRACT_MISMATCH', `dsh-mywork: drop intent is for task "${intent.taskId}", not "${placement.taskId}"`, {
-        details: { intentTaskId: intent.taskId, placementTaskId: placement.taskId },
-      }),
-      meta,
-    )
-  }
-  // The placement must be coherent before anything is compared against it
-  // (V1 A-13): a row whose zone disagrees with its own state was written past
-  // `assertSinglePlacement`, and every later check would be judging a lie. It is
-  // refused, never repaired by the move.
-  const expected = projectTaskZone(placement.exactState)
-  if (placement.zone !== expected) {
-    return fail(
-      new MyWorkError(
-        'CONTRACT_MISMATCH',
-        `dsh-mywork: placement of "${placement.taskId}" claims zone "${placement.zone}" but its state "${placement.exactState}" renders in "${expected}"`,
-        { details: { taskId: placement.taskId, zone: placement.zone, exactState: placement.exactState, expected } },
-      ),
-      meta,
-    )
-  }
-  if (intent.fromZone !== placement.zone) {
-    return fail(
-      new MyWorkError(
-        'STALE_COLUMN_REVISION',
-        `dsh-mywork: task "${placement.taskId}" is in zone "${placement.zone}", not "${intent.fromZone}"`,
-        { details: { taskId: placement.taskId, zone: placement.zone, fromZone: intent.fromZone } },
-      ),
-      meta,
-    )
-  }
-  if (intent.expectedColumnRevision !== placement.columnRevision) {
-    return fail(
-      new MyWorkError(
-        'STALE_COLUMN_REVISION',
-        `dsh-mywork: zone "${placement.zone}" of view "${placement.viewId}" moved on (expected revision ${intent.expectedColumnRevision}, current ${placement.columnRevision})`,
-        {
-          details: {
-            viewId: placement.viewId,
-            zone: placement.zone,
-            expectedColumnRevision: intent.expectedColumnRevision,
-            columnRevision: placement.columnRevision,
-          },
-        },
-      ),
-      meta,
-    )
-  }
-  if (intent.toZone === placement.zone && !isTaskZone(placement.zone)) {
-    return fail(
-      new MyWorkError('CONTRACT_MISMATCH', `dsh-mywork: zone "${placement.zone}" holds ideas, not tasks`, {
-        details: { taskId: placement.taskId, zone: placement.zone },
-      }),
-      meta,
-    )
-  }
-  if (intent.toZone !== placement.zone && !isTaskZone(intent.toZone)) {
-    return fail(
-      new MyWorkError('TASK_CONFLICT', `dsh-mywork: a task cannot be moved into zone "${intent.toZone}"`, {
-        details: { taskId: placement.taskId, toZone: intent.toZone },
-      }),
-      meta,
-    )
-  }
-
-  // A drop must land in the zone the card's own state renders in. The placement
-  // was proven coherent above, so that zone is also the one it stands in: this
-  // applies a reorder, and a state change is the rezone command's job.
-  if (intent.toZone !== expected) {
-    return fail(
-      new MyWorkError(
-        'TASK_CONFLICT',
-        `dsh-mywork: task "${placement.taskId}" is "${placement.exactState}" and renders in zone "${expected}", not "${intent.toZone}"`,
-        {
-          details: {
-            taskId: placement.taskId,
-            exactState: placement.exactState,
-            toZone: intent.toZone,
-            expectedZone: expected,
-            legalTargets: [...legalDropTargets(placement.exactState)],
-          },
-        },
-      ),
-      meta,
-    )
-  }
-
-  // The key is what the zone is ordered by, so a value outside the base-62
-  // alphabet would sort by code unit yet be unusable for the next insertion.
-  if (!isOrderKey(order)) {
-    return fail(
-      new MyWorkError('CONTRACT_MISMATCH', `dsh-mywork: "${order}" is not a usable base-62 order key`, {
-        details: { taskId: placement.taskId, order, zone: intent.toZone },
-      }),
-      meta,
-    )
-  }
-
-  const next: BoardPlacement = Object.freeze({
-    ...placement,
-    zone: intent.toZone,
-    order,
-    columnRevision: placement.columnRevision + 1,
-  })
-  return ok(
-    Object.freeze({
-      placement: next,
-      ...(intent.fromZone === intent.toZone ? {} : { fromZone: intent.fromZone }),
-      columnRevision: next.columnRevision,
-    }),
-    meta,
-  )
-}
-
 /** What the read of the task graph looked like when the board was projected. */
 export type BoardReadOutcome =
   /** Every task was read. */
@@ -842,6 +694,16 @@ interface OrderedTask {
  * nobody ordered by hand keeps the derived keys of {@link renumberKeys}; in a
  * zone with stored keys the newcomers get keys that extend the largest stored
  * one, so they sort after every stored card without touching a stored row.
+ *
+ * **Stored order is authoritative, urgency is not.** Once a zone has any stored
+ * placement, a task that enters it later sinks below every stored card however
+ * urgent it is: a person arranged those cards, and a new arrival must not
+ * silently reshuffle the arrangement above it. The cost is deliberate and known
+ * — a priority-9 newcomer can sit under a priority-1 card somebody parked there
+ * — and the way out is a drag, which writes the newcomer a stored place. The
+ * command service writes the target zone's whole order on every move, so the
+ * newcomers' derived keys become stored ones as soon as anyone touches the zone;
+ * until then they are only `highest + suffix`.
  * @param zone - the zone being ordered.
  * @param members - the zone's tasks.
  * @param placements - stored placements by task id, if any.
