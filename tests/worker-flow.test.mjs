@@ -59,6 +59,7 @@ async function openWorkerDatabase(clock) {
       ...evidence.EVIDENCE_MIGRATIONS,
       ...lease.LEASE_MIGRATIONS,
       ...execution.CLAIM_SAGA_MIGRATIONS,
+      execution.createAttemptWorktreeMigration(7),
     ],
     clock: { now: () => clock.now() },
   })
@@ -286,7 +287,8 @@ function fakeRuntime(journal, options = {}) {
             attemptId: request.attemptId,
             outcome: options.outcome ?? 'completed',
             sessionId,
-            artifactRefs: [],
+            artifactRefs: options.artifactRefs ?? [],
+            ...(options.reason === undefined ? {} : { reason: options.reason }),
           }),
           callMeta,
         )
@@ -309,7 +311,14 @@ function fakeRuntime(journal, options = {}) {
           )
         }
         return core.ok(
-          Object.freeze({ runId: request.runId, attemptId: request.attemptId, outcome: 'completed', sessionId, artifactRefs: [] }),
+          Object.freeze({
+            runId: request.runId,
+            attemptId: request.attemptId,
+            outcome: options.outcome ?? 'completed',
+            sessionId,
+            artifactRefs: options.artifactRefs ?? [],
+            ...(options.reason === undefined ? {} : { reason: options.reason }),
+          }),
           callMeta,
         )
       },
@@ -431,6 +440,7 @@ async function workerFixture(options = {}) {
     context: context.port,
     runtime: runtime.port,
     ...(gates === undefined ? {} : { gates: gates.port }),
+    ...(options.readHead === undefined ? {} : { readHead: options.readHead }),
     evidence: artifacts,
     clock,
   })
@@ -618,6 +628,93 @@ test('the prompt carries the task, the attempt, and the worktree — never the s
   assert.equal(prompt.includes('shared checkout'), false)
   assert.equal(runtime.requests[0].attemptId, report.attemptId)
 })
+
+for (const mode of ['run', 'resume']) {
+  for (const scenario of ['pass', 'gate-fail', 'gate-write-fail', 'invalid-head', 'no-reader', 'failed', 'cancelled']) {
+    test(`${mode} preserves completion evidence for ${scenario}`, async () => {
+      const heads = []
+      const runtimeRef = { artifactId: 'runtime-output', hash: 'b'.repeat(64) }
+      const outcome = ['failed', 'cancelled'].includes(scenario) ? scenario : 'completed'
+      const f = await workerFixture({
+        outcome,
+        artifactRefs: [runtimeRef],
+        reason: 'runtime finished',
+        gates: { failing: scenario === 'gate-fail' ? ['unit'] : [] },
+        ...(scenario === 'no-reader' ? {} : {
+          readHead: async path => {
+            assert.ok(f.journal.includes(mode === 'run' ? 'start' : 'resume'), 'head is read after the run')
+            assert.equal(f.gates.requests.length, 0, 'head is read before the gates')
+            heads.push(path)
+            return scenario === 'invalid-head' ? 'not-a-sha' : 'c'.repeat(40)
+          },
+        }),
+      })
+      try {
+        const written = []
+        const put = f.artifacts.put
+        f.artifacts.put = request => {
+          if (scenario === 'gate-write-fail' && request.artifactId.endsWith('-lint')) throw new Error('disk full')
+          const stored = put(request)
+          written.push(stored.ref)
+          return stored
+        }
+        const input = admission()
+        let attemptId = 'attempt-op-1'
+        let result
+        if (mode === 'run') {
+          result = await f.worker.runAttempt(input)
+        } else {
+          const claimed = unwrap(await f.saga.claim({
+            taskId: input.taskId, workspaceId: input.workspaceId, claimant: input.claimant,
+            agentId: input.agentId, expectedRevision: input.expectedRevision, leaseMs: input.leaseMs, meta: input.meta,
+          }))
+          attemptId = claimed.attemptId
+          unwrap(await f.worktrees.port.prepare({
+            workspaceId: input.workspaceId, taskId: input.taskId, attemptId, baseSha: input.baseSha,
+          }, input.meta))
+          f.runtime.sessions.set(contracts.attemptRunId(attemptId), 'session-before-restart')
+          result = await f.worker.resumeAttempt({
+            attemptId, scope: input.scope, frozen: input.frozen, prompt: 'Resume the work.', meta: input.meta,
+          })
+        }
+        const refused = ['gate-fail', 'gate-write-fail', 'invalid-head'].includes(scenario)
+        assert.equal(result.ok, !refused)
+        assert.deepEqual(f.saga.liveAttempts('W-1'), [])
+        const observed = outcome === 'completed' && scenario !== 'no-reader'
+        assert.equal(heads.length, observed ? 1 : 0)
+        const verified = outcome === 'completed' && scenario !== 'invalid-head'
+        assert.equal(f.gates.requests.length, verified ? 1 : 0)
+        if (verified) assert.equal(f.gates.requests[0].headSha, scenario === 'no-reader' ? 'a'.repeat(40) : 'c'.repeat(40))
+        const ref = written.find(item => item.artifactId === execution.workerReportArtifactId(attemptId))
+        assert.ok(ref, 'a report exists even when completion is refused')
+        const report = JSON.parse(new TextDecoder().decode(f.artifacts.get(ref).bytes))
+        const gateIds = verified ? (scenario === 'gate-write-fail' ? ['unit'] : ['unit', 'lint']) : []
+        assert.deepEqual(report.artifactRefs.map(item => item.artifactId), [
+          execution.contextSnapshotArtifactId(attemptId), runtimeRef.artifactId,
+          ...gateIds.map(id => execution.gateResultArtifactId(attemptId, id)),
+        ])
+        if (!refused) {
+          assert.equal(result.value.reason, 'runtime finished')
+          assert.equal(result.value.sessionId, mode === 'run' ? 'session-fake-1' : 'session-before-restart')
+        }
+        const count = written.length
+        const repeated = unwrap(await f.worker.resumeAttempt({
+          attemptId, scope: input.scope, frozen: input.frozen, prompt: 'Resume again.', meta: input.meta,
+        }))
+        assert.equal(repeated.reused, true)
+        assert.equal(repeated.attemptState, refused ? 'failed' : outcome)
+        assert.equal(heads.length, observed ? 1 : 0, 'a settled attempt never re-reads its head')
+        assert.equal(f.gates.requests.length, verified ? 1 : 0, 'a settled attempt never reruns gates')
+        assert.equal(written.length, count, 'a settled attempt never rewrites evidence')
+        assert.equal(f.runtime.requests.length, mode === 'run' ? 1 : 0)
+        assert.equal(f.runtime.resumes.length, mode === 'resume' ? 1 : 0)
+        assert.equal(f.worktrees.registrations.size, 1)
+      } finally {
+        f.store.close()
+      }
+    })
+  }
+}
 
 test('a completed run records every gate verdict before it may be reported', async t => {
   const { worker, journal, store, gates } = await workerFixture({ gates: {} })
