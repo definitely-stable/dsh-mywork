@@ -89,29 +89,28 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
   }
   const adapter = new BeadsTaskGraphAdapter(options)
 
-  // The registry is another plugin's service, so it may not be mounted yet. A row
-  // that hard-required it would fail to load in a profile without the controller.
-  const adapters = ctx.get(MYWORK_ADAPTERS_SERVICE) as MyWorkAdapters | undefined
-  if (adapters === undefined) {
-    ctx.logger?.warn?.(
-      `dsh-mywork: ${MYWORK_ADAPTERS_SERVICE} is not mounted, so the beads adapter is not registered`,
+  // The registry is another plugin's service. Rows load side by side, and the
+  // controller's module is far larger than this one, so the registry is usually
+  // NOT there yet when this runs: reading it once here left the task graph
+  // unregistered for the life of the profile. `ctx.inject` registers when the
+  // registry appears — whenever that is — and unregisters if it goes away; a
+  // profile without the controller simply never runs the body.
+  void ctx.inject([MYWORK_ADAPTERS_SERVICE], scope => {
+    const adapters = scope.get(MYWORK_ADAPTERS_SERVICE) as MyWorkAdapters | undefined
+    if (adapters === undefined) return
+    const handle = adapters.register(
+      {
+        kind: BEADS_ADAPTER_MANIFEST.kind,
+        id: BEADS_ADAPTER_MANIFEST.adapterId,
+        contractVersion: BEADS_ADAPTER_MANIFEST.contractVersion,
+        capabilities: BEADS_ADAPTER_MANIFEST.capabilities,
+        create: () => adapter,
+      },
+      undefined,
     )
-    return
-  }
-
-  const handle = adapters.register(
-    {
-      kind: BEADS_ADAPTER_MANIFEST.kind,
-      id: BEADS_ADAPTER_MANIFEST.adapterId,
-      contractVersion: BEADS_ADAPTER_MANIFEST.contractVersion,
-      capabilities: BEADS_ADAPTER_MANIFEST.capabilities,
-      create: () => adapter,
-    },
-    undefined,
-  )
-
-  ctx.effect(() => () => {
-    handle.unregister()
+    scope.effect(() => () => {
+      handle.unregister()
+    }, 'mywork: beads taskgraph registration')
   })
 
   // Report the workspace once at mount. The row does not repair it — it names the

@@ -99,30 +99,25 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
     ...(beadsDir === undefined ? {} : { beadsDir }),
   })
 
-  // The registry is another plugin's service, so it may not be mounted yet. A
-  // row that hard-required it would fail to load in a profile without the
-  // controller.
-  const adapters = ctx.get(MYWORK_ADAPTERS_SERVICE) as MyWorkAdapters | undefined
-  if (adapters === undefined) {
-    ctx.logger?.warn?.(
-      `dsh-mywork: ${MYWORK_ADAPTERS_SERVICE} is not mounted, so the beads memory adapter is not registered`,
+  // The registry is another plugin's service and is usually not there yet when
+  // this row loads (the controller's module is far larger): register when it
+  // appears, unregister if it goes away (see the TaskGraph row, `plugin.ts`).
+  void ctx.inject([MYWORK_ADAPTERS_SERVICE], scope => {
+    const adapters = scope.get(MYWORK_ADAPTERS_SERVICE) as MyWorkAdapters | undefined
+    if (adapters === undefined) return
+    const handle = adapters.register(
+      {
+        kind: BEADS_MEMORY_MANIFEST.kind,
+        id: BEADS_MEMORY_MANIFEST.adapterId,
+        contractVersion: BEADS_MEMORY_MANIFEST.contractVersion,
+        capabilities: BEADS_MEMORY_MANIFEST.capabilities,
+        create: () => provider,
+      },
+      undefined,
     )
-    return
-  }
-
-  const handle = adapters.register(
-    {
-      kind: BEADS_MEMORY_MANIFEST.kind,
-      id: BEADS_MEMORY_MANIFEST.adapterId,
-      contractVersion: BEADS_MEMORY_MANIFEST.contractVersion,
-      capabilities: BEADS_MEMORY_MANIFEST.capabilities,
-      create: () => provider,
-    },
-    undefined,
-  )
-
-  ctx.effect(() => () => {
-    handle.unregister()
+    scope.effect(() => () => {
+      handle.unregister()
+    }, 'mywork: beads memory registration')
   })
 
   // Report the workspace once at mount, through the same `bd where` the
