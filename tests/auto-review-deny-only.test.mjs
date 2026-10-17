@@ -69,7 +69,7 @@ test('the automatic approver holds only review.request-changes', () => {
   assert.equal(granted.ok, true, granted.ok ? '' : granted.error.message)
   assert.equal(granted.value, 'review.request-changes')
 
-  for (const command of ['review.approve', 'board.move', 'task.admit', 'task.retry', '', null, 7, ['review.approve']]) {
+  for (const command of ['review.approve', 'board.rezone', 'task.admit', 'task.retry', '', null, 7, ['review.approve']]) {
     const refused = core.assertAutoReviewCommand(command, M)
     assert.equal(refused.ok, false, `${JSON.stringify(command)} must be refused`)
     assert.equal(refused.error.code, 'SECURITY_DENIED')

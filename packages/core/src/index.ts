@@ -340,6 +340,13 @@ export {
   type PlacementChange,
   type ProjectedZone,
 } from './board.ts'
+export {
+  resolveDropIntent,
+  type DropPosition,
+  type ResolvedDrop,
+  type ResolvedReorder,
+  type ResolvedRezone,
+} from './board-resolve.ts'
 export { SURFACE_TARGETS, resolveSurfacePolicy, suppressesMotion, type SurfaceTarget } from './theme.ts'
 export {
   formatModelRoute,
