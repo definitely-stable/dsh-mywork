@@ -55,7 +55,7 @@ export const BOARD_CSS = `
   --mw-link: var(--dsw-alias-link, LinkText);
   --mw-primary-fill: var(--dsw-alias-button-primary-fill, CanvasText);
   --mw-primary-hover: var(--dsw-alias-button-primary-hover, color-mix(in oklab, CanvasText 82%, Canvas));
-  --mw-on-primary: var(--dsw-alias-label-primary-inverted, Canvas);
+  --mw-on-primary: var(--dsw-alias-label-primary-foreground, Canvas);
   --mw-focus-width: var(--dsw-focus-ring-width, 2px);
   --mw-focus-color: var(--dsw-focus-ring-color, var(--mw-accent));
   --mw-radius-sm: var(--dsw-radius-sm, 8px);
@@ -221,8 +221,15 @@ export const BOARD_CSS = `
 
 /* ---- the move answer ------------------------------------------------- */
 .mw-notice {
-  flex: none;
-  margin: 12px 24px 0;
+  /* Over the lanes, not in their flow: an answer must not shift the cards the
+     person is looking at. Bottom-left, where the sheet (bottom-right) is not. */
+  position: absolute;
+  left: 24px;
+  bottom: 24px;
+  z-index: 6;
+  width: min(440px, calc(100% - 48px));
+  margin: 0;
+  box-shadow: var(--mw-shadow-lift);
   display: grid;
   grid-template-columns: auto 1fr auto;
   align-items: center;
@@ -408,7 +415,9 @@ export const BOARD_CSS = `
 .mw-card-tools { display: inline-flex; align-items: center; gap: 4px; }
 .mw-card-move { opacity: 0; transition: opacity var(--mw-fast) var(--mw-ease); }
 .mw-card:hover .mw-card-move, .mw-card:focus-within .mw-card-move, .mw-card-move:focus-visible { opacity: 1; }
-@media (hover: none) { .mw-card-move { opacity: 1; } }
+/* A touch laptop reports a hovering mouse too: any coarse pointer shows the
+   button, at a size a finger can hit. */
+@media (any-hover: none), (pointer: coarse) { .mw-card-move { opacity: 1; min-width: 32px; min-height: 32px; } }
 .mw-card[data-mw-dragging] { opacity: .4; transform: scale(.98); box-shadow: none; }
 .mw-card[data-mw-pending] { opacity: .65; }
 .mw-card[data-mw-pending]::after {
@@ -454,6 +463,31 @@ export const BOARD_CSS = `
   animation: mw-rise var(--mw-fast) var(--mw-ease);
 }
 .mw-lane[data-mw-drop="legal"] .mw-drop-note { color: color-mix(in oklab, var(--mw-accent) 80%, var(--mw-text)); }
+/* The gap the card would land in. Its negative margins take back exactly the
+   flex gap it adds, so showing it moves no card. */
+.mw-drop-line {
+  flex: none;
+  height: 3px;
+  margin: -5.5px 6px;
+  border-radius: 2px;
+  background: var(--mw-tone, var(--mw-accent));
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--mw-tone, var(--mw-accent)) 18%, transparent);
+  pointer-events: none;
+}
+.mw-seg[data-mw-drop="legal"] { background: color-mix(in oklab, var(--mw-tone) 14%, transparent); box-shadow: inset 0 0 0 1.5px var(--mw-tone); }
+.mw-seg[data-mw-drop="refused"] { opacity: .45; }
+.mw-sheet-error {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--mw-radius-sm);
+  font-size: 12.5px;
+  color: color-mix(in oklab, var(--mw-danger) 75%, var(--mw-text));
+  background: color-mix(in oklab, var(--mw-danger) 9%, transparent);
+}
+.mw-sheet-error svg { flex: none; margin-top: 2px; }
 
 .mw-sheet {
   position: absolute;
@@ -543,7 +577,7 @@ export const BOARD_CSS = `
   .mw-head { padding: 16px 16px 12px; }
   .mw-banner { margin: 12px 16px 0; grid-template-columns: auto 1fr; }
   .mw-banner .mw-button { grid-column: 2; justify-self: start; }
-  .mw-notice { margin: 12px 16px 0; }
+  .mw-notice { left: 16px; right: 16px; bottom: 16px; width: auto; }
   .mw-sheet { left: 16px; right: 16px; bottom: 16px; width: auto; }
   .mw-lanes { grid-auto-flow: row; grid-auto-columns: auto; grid-auto-rows: max-content; grid-template-rows: none; grid-template-columns: minmax(0, 1fr); padding: 12px 16px 20px; overflow-y: auto; }
   .mw-lane { overflow: visible; }
@@ -580,5 +614,7 @@ export const BOARD_CSS = `
   .mw-seg[aria-pressed="true"] { outline: 2px solid Highlight; }
   .mw-lane[data-mw-drop="legal"] { outline: 2px dashed Highlight; }
   .mw-sheet, .mw-notice, .mw-target { border: 1px solid CanvasText; }
+  .mw-drop-line { background: Highlight; forced-color-adjust: none; }
+  .mw-seg[data-mw-drop="legal"] { outline: 2px dashed Highlight; }
 }
 `

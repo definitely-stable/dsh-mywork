@@ -84,6 +84,9 @@ export interface Dictionary {
   readonly 'move.up': string
   readonly 'move.down': string
   readonly 'notice.moved': string
+  readonly 'notice.reordered': string
+  readonly 'move.keys': string
+  readonly 'move.sending': string
   readonly 'notice.refused': string
   readonly 'notice.partial': string
   readonly 'move.final': string
@@ -99,6 +102,9 @@ export type RefusalCode =
   | 'TARGET_STATE_REQUIRED'
   | 'REASON_REQUIRED'
   | 'ADAPTER_UNAVAILABLE'
+  | 'CONTRACT_MISMATCH'
+  | 'LEASE_LOST'
+  | 'auth'
   | 'offline'
   | 'partial'
   | 'other'
@@ -177,7 +183,7 @@ const en: Words = {
   'move.hint': 'Move (M) · reorder with Alt+↑ / Alt+↓',
   'move.title': 'Move card',
   'move.to': 'To {state}',
-  'move.reason': 'Why is it moving?',
+  'move.reason': 'Reason for the move',
   'move.reason.planned': 'What it waits for before it can start',
   'move.reason.ready': 'Why it can start now',
   'move.reason.blocked': 'What it is waiting on — another task, a decision, a key…',
@@ -191,6 +197,9 @@ const en: Words = {
   'move.up': 'Move up',
   'move.down': 'Move down',
   'notice.moved': '“{title}” is now {state}',
+  'notice.reordered': '“{title}” moved to position {n} of {of}',
+  'move.keys': 'M opens the move menu. Alt+Up and Alt+Down reorder the card in its lane.',
+  'move.sending': 'Moving…',
   'notice.refused': '“{title}” did not move',
   'notice.partial': '“{title}” changed state, but not its place',
   'move.final': 'This card is finished: nothing moves it any more. It can still be reordered.',
@@ -208,6 +217,9 @@ const en: Words = {
   'refusal.TARGET_STATE_REQUIRED': 'This lane holds more than one state — choose which one.',
   'refusal.REASON_REQUIRED': 'This move needs a reason.',
   'refusal.ADAPTER_UNAVAILABLE': 'The board cannot write right now: the task graph or MyWork’s store is not available.',
+  'refusal.CONTRACT_MISMATCH': 'The board could not understand this move. Reload the page and try again.',
+  'refusal.LEASE_LOST': 'Another MyWork controller owns the board now. The board has been re-read.',
+  'refusal.auth': 'Your DSH session has expired or is not allowed here. Reload the page to sign in again.',
   'refusal.offline': 'MyWork did not answer, so whether the move landed is unknown. The board has been re-read.',
   'refusal.other': 'The move was refused.',
   'lane.queue': 'Queue',
@@ -309,7 +321,7 @@ const ru: Words = {
   'move.hint': 'Переместить (M) · порядок — Alt+↑ / Alt+↓',
   'move.title': 'Перемещение карточки',
   'move.to': 'В «{state}»',
-  'move.reason': 'Почему карточка переезжает?',
+  'move.reason': 'Причина переноса',
   'move.reason.planned': 'Чего она ждёт, прежде чем можно начать',
   'move.reason.ready': 'Почему её уже можно начинать',
   'move.reason.blocked': 'Чего ждёт задача — другую задачу, решение, ключ…',
@@ -323,6 +335,9 @@ const ru: Words = {
   'move.up': 'Выше',
   'move.down': 'Ниже',
   'notice.moved': '«{title}» теперь в состоянии «{state}»',
+  'notice.reordered': '«{title}» — теперь на месте {n} из {of}',
+  'move.keys': 'M открывает меню перемещения. Alt+Вверх и Alt+Вниз меняют порядок карточки в полосе.',
+  'move.sending': 'Перемещаю…',
   'notice.refused': '«{title}» не перемещена',
   'notice.partial': '«{title}» сменила состояние, но не место',
   'move.final': 'Эта карточка завершена: её уже ничто не двигает. Порядок в полосе менять можно.',
@@ -334,12 +349,15 @@ const ru: Words = {
   'drop.locked': 'Эту карточку двигает её попытка, проверка или триггер внимания.',
   'drop.illegal': 'Из её состояния так переместить нельзя.',
   'refusal.STALE_COLUMN_REVISION': 'Доска успела измениться. Она перечитана — попробуйте ещё раз.',
-  'refusal.STALE_REVISION': 'Задача раньше изменилась в графе задач. Доска перечитана.',
+  'refusal.STALE_REVISION': 'Задача уже изменилась в графе задач. Доска перечитана.',
   'refusal.TASK_CONFLICT': 'Из её состояния так переместить нельзя.',
   'refusal.ADMISSION_REQUIRED': 'Работу запускает допуск из «Готово к старту», а не перетаскивание.',
   'refusal.TARGET_STATE_REQUIRED': 'В этой полосе несколько состояний — выберите одно.',
   'refusal.REASON_REQUIRED': 'Для такого перемещения нужна причина.',
   'refusal.ADAPTER_UNAVAILABLE': 'Доска сейчас не может записывать: граф задач или хранилище MyWork недоступны.',
+  'refusal.CONTRACT_MISMATCH': 'Доска не поняла это перемещение. Перезагрузите страницу и попробуйте снова.',
+  'refusal.LEASE_LOST': 'Доской теперь владеет другой контроллер MyWork. Доска перечитана.',
+  'refusal.auth': 'Сеанс DSH истёк или здесь не разрешён. Перезагрузите страницу, чтобы войти снова.',
   'refusal.offline': 'MyWork не ответил, поэтому неизвестно, прошло ли перемещение. Доска перечитана.',
   'refusal.other': 'Перемещение отклонено.',
   'lane.queue': 'Очередь',

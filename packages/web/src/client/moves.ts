@@ -1,6 +1,6 @@
 /**
- * The board's moves: what is being dragged, the move sheet, the moves in
- * flight, and the last answer (B-34, B-35).
+ * The board's moves: what is being dragged and where it would land, the move
+ * sheet, the moves in flight, and the last answer (B-34, B-35).
  *
  * Interaction state, not view state and not data. It is transient — a drag or
  * an open sheet must not survive a reload the way the focused lane does — so it
@@ -9,14 +9,28 @@
  *
  * Nothing here writes a placement. A gesture becomes a {@link DropIntent}
  * (`board/moves.ts`), the intent is POSTed with a fresh `operationId`, and the
- * board changes only when the server's next snapshot says so. A refused move is
- * shown with its code's words, and a stale one re-reads the board.
+ * board changes only when the server's next snapshot says so. A card stays
+ * "in flight" until that snapshot is in, so it never flickers back to where it
+ * was; a refused move is shown with its code's words, and a stale one re-reads
+ * the board.
  * @module
  */
 
 import type { BoardCard, BoardSnapshot, EpochMs, RezoneTarget } from '@dsh-mywork/contracts'
 import type { BoardFeed } from './feed.ts'
-import { intentFor, needsReason, stepPoint, zoneRevision, type DropPoint, type DropVerdict } from './board/moves.ts'
+import {
+  intentFor,
+  isSamePlace,
+  laneCardsOf,
+  needsReason,
+  pointInZone,
+  stepPoint,
+  zoneRevision,
+  type DropPoint,
+  type DropVerdict,
+  type LaneSlot,
+} from './board/moves.ts'
+import { laneOfState } from './board/lanes.ts'
 
 /** Move route, relative to the page base. */
 export const MOVES_URL = 'api/mywork/v1/board/moves'
@@ -28,6 +42,9 @@ export const MOVES_URL = 'api/mywork/v1/board/moves'
  */
 export const NOTICE_MS = 8000
 
+/** How long a move request may take before its outcome is reported as unknown. */
+export const MOVE_TIMEOUT_MS = 15_000
+
 /** Codes the panel has words for; anything else reads as `other`. */
 export const KNOWN_REFUSALS: readonly string[] = Object.freeze([
   'STALE_COLUMN_REVISION',
@@ -37,9 +54,15 @@ export const KNOWN_REFUSALS: readonly string[] = Object.freeze([
   'TARGET_STATE_REQUIRED',
   'REASON_REQUIRED',
   'ADAPTER_UNAVAILABLE',
+  'CONTRACT_MISMATCH',
+  'LEASE_LOST',
+  'auth',
   'offline',
   'partial',
 ])
+
+/** Refusals after which the board the person saw is not the server's: re-read, and close the sheet. */
+const STALE_REFUSALS: ReadonlySet<string> = new Set(['STALE_COLUMN_REVISION', 'STALE_REVISION', 'LEASE_LOST', 'partial'])
 
 /** The move sheet: the keyboard's menu, or the step a drop needs to finish. */
 export interface MoveSheet {
@@ -49,14 +72,18 @@ export interface MoveSheet {
   readonly states: readonly RezoneTarget[]
   /** Chosen target, once picked; the sheet then asks for the reason. */
   readonly chosen?: RezoneTarget
-  /** Where the card lands, when a drop named it. */
-  readonly point: DropPoint
+  /** The gap a drop named; the menu's moves have none (they land at the end of the target zone). */
+  readonly slot?: LaneSlot
   /** True when the sheet came from the keyboard menu and offers the reorder steps too. */
   readonly menu: boolean
   /** Zone revision the gesture observed when the sheet opened; the intent carries it. */
   readonly observed: number
   /** Reason being typed. */
   readonly reason: string
+  /** True while its move is in flight: the sheet stays, its buttons wait. */
+  readonly sending?: boolean
+  /** The refusal of its last attempt, shown inside the sheet so the typed reason is not lost. */
+  readonly error?: string
 }
 
 /** The last answer of the server. */
@@ -67,6 +94,8 @@ export interface MoveNotice {
   readonly taskId: string
   /** Refusal code (`KNOWN_REFUSALS`, else `other`); for `moved`, the state reached. */
   readonly code: string
+  /** For a move inside the zone: the card's new position, 1-based, and the zone's size. */
+  readonly position?: { readonly n: number; readonly of: number }
   /** Clock reading of the answer; a newer notice replaces it. */
   readonly at: EpochMs
 }
@@ -75,14 +104,18 @@ export interface MoveNotice {
 export interface MovesState {
   /** Card being dragged. */
   readonly dragging?: string
+  /** The gap the dragged card is over, for the insertion line. */
+  readonly hover?: LaneSlot
   /** The open sheet. */
   readonly sheet?: MoveSheet
   /** Cards with a move in flight. */
   readonly pending: readonly string[]
   /** The last answer. */
   readonly notice?: MoveNotice
-  /** Card whose move control should take focus back once its sheet is gone. */
+  /** Card that should take focus back, once it is where the board shows it. */
   readonly returnFocus?: string
+  /** Which control of that card takes it: the move button (after the sheet) or the title (after a key). */
+  readonly returnTo?: 'move' | 'toggle'
 }
 
 /** The browser facilities the moves need, injectable for tests. */
@@ -102,13 +135,16 @@ export interface BoardMoves {
   subscribe(listener: () => void): () => void
   /** A drag started on a card. */
   beginDrag(taskId: string): void
+  /** The pointer is over a gap of a lane (or none). */
+  hoverAt(slot: LaneSlot | undefined): void
   /** The drag ended, dropped or not. */
   endDrag(): void
   /**
-   * A card was dropped where `verdict` says. A reorder or a single target that
-   * needs no reason is sent at once; otherwise the sheet asks.
+   * A card was dropped in a gap of a lane, with what that lane would make of it.
+   * A reorder or a single target that needs no reason is sent at once; a drop
+   * back into its own place is nothing; otherwise the sheet asks.
    */
-  drop(card: BoardCard, verdict: DropVerdict, point: DropPoint): void
+  drop(card: BoardCard, verdict: DropVerdict, slot: LaneSlot): void
   /** Open the move menu of a card (keyboard `M`, or its move button). */
   openMenu(card: BoardCard): void
   /** Close the sheet without moving. */
@@ -121,34 +157,56 @@ export interface BoardMoves {
   confirm(): void
   /** Move a card one step up or down inside its zone. */
   step(card: BoardCard, laneCards: readonly BoardCard[], direction: -1 | 1): void
-  /** Hide the notice. */
+  /** Hide the notice; focus goes back to its card. */
   dismiss(): void
   /** The view moved focus back to the card; forget the request. */
   focusReturned(): void
-  /** Cancel timers; idempotent. */
+  /** Cancel timers and stop watching the feed; idempotent. */
   stop(): void
+}
+
+/**
+ * A fresh idempotency key. `crypto.randomUUID` exists only in secure contexts
+ * (an `http://` LAN address is not one); `getRandomValues` exists everywhere a
+ * board can run.
+ */
+function freshKey(): string {
+  const crypto = globalThis.crypto
+  if (typeof crypto?.randomUUID === 'function') return `mw-${crypto.randomUUID()}`
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  return `mw-${[...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('')}`
 }
 
 /** The browser's own facilities. */
 export function browserMovesEnvironment(): MovesEnvironment {
   return {
     async post(url, body) {
-      const response = await globalThis.fetch(url, {
-        method: 'POST',
-        cache: 'no-store',
-        credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-      let parsed: unknown
+      // A request that hangs would leave the card in flight forever; past the
+      // deadline its outcome is unknown, which the panel says as such.
+      const abort = new AbortController()
+      const timer = globalThis.setTimeout(() => abort.abort(), MOVE_TIMEOUT_MS)
       try {
-        parsed = await response.json()
-      } catch {
-        parsed = undefined
+        const response = await globalThis.fetch(url, {
+          method: 'POST',
+          cache: 'no-store',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: abort.signal,
+        })
+        let parsed: unknown
+        try {
+          parsed = await response.json()
+        } catch {
+          parsed = undefined
+        }
+        return { status: response.status, body: parsed }
+      } finally {
+        globalThis.clearTimeout(timer)
       }
-      return { status: response.status, body: parsed }
     },
-    operationId: () => `mw-${globalThis.crypto.randomUUID()}`,
+    operationId: freshKey,
     now: () => Date.now(),
     setTimeout: (callback, ms) => globalThis.setTimeout(callback, ms),
     clearTimeout: handle => globalThis.clearTimeout(handle as number),
@@ -156,16 +214,36 @@ export function browserMovesEnvironment(): MovesEnvironment {
 }
 
 /**
- * The refusal code of an answer body, folded onto the codes the panel has words
- * for. A refusal that says the state did change (`details.stateChanged`) is
- * `partial`: the card moved and only its place was lost, which "did not move"
- * would misreport.
+ * The refusal code of an answer, folded onto the codes the panel has words for.
+ *
+ * - a refusal that says the state did change (`details.stateChanged`) is
+ *   `partial`: the card moved and only its place was lost;
+ * - the host's own refusals (`unauthorized`, `forbidden`) mean the session, not
+ *   the move: `auth`;
+ * - the board's "cannot serve" (`unavailable`) is the store or graph being away;
+ * - a `5xx` without a typed body never reached the board's answer at all (a
+ *   proxy, a crash): whether it landed is unknown — `offline`.
  */
-function codeOf(body: unknown): string {
+function codeOf(status: number, body: unknown): string {
   const error = (body as { error?: { code?: unknown; details?: { stateChanged?: unknown } } } | undefined)?.error
-  if (error?.details?.stateChanged === true) return 'partial'
-  const code = error?.code
+  if (error === undefined) return status >= 500 || status === 0 ? 'offline' : 'other'
+  if (error.details?.stateChanged === true) return 'partial'
+  const code = error.code
+  if (code === 'unauthorized' || code === 'forbidden') return 'auth'
+  if (code === 'unavailable') return 'ADAPTER_UNAVAILABLE'
   return typeof code === 'string' && KNOWN_REFUSALS.includes(code) ? code : 'other'
+}
+
+/** A card of a snapshot, by id. */
+function cardOf(snapshot: BoardSnapshot | undefined, taskId: string): BoardCard | undefined {
+  return snapshot?.zones.flatMap(zone => zone.cards).find(card => card.taskId === taskId)
+}
+
+/** A card's place in its zone, 1-based, and the zone's size. */
+function positionOf(snapshot: BoardSnapshot | undefined, taskId: string): { readonly n: number; readonly of: number } | undefined {
+  const zone = snapshot?.zones.find(entry => entry.cards.some(card => card.taskId === taskId))
+  if (zone === undefined) return undefined
+  return { n: zone.cards.findIndex(card => card.taskId === taskId) + 1, of: zone.cards.length }
 }
 
 /**
@@ -202,47 +280,82 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
     }, NOTICE_MS)
   }
 
-  const cardOf = (snapshot: BoardSnapshot | undefined, taskId: string): BoardCard | undefined =>
-    snapshot?.zones.flatMap(zone => zone.cards).find(card => card.taskId === taskId)
+  // A sheet or a drag about a card the board no longer shows (moved by somebody
+  // else, deleted) would otherwise come back with stale choices when it returns,
+  // or keep the lanes dimmed: both end when the card leaves the snapshot.
+  const unwatch = feed.subscribe(() => {
+    const snapshot = feed.getState().snapshot
+    if (snapshot === undefined) return
+    const gone = (taskId: string | undefined): boolean => taskId !== undefined && cardOf(snapshot, taskId) === undefined
+    if (gone(state.sheet?.taskId) && state.sheet?.sending !== true) publish({ sheet: undefined })
+    if (gone(state.dragging)) publish({ dragging: undefined, hover: undefined })
+  })
 
   /**
    * Send one move; the card stays where it is until the server's snapshot moves
-   * it. `observed` is the zone revision the gesture saw.
+   * it. `observed` is the zone revision the gesture saw; `returnTo` is which of
+   * the card's controls takes focus once it lands (keyboard moves only).
    */
   const send = async (
     card: BoardCard,
     choice: { readonly toState?: RezoneTarget; readonly reason?: string } & DropPoint,
-    observed?: number,
+    options: { readonly observed?: number; readonly returnTo?: 'move' | 'toggle' } = {},
   ): Promise<void> => {
     const snapshot = feed.getState().snapshot
     if (snapshot === undefined || state.pending.includes(card.taskId)) return
-    const operationId = env.operationId()
-    const intent = intentFor(snapshot, card, choice, operationId, observed)
-    const fromSheet = state.sheet !== undefined
-    publish({
-      sheet: undefined,
-      pending: Object.freeze([...state.pending, card.taskId]),
-      ...(fromSheet ? { returnFocus: card.taskId } : {}),
-    })
+    const sheet = state.sheet?.taskId === card.taskId ? state.sheet : undefined
     let code: string | undefined
+    publish({
+      pending: Object.freeze([...state.pending, card.taskId]),
+      ...(sheet === undefined ? {} : { sheet: Object.freeze({ ...sheet, sending: true }) }),
+    })
     try {
+      const operationId = env.operationId()
+      const intent = intentFor(snapshot, card, choice, operationId, options.observed)
       const answer = await env.post(MOVES_URL, { operationId, intent })
       const ok = answer.status === 200 && (answer.body as { ok?: unknown } | undefined)?.ok === true
-      code = ok ? undefined : codeOf(answer.body)
+      code = ok ? undefined : codeOf(answer.status, answer.body)
     } catch {
       code = 'offline'
     }
-    publish({ pending: Object.freeze(state.pending.filter(id => id !== card.taskId)) })
+    // Moved or refused, the board the person sees must be the server's now; the
+    // card stays in flight until that board is in, so it never jumps back first.
+    try {
+      await feed.refresh()
+    } catch {
+      // The feed reports its own failure; the answer below still stands.
+    }
+    const landed = feed.getState().snapshot
+    const keepSheet = code !== undefined && sheet !== undefined && !STALE_REFUSALS.has(code)
+    publish({
+      pending: Object.freeze(state.pending.filter(id => id !== card.taskId)),
+      sheet: keepSheet && code !== undefined ? Object.freeze({ ...sheet, sending: false, error: code }) : (state.sheet?.taskId === card.taskId ? undefined : state.sheet),
+      ...(options.returnTo === undefined || keepSheet ? {} : { returnFocus: card.taskId, returnTo: options.returnTo }),
+    })
+    // A refusal the open sheet shows (as an alert, beside the typed reason) is
+    // not shown a second time below the lanes.
+    if (keepSheet) return
+    const reorder = choice.toState === undefined
+    const position = code === undefined && reorder ? positionOf(landed, card.taskId) : undefined
     notify(Object.freeze({
       kind: code === undefined ? 'moved' : 'refused',
       taskId: card.taskId,
       code: code ?? choice.toState ?? card.exactState,
+      ...(position === undefined ? {} : { position }),
       at: env.now(),
     }))
-    // Moved or refused, the board the person sees must be the server's now: a
-    // stale refusal means it is not.
-    void feed.refresh()
   }
+
+  /** The drop point of a gap for a card landing in `zone`. */
+  const pointFor = (card: BoardCard, slot: LaneSlot | undefined, zone: string): DropPoint => {
+    const snapshot = feed.getState().snapshot
+    if (slot === undefined || snapshot === undefined) return {}
+    return pointInZone(laneCardsOf(snapshot, slot.lane), slot.index, zone, card.taskId)
+  }
+
+  /** The zone a target state renders in, per the server. */
+  const zoneOfTarget = (target: RezoneTarget, card: BoardCard): string =>
+    feed.getState().snapshot?.moves?.targetZones[target] ?? card.zone
 
   const moves: BoardMoves = {
     getState: () => state,
@@ -253,26 +366,34 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
       }
     },
     beginDrag(taskId) {
-      publish({ dragging: taskId, sheet: undefined })
+      publish({ dragging: taskId, hover: undefined, sheet: undefined })
+    },
+    hoverAt(slot) {
+      const now = state.hover
+      if (now?.lane === slot?.lane && now?.index === slot?.index) return
+      publish({ hover: slot })
     },
     endDrag() {
-      if (state.dragging !== undefined) publish({ dragging: undefined })
+      if (state.dragging !== undefined || state.hover !== undefined) publish({ dragging: undefined, hover: undefined })
     },
-    drop(card, verdict, point) {
-      publish({ dragging: undefined })
+    drop(card, verdict, slot) {
+      publish({ dragging: undefined, hover: undefined })
       if (verdict.kind === 'refused') {
         notify(Object.freeze({ kind: 'refused', taskId: card.taskId, code: `drop.${verdict.reason}`, at: env.now() }))
         return
       }
       if (verdict.kind === 'reorder') {
+        const snapshot = feed.getState().snapshot
+        const point = pointFor(card, slot, card.zone)
+        if (snapshot === undefined || isSamePlace(laneCardsOf(snapshot, laneOfState(card.exactState)), card, point)) return
         void send(card, point)
         return
       }
       const snapshot = feed.getState().snapshot
-      const moves = snapshot?.moves
+      const allowed = snapshot?.moves
       const [only] = verdict.states
-      if (verdict.states.length === 1 && only !== undefined && !needsReason(moves, only)) {
-        void send(card, { ...point, toState: only })
+      if (verdict.states.length === 1 && only !== undefined && !needsReason(allowed, only)) {
+        void send(card, { ...pointFor(card, slot, zoneOfTarget(only, card)), toState: only })
         return
       }
       publish({
@@ -280,7 +401,7 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
           taskId: card.taskId,
           states: verdict.states,
           ...(verdict.states.length === 1 && only !== undefined ? { chosen: only } : {}),
-          point,
+          slot,
           menu: false,
           reason: '',
           observed: snapshot === undefined ? card.columnRevision : zoneRevision(snapshot, card),
@@ -292,10 +413,10 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
       const targets = snapshot?.moves?.rezoneTargets[card.exactState] ?? []
       publish({
         dragging: undefined,
+        hover: undefined,
         sheet: Object.freeze({
           taskId: card.taskId,
           states: targets,
-          point: {},
           menu: true,
           reason: '',
           observed: snapshot === undefined ? card.columnRevision : zoneRevision(snapshot, card),
@@ -304,49 +425,57 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
     },
     closeSheet() {
       const sheet = state.sheet
-      if (sheet !== undefined) publish({ sheet: undefined, returnFocus: sheet.taskId })
+      if (sheet !== undefined && sheet.sending !== true) publish({ sheet: undefined, returnFocus: sheet.taskId, returnTo: 'move' })
     },
     choose(target) {
       const sheet = state.sheet
-      if (sheet === undefined || !sheet.states.includes(target)) return
+      if (sheet === undefined || sheet.sending === true || !sheet.states.includes(target)) return
       const card = cardOf(feed.getState().snapshot, sheet.taskId)
       if (card === undefined) {
         publish({ sheet: undefined })
         return
       }
       if (needsReason(feed.getState().snapshot?.moves, target)) {
-        publish({ sheet: Object.freeze({ ...sheet, chosen: target }) })
+        const { error: _shown, ...rest } = sheet
+        publish({ sheet: Object.freeze({ ...rest, chosen: target }) })
         return
       }
-      void send(card, { ...sheet.point, toState: target }, sheet.observed)
+      void send(card, { ...pointFor(card, sheet.slot, zoneOfTarget(target, card)), toState: target }, { observed: sheet.observed, returnTo: 'move' })
     },
     setReason(text) {
-      if (state.sheet !== undefined) publish({ sheet: Object.freeze({ ...state.sheet, reason: text }) })
+      if (state.sheet !== undefined && state.sheet.sending !== true) publish({ sheet: Object.freeze({ ...state.sheet, reason: text }) })
     },
     confirm() {
       const sheet = state.sheet
-      if (sheet?.chosen === undefined || sheet.reason.trim() === '') return
+      if (sheet?.chosen === undefined || sheet.sending === true || sheet.reason.trim() === '') return
       const card = cardOf(feed.getState().snapshot, sheet.taskId)
       if (card === undefined) {
         publish({ sheet: undefined })
         return
       }
-      void send(card, { ...sheet.point, toState: sheet.chosen, reason: sheet.reason }, sheet.observed)
+      const target = sheet.chosen
+      void send(
+        card,
+        { ...pointFor(card, sheet.slot, zoneOfTarget(target, card)), toState: target, reason: sheet.reason },
+        { observed: sheet.observed, returnTo: 'move' },
+      )
     },
     step(card, laneCards, direction) {
       const point = stepPoint(laneCards, card, direction)
       if (point === undefined || feed.getState().snapshot?.moves === undefined) return
-      void send(card, point)
+      void send(card, point, { returnTo: 'toggle' })
     },
     dismiss() {
-      if (state.notice !== undefined) publish({ notice: undefined })
+      const notice = state.notice
+      if (notice !== undefined) publish({ notice: undefined, returnFocus: notice.taskId, returnTo: 'toggle' })
     },
     focusReturned() {
-      if (state.returnFocus !== undefined) publish({ returnFocus: undefined })
+      if (state.returnFocus !== undefined) publish({ returnFocus: undefined, returnTo: undefined })
     },
     stop() {
       if (noticeTimer !== undefined) env.clearTimeout(noticeTimer)
       noticeTimer = undefined
+      unwatch()
     },
   }
   return moves

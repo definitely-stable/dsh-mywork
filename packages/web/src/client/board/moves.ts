@@ -138,6 +138,76 @@ export function stepPoint(laneCards: readonly BoardCard[], card: BoardCard, dire
   return { afterTaskId: below.taskId, ...(twoBelow === undefined ? {} : { beforeTaskId: twoBelow.taskId }) }
 }
 
+/**
+ * Where in a lane a dragged card would land: the gap before the card at
+ * `index` of the lane's cards **without** the dragged one (`index` past the end
+ * is the end of the lane). A gap, not a card: the pointer is between two cards
+ * at least as often as on one, and "before this card" alone cannot say "after
+ * the last one".
+ */
+export interface LaneSlot {
+  /** Lane the gap is in. */
+  readonly lane: BoardLane
+  /** Gap index among the lane's cards other than the dragged one. */
+  readonly index: number
+}
+
+/**
+ * The cards of a lane in board order — zones in the snapshot's order, then each
+ * zone's own order — exactly as the lane renders them.
+ * @param snapshot - the snapshot.
+ * @param lane - the lane.
+ */
+export function laneCardsOf(snapshot: BoardSnapshot, lane: BoardLane): readonly BoardCard[] {
+  return snapshot.zones.flatMap(zone => zone.cards).filter(card => laneOfState(card.exactState) === lane)
+}
+
+/**
+ * The gap a pointer at `y` is over: the number of cards whose vertical middle
+ * is above it. Halves, not edges: over the lower half of a card is after it.
+ * @param middles - vertical middles of the lane's cards other than the dragged one, top to bottom.
+ * @param y - the pointer's vertical position, in the same coordinates.
+ */
+export function gapAt(middles: readonly number[], y: number): number {
+  let index = 0
+  while (index < middles.length && (middles[index] ?? Number.POSITIVE_INFINITY) < y) index += 1
+  return index
+}
+
+/**
+ * The drop point inside `zone` for a gap of a lane. A lane can draw two zones,
+ * and the server places a card among the cards of its **target** zone, so the
+ * neighbours are the nearest cards of that zone around the gap.
+ * @param laneCards - the lane's cards, in board order (the moving card included or not).
+ * @param index - the gap among the lane's cards other than the moving one.
+ * @param zone - the zone the card lands in.
+ * @param movingTaskId - the card being moved.
+ */
+export function pointInZone(laneCards: readonly BoardCard[], index: number, zone: string, movingTaskId: string): DropPoint {
+  const others = laneCards.filter(card => card.taskId !== movingTaskId)
+  const before = others.slice(Math.max(0, index)).find(card => card.zone === zone)
+  const after = others.slice(0, Math.max(0, index)).reverse().find(card => card.zone === zone)
+  return {
+    ...(before === undefined ? {} : { beforeTaskId: before.taskId }),
+    ...(after === undefined ? {} : { afterTaskId: after.taskId }),
+  }
+}
+
+/**
+ * Whether a reorder to `point` leaves the card exactly where it is: letting it
+ * go in its own gap, or just below itself. Such a drop is no move — it is not
+ * sent and not announced.
+ * @param laneCards - the lane's cards, in board order.
+ * @param card - the moving card.
+ * @param point - where it would land.
+ */
+export function isSamePlace(laneCards: readonly BoardCard[], card: BoardCard, point: DropPoint): boolean {
+  const zone = laneCards.filter(other => other.zone === card.zone)
+  const at = zone.findIndex(other => other.taskId === card.taskId)
+  if (at < 0) return false
+  return point.beforeTaskId === zone[at + 1]?.taskId && point.afterTaskId === zone[at - 1]?.taskId
+}
+
 /** What the person chose, on top of the card and the snapshot. */
 export interface MoveChoice extends DropPoint {
   /** Target state; absent for a reorder. */
@@ -158,9 +228,10 @@ export function zoneRevision(snapshot: BoardSnapshot, card: BoardCard): number {
 
 /**
  * The intent the server receives. `expectedColumnRevision` is the revision the
- * person's gesture observed — captured when the drag or the menu started, not
- * when a reason was finally typed — so a board that moved meanwhile is refused
- * as stale instead of being moved against a picture nobody saw.
+ * person's gesture observed: the snapshot's at the drop for a direct move, the
+ * one captured when the sheet opened for a move that waited for a choice or a
+ * reason — so a board that moved meanwhile is refused as stale instead of being
+ * moved against a picture nobody saw.
  * @param snapshot - the snapshot the intent is built from.
  * @param card - the moved card, as that snapshot shows it.
  * @param choice - target state, position and reason.
