@@ -85,6 +85,8 @@ export interface Dictionary {
   readonly 'move.down': string
   readonly 'notice.moved': string
   readonly 'notice.refused': string
+  readonly 'notice.partial': string
+  readonly 'move.final': string
   readonly 'notice.dismiss': string
 }
 
@@ -98,6 +100,7 @@ export type RefusalCode =
   | 'REASON_REQUIRED'
   | 'ADAPTER_UNAVAILABLE'
   | 'offline'
+  | 'partial'
   | 'other'
 
 /** Every dictionary key. */
@@ -189,6 +192,10 @@ const en: Words = {
   'move.down': 'Move down',
   'notice.moved': '“{title}” is now {state}',
   'notice.refused': '“{title}” did not move',
+  'notice.partial': '“{title}” changed state, but not its place',
+  'move.final': 'This card is finished: nothing moves it any more. It can still be reordered.',
+  'drop.final': 'A finished card stays where it is.',
+  'refusal.partial': 'Its state changed in the task graph, but MyWork could not save its place or the reason. It now sits at the end of its lane.',
   'notice.dismiss': 'Dismiss',
   'drop.read-only': 'This board is read-only: MyWork has no store or no task graph to write to.',
   'drop.admission': 'Work is started from Ready by admission, never by dragging.',
@@ -201,7 +208,7 @@ const en: Words = {
   'refusal.TARGET_STATE_REQUIRED': 'This lane holds more than one state — choose which one.',
   'refusal.REASON_REQUIRED': 'This move needs a reason.',
   'refusal.ADAPTER_UNAVAILABLE': 'The board cannot write right now: the task graph or MyWork’s store is not available.',
-  'refusal.offline': 'MyWork did not answer. Nothing was moved.',
+  'refusal.offline': 'MyWork did not answer, so whether the move landed is unknown. The board has been re-read.',
   'refusal.other': 'The move was refused.',
   'lane.queue': 'Queue',
   'lane.ready': 'Ready',
@@ -317,6 +324,10 @@ const ru: Words = {
   'move.down': 'Ниже',
   'notice.moved': '«{title}» теперь в состоянии «{state}»',
   'notice.refused': '«{title}» не перемещена',
+  'notice.partial': '«{title}» сменила состояние, но не место',
+  'move.final': 'Эта карточка завершена: её уже ничто не двигает. Порядок в полосе менять можно.',
+  'drop.final': 'Завершённая карточка остаётся на месте.',
+  'refusal.partial': 'Состояние в графе задач сменилось, но MyWork не сохранил её место и причину. Карточка теперь в конце полосы.',
   'notice.dismiss': 'Скрыть',
   'drop.read-only': 'Доска только для чтения: у MyWork нет хранилища или графа задач для записи.',
   'drop.admission': 'Работу запускает допуск из «Готово к старту», а не перетаскивание.',
@@ -329,7 +340,7 @@ const ru: Words = {
   'refusal.TARGET_STATE_REQUIRED': 'В этой полосе несколько состояний — выберите одно.',
   'refusal.REASON_REQUIRED': 'Для такого перемещения нужна причина.',
   'refusal.ADAPTER_UNAVAILABLE': 'Доска сейчас не может записывать: граф задач или хранилище MyWork недоступны.',
-  'refusal.offline': 'MyWork не ответил. Ничего не перемещено.',
+  'refusal.offline': 'MyWork не ответил, поэтому неизвестно, прошло ли перемещение. Доска перечитана.',
   'refusal.other': 'Перемещение отклонено.',
   'lane.queue': 'Очередь',
   'lane.ready': 'Готово к старту',

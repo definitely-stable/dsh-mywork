@@ -26,6 +26,8 @@ export type DropRefusal =
   | 'admission'
   /** The card's state is moved by its run, its review or its attention trigger. */
   | 'locked'
+  /** The card is finished (done, cancelled or replaced): nothing moves it any more. */
+  | 'final'
   /** The state machine has no such edge from the card's state. */
   | 'illegal'
 
@@ -47,9 +49,20 @@ export function moveTargets(card: BoardCard, moves: BoardMoves | undefined): rea
   return moves?.rezoneTargets[card.exactState] ?? []
 }
 
+/**
+ * Whether a card is finished: its lane is `done` or `closed`, where every state
+ * is terminal. Said apart from `locked`, because "its run moves it" would be
+ * false for a card nothing moves any more.
+ * @param card - the card.
+ */
+export function isFinal(card: Pick<BoardCard, 'exactState'>): boolean {
+  const lane = laneOfState(card.exactState)
+  return lane === 'done' || lane === 'closed'
+}
+
 /** The refusal for a target that offers the card nothing. */
 function refusalFor(card: BoardCard, lane: BoardLane, moves: BoardMoves): DropVerdict {
-  if (moveTargets(card, moves).length === 0) return { kind: 'refused', reason: 'locked' }
+  if (moveTargets(card, moves).length === 0) return { kind: 'refused', reason: isFinal(card) ? 'final' : 'locked' }
   if (card.exactState === 'ready' && lane === 'active') return { kind: 'refused', reason: 'admission' }
   return { kind: 'refused', reason: 'illegal' }
 }
@@ -134,15 +147,34 @@ export interface MoveChoice extends DropPoint {
 }
 
 /**
- * The intent the server receives. `expectedColumnRevision` is the revision of
- * the zone the card is in, as the snapshot the person acted on showed it.
- * @param snapshot - the snapshot the gesture was made on.
- * @param card - the moved card.
+ * The revision of the zone a card is in, as a snapshot shows it: what a gesture
+ * on that snapshot observed.
+ * @param snapshot - the snapshot.
+ * @param card - the card.
+ */
+export function zoneRevision(snapshot: BoardSnapshot, card: BoardCard): number {
+  return snapshot.zones.find(zone => zone.zone === card.zone)?.columnRevision ?? card.columnRevision
+}
+
+/**
+ * The intent the server receives. `expectedColumnRevision` is the revision the
+ * person's gesture observed — captured when the drag or the menu started, not
+ * when a reason was finally typed — so a board that moved meanwhile is refused
+ * as stale instead of being moved against a picture nobody saw.
+ * @param snapshot - the snapshot the intent is built from.
+ * @param card - the moved card, as that snapshot shows it.
  * @param choice - target state, position and reason.
  * @param operationId - the gesture's idempotency key.
+ * @param observed - the zone revision the gesture saw; default: the snapshot's.
  */
-export function intentFor(snapshot: BoardSnapshot, card: BoardCard, choice: MoveChoice, operationId: string): DropIntent {
-  const revision = snapshot.zones.find(zone => zone.zone === card.zone)?.columnRevision ?? card.columnRevision
+export function intentFor(
+  snapshot: BoardSnapshot,
+  card: BoardCard,
+  choice: MoveChoice,
+  operationId: string,
+  observed?: number,
+): DropIntent {
+  const revision = observed ?? zoneRevision(snapshot, card)
   const toZone = choice.toState === undefined ? card.zone : (snapshot.moves?.targetZones[choice.toState] ?? card.zone)
   return {
     operationId,

@@ -268,6 +268,21 @@ test('B-35: a card in flight is marked busy and cannot be dragged again', async 
   assert.equal(cardNode(draw(), 'T-1').props['data-mw-pending'], undefined)
 })
 
+test('B-35: a drop over a card that refuses it falls through to the lane', async () => {
+  const { draw, moves, env } = page({ link: 'live', now: 1, snapshot: writable([['T-1', 'ready'], ['P-1', 'planned']]) })
+  moves.beginDrag('T-1')
+  const tree = draw()
+  const planned = cardNode(tree, 'P-1')
+  assert.equal(planned.props['data-mw-drop'], 'refused', 'ready → planned is not an edge')
+  const drop = dragEvent()
+  planned.props.onDrop(drop)
+  assert.equal(drop.stopped, false, 'the event bubbles to the lane')
+  assert.equal(moves.getState().notice, undefined, 'and is not reported as a refusal by the card')
+  laneSections(tree).find(node => node.props['data-mw-lane'] === 'queue').props.onDrop(drop)
+  assert.equal(moves.getState().sheet?.chosen, 'blocked', 'the lane takes it: blocked, which asks for a reason')
+  assert.equal(env.posts.length, 0)
+})
+
 test('B-35: a read-only board (no moves in the snapshot) offers no drag and no move control', () => {
   const { draw } = page({ link: 'live', now: 1, snapshot: snapshotWith([['T-1', 'ready']]) })
   const card = cardNode(draw(), 'T-1')
@@ -361,4 +376,105 @@ test('B-34: every move control is a button reachable by Tab, announced with its 
   assert.equal(control.type, 'button')
   assert.equal(control.props['aria-keyshortcuts'], 'M')
   assert.match(control.props['aria-label'], /Move/)
+})
+
+// ------------------------------------------------- review findings (slice 2)
+
+test('review M2: letting a card go on itself is no move at all', async () => {
+  const { draw, moves, env } = page({ link: 'live', now: 1, snapshot: writable([['T-1', 'ready'], ['T-2', 'ready']]) })
+  moves.beginDrag('T-1')
+  const own = cardNode(draw(), 'T-1')
+  const over = dragEvent()
+  own.props.onDragOver(over)
+  assert.equal(over.stopped, true, 'the lane never sees it, so it cannot read it as "reorder to the end"')
+  const drop = dragEvent()
+  own.props.onDrop(drop)
+  await settle()
+  assert.equal(drop.stopped, true)
+  assert.equal(env.posts.length, 0)
+  assert.equal(moves.getState().dragging, undefined)
+})
+
+test('review M2: a refusing card in the dragged card\'s own lane takes nothing and passes nothing on', async () => {
+  const { draw, moves, env } = page({ link: 'live', now: 1, snapshot: writable([['F-1', 'failed'], ['N-1', 'needs-attention']]) })
+  moves.beginDrag('F-1')
+  const attention = cardNode(draw(), 'N-1')
+  assert.equal(attention.props['data-mw-drop'], 'refused')
+  const over = dragEvent()
+  attention.props.onDragOver(over)
+  assert.equal(over.prevented, false, 'the browser shows "no drop"')
+  assert.equal(over.stopped, true, 'and the lane does not offer its own "reorder to the end" instead')
+  const drop = dragEvent()
+  attention.props.onDrop(drop)
+  await settle()
+  assert.equal(env.posts.length, 0)
+})
+
+test('review m6: the revision sent is the one the gesture saw, not the one at confirm time', async () => {
+  const state = { link: 'live', now: 1, snapshot: writable([['T-1', 'ready']]) }
+  const { draw, moves, env } = page(state)
+  cardNode(draw(), 'T-1').props.onKeyDown(keyEvent('m'))
+  elementsWith(draw(), 'data-mw-target').find(node => node.props['data-mw-target'] === 'blocked').props.onClick()
+  // The board moves on while the reason is typed.
+  state.snapshot = { ...state.snapshot, zones: state.snapshot.zones.map(zone => ({ ...zone, columnRevision: 9 })) }
+  moves.setReason('waits on keys')
+  moves.confirm()
+  await settle()
+  assert.equal(env.posts[0].body.intent.expectedColumnRevision, 1, 'the server refuses it as stale instead of moving it against a picture nobody saw')
+})
+
+test('review m4: a state change whose place was lost is reported as partial, not as "did not move"', async () => {
+  const env = fakeEnv({ status: 503, body: { ok: false, error: { code: 'ADAPTER_UNAVAILABLE', message: 'x', details: { stateChanged: true } } } })
+  const { draw, moves } = page({ link: 'live', now: 1, snapshot: writable([['T-1', 'failed']]) }, env)
+  moves.beginDrag('T-1')
+  laneSections(draw()).find(node => node.props['data-mw-lane'] === 'ready').props.onDrop(dragEvent())
+  await settle()
+  const alert = elementsWith(draw(), 'data-mw-refusal')[0]
+  assert.equal(alert.props['data-mw-refusal'], 'partial')
+  assert.match(textOf(alert), /changed state/)
+})
+
+test('review m10: a refusal stays until dismissed; a landed move is announced in a region that is always there', async () => {
+  const env = fakeEnv({ status: 409, body: { ok: false, error: { code: 'TASK_CONFLICT', message: 'x' } } })
+  const { draw, moves } = page({ link: 'live', now: 1, snapshot: writable([['T-1', 'failed'], ['T-2', 'failed']]) }, env)
+  const regions = () => elementsWith(draw(), 'aria-live').filter(node => node.props.role === 'status' && node.props.className === 'mw-visually-hidden')
+  assert.equal(regions().length, 1, 'the polite region exists before anything was moved')
+  moves.beginDrag('T-1')
+  laneSections(draw()).find(node => node.props['data-mw-lane'] === 'ready').props.onDrop(dragEvent())
+  await settle()
+  assert.equal(env.timers.length, 0, 'no timer takes a refusal away')
+  env.answer = { status: 200, body: { ok: true, value: {} } }
+  moves.beginDrag('T-2')
+  laneSections(draw()).find(node => node.props['data-mw-lane'] === 'ready').props.onDrop(dragEvent())
+  await settle()
+  assert.equal(elementsWith(draw(), 'data-mw-refusal').length, 0, 'the next answer replaces the refusal')
+  assert.match(textOf(regions()[0]), /is now Ready/)
+  assert.equal(env.timers.length, 1, 'only the announcement expires')
+})
+
+test('review m10: closing the sheet asks for focus back on the card', () => {
+  const { draw, moves } = page({ link: 'live', now: 1, snapshot: writable([['T-1', 'ready']]) })
+  cardNode(draw(), 'T-1').props.onKeyDown(keyEvent('m'))
+  moves.closeSheet()
+  assert.equal(moves.getState().returnFocus, 'T-1')
+  moves.focusReturned()
+  assert.equal(moves.getState().returnFocus, undefined)
+})
+
+test('review m11: a finished card is told apart from one its run moves', () => {
+  const { draw } = page({ link: 'live', now: 1, snapshot: writable([['D-1', 'done']]) })
+  cardNode(draw(), 'D-1').props.onKeyDown(keyEvent('m'))
+  assert.match(textOf(elementsWith(draw(), 'data-mw-move-menu')[0]), /finished/)
+  assert.deepEqual(decide.laneVerdict({ exactState: 'done' }, 'ready', MOVES), { kind: 'refused', reason: 'final' })
+  assert.deepEqual(decide.laneVerdict({ exactState: 'executing' }, 'ready', MOVES), { kind: 'refused', reason: 'locked' })
+})
+
+test('layout: a lane scrolls its own cards under a fixed header, so a long lane never spills', async () => {
+  const { BOARD_CSS } = await source('styles.ts')
+  const rule = selector => BOARD_CSS.slice(BOARD_CSS.indexOf(`${selector} {`), BOARD_CSS.indexOf('}', BOARD_CSS.indexOf(`${selector} {`)))
+  assert.match(rule('.mw-lane-body'), /overflow-y: auto/)
+  assert.match(rule('.mw-lane-body'), /min-height: 0/)
+  assert.match(rule('.mw-lanes'), /overflow-y: hidden/)
+  assert.match(rule('.mw-lanes'), /grid-template-rows: minmax\(0, 1fr\)/)
+  assert.doesNotMatch(rule('.mw-lane-head'), /sticky/, 'the header no longer slides over the cards')
 })

@@ -139,7 +139,7 @@ type BoardRouteErrorCode =
 
 /** Plain messages, so no failure ever echoes a path, a header or a stack. */
 const MESSAGES: Readonly<Record<BoardRouteErrorCode, string>> = Object.freeze({
-  'method-not-allowed': 'this route only answers GET',
+  'method-not-allowed': 'this route does not answer that method',
   unauthorized: 'the request is not authenticated',
   forbidden: 'the request is not allowed',
   unavailable: 'the board cannot serve this request right now',
@@ -205,23 +205,32 @@ async function readBody(req: IncomingMessage, limit: number): Promise<string | B
   if (Number.isFinite(declared) && declared > limit) return 'payload-too-large'
   const chunks: Buffer[] = []
   let size = 0
+  let over = false
   try {
+    // An oversize stream is drained, not abandoned: leaving the loop early
+    // destroys the request, and the client then sees a reset instead of the
+    // `413` it should get. Past the limit nothing is kept.
     for await (const chunk of req as AsyncIterable<Buffer | string>) {
       const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
       size += buffer.length
-      if (size > limit) return 'payload-too-large'
-      chunks.push(buffer)
+      if (size > limit) over = true
+      if (!over) chunks.push(buffer)
     }
   } catch {
     return 'invalid-request'
   }
-  return Buffer.concat(chunks).toString('utf8')
+  return over ? 'payload-too-large' : Buffer.concat(chunks).toString('utf8')
 }
 
-/** HTTP status of a refused move. */
+/**
+ * HTTP status of a move's answer: `503` when the board cannot write, `400` for
+ * an intent that contradicts itself (the client built it wrong), `409` for a
+ * move the board's state refuses.
+ */
 function statusOf(outcome: BoardMoveOutcome): number {
   if (outcome.ok) return 200
-  return outcome.error.code === 'ADAPTER_UNAVAILABLE' ? 503 : 409
+  if (outcome.error.code === 'ADAPTER_UNAVAILABLE') return 503
+  return outcome.error.code === 'CONTRACT_MISMATCH' ? 400 : 409
 }
 
 /** Header value as a single string. */

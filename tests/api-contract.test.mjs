@@ -219,3 +219,43 @@ test('B-19 (в): a stale column revision is 409 STALE_COLUMN_REVISION and change
     h.close()
   }
 })
+
+test('review m7: a chunked body over the limit is a 413 on a real socket, not a reset', async () => {
+  const { createServer, request } = await import('node:http')
+  const commands = fakeCommands()
+  const route = movesRoute({ connection: pass, commands })
+  const server = createServer((req, res) => void route.handler(req, res))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const { port } = server.address()
+    const answer = await new Promise((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, path: MOVES, method: 'POST', headers: { 'content-type': 'application/json' } }, res => {
+        let text = ''
+        res.on('data', chunk => { text += chunk })
+        res.on('end', () => resolve({ status: res.statusCode, body: text }))
+      })
+      req.on('error', reject)
+      // No content-length: the body arrives chunked, and only its size gives it away.
+      const chunk = 'x'.repeat(16 * 1024)
+      for (let sent = 0; sent < contracts.API_BODY_MAX_BYTES * 3; sent += chunk.length) req.write(chunk)
+      req.end()
+    })
+    assert.equal(answer.status, 413)
+    assert.equal(JSON.parse(answer.body).error.code, 'payload-too-large')
+    assert.equal(commands.calls.length, 0)
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
+test('review nit: an intent that contradicts itself is a 400, a refused move a 409', async () => {
+  const h = await liveRoute([task('T-1')])
+  try {
+    const seen = await h.board.fresh()
+    const contradicted = await call(h.route, postRequest({ body: { operationId: 'op-c', intent: dropOf(seen, 'T-1', { toZone: 'ready', toState: 'blocked' }) } }))
+    assert.equal(contradicted.statusCode, 400)
+    assert.equal(contradicted.body().error.code, 'CONTRACT_MISMATCH')
+  } finally {
+    h.close()
+  }
+})

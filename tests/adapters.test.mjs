@@ -33,6 +33,15 @@ scratchDshHome('adapters')
 assertScratchHome()
 
 /**
+ * Whether the user's live home already held MyWork state before this suite ran.
+ * Once the owner runs MyWork in a live DSH profile, that profile writes its own
+ * `dsh-mywork/state` — a fact about the machine, not about this suite — so the
+ * "nothing of ours appeared" check below can only be made against a home that
+ * was empty when the suite started.
+ */
+const liveHomeBefore = existsSync(join(process.env.USERPROFILE ?? process.env.HOME ?? '', '.dsh', 'dsh-mywork'))
+
+/**
  * Drop comments in a single left-to-right pass, keeping string and template
  * contents, so prose cannot be mistaken for a branch or for a module specifier
  * while a name inside a comparison still is one.
@@ -489,7 +498,11 @@ test('the controller publishes myworkAdapters and drops every registration on un
   // variable is pinned to a scratch directory at the top of this file, so the
   // user's real home must still carry no state of ours.
   const liveHome = join(process.env.USERPROFILE ?? process.env.HOME ?? '', '.dsh', 'dsh-mywork')
-  assert.equal(existsSync(liveHome), false, `the suite must not write state into the live home (${liveHome})`)
+  if (!liveHomeBefore) {
+    assert.equal(existsSync(liveHome), false, `the suite must not write state into the live home (${liveHome})`)
+  }
+  // Positively, wherever the live home stands: the scratch pin is still in force.
+  assertScratchHome()
 })
 
 test('core and contracts keep no provider-specific branch', () => {

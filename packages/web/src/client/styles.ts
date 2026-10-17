@@ -235,18 +235,24 @@ export const BOARD_CSS = `
 }
 
 /* ---- lanes ----------------------------------------------------------- */
+/* Each lane is its own vertical scroller under a fixed header: a lane with more
+   cards than fit keeps its background around all of them, and its header never
+   slides over a card. The lanes row scrolls sideways only. */
 .mw-lanes {
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
   grid-template-columns: repeat(var(--mw-lane-count, 7), minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
   gap: 12px;
   padding: 16px 24px 24px;
-  overflow: auto;
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 .mw-lane {
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   border-radius: var(--mw-radius-lg);
@@ -254,8 +260,8 @@ export const BOARD_CSS = `
   border: 0.5px solid var(--mw-line-1);
 }
 .mw-lane-head {
-  position: sticky;
-  top: 0;
+  position: relative;
+  flex: none;
   z-index: 1;
   display: grid;
   grid-template-columns: auto 1fr auto;
@@ -288,7 +294,18 @@ export const BOARD_CSS = `
   background: color-mix(in oklab, var(--mw-tone) 14%, transparent);
 }
 .mw-lane-hint { grid-column: 1 / -1; display: inline-flex; align-items: center; gap: 5px; color: var(--mw-warn-text); font-size: 11.5px; font-weight: 550; }
-.mw-lane-body { display: flex; flex-direction: column; gap: 8px; padding: 2px 10px 12px; }
+.mw-lane-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 10px 12px;
+}
+.mw-lane-body > * { flex: none; }
 .mw-lane-empty {
   margin: 4px 0 0;
   padding: 18px 8px;
@@ -405,7 +422,6 @@ export const BOARD_CSS = `
   background-repeat: no-repeat;
   animation: mw-scan 1.1s var(--mw-ease) infinite;
 }
-.mw-card[data-mw-drop="home"], .mw-card[data-mw-drop="legal"] { box-shadow: 0 -3px 0 -1px var(--mw-accent), var(--mw-shadow); }
 .mw-move-reason {
   margin: 0;
   padding: 6px 9px;
@@ -418,9 +434,11 @@ export const BOARD_CSS = `
 .mw-move-reason-label { margin-right: 6px; color: var(--mw-text-3); font-weight: 600; }
 
 .mw-lane { transition: opacity var(--mw-normal) var(--mw-ease), box-shadow var(--mw-normal) var(--mw-ease), background var(--mw-normal) var(--mw-ease); }
+/* The drop affordance is the host's action colour, not the lane's tone: an
+   idle-toned lane must be as clearly "you can drop here" as a coloured one. */
 .mw-lane[data-mw-drop="legal"] {
-  background: color-mix(in oklab, var(--mw-tone) 11%, var(--mw-fill-quiet));
-  box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--mw-tone) 70%, transparent);
+  background: color-mix(in oklab, var(--mw-accent) 7%, var(--mw-fill-quiet));
+  box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--mw-accent) 70%, transparent);
 }
 .mw-lane[data-mw-drop="home"] { box-shadow: inset 0 0 0 1px var(--mw-line-2); }
 .mw-lane[data-mw-drop="refused"] { opacity: .46; }
@@ -435,7 +453,7 @@ export const BOARD_CSS = `
   color: var(--mw-text-2);
   animation: mw-rise var(--mw-fast) var(--mw-ease);
 }
-.mw-lane[data-mw-drop="legal"] .mw-drop-note { color: color-mix(in oklab, var(--mw-tone) 75%, var(--mw-text)); }
+.mw-lane[data-mw-drop="legal"] .mw-drop-note { color: color-mix(in oklab, var(--mw-accent) 80%, var(--mw-text)); }
 
 .mw-sheet {
   position: absolute;
@@ -527,8 +545,9 @@ export const BOARD_CSS = `
   .mw-banner .mw-button { grid-column: 2; justify-self: start; }
   .mw-notice { margin: 12px 16px 0; }
   .mw-sheet { left: 16px; right: 16px; bottom: 16px; width: auto; }
-  .mw-lanes { grid-auto-flow: row; grid-auto-columns: auto; grid-auto-rows: max-content; grid-template-columns: minmax(0, 1fr); padding: 12px 16px 20px; }
-  .mw-lane-head { position: static; }
+  .mw-lanes { grid-auto-flow: row; grid-auto-columns: auto; grid-auto-rows: max-content; grid-template-rows: none; grid-template-columns: minmax(0, 1fr); padding: 12px 16px 20px; overflow-y: auto; }
+  .mw-lane { overflow: visible; }
+  .mw-lane-body { overflow: visible; }
   .mw-rail { flex-direction: column; }
   .mw-rail-exits { padding-left: 0; border-left: 0; }
   .mw-skeleton { grid-template-columns: minmax(0, 1fr); }
@@ -553,7 +572,7 @@ export const BOARD_CSS = `
 @media (prefers-contrast: more) {
   [data-mw-panel] { --mw-line-1: var(--mw-line-3); --mw-line-2: var(--mw-line-3); --mw-text-3: var(--mw-text-2); --mw-text-dim: var(--mw-text-2); }
   .mw-chip, .mw-lane-count { border: 1px solid var(--mw-tone); }
-  .mw-lane[data-mw-drop="legal"] { box-shadow: inset 0 0 0 2px var(--mw-tone); }
+  .mw-lane[data-mw-drop="legal"] { box-shadow: inset 0 0 0 2px var(--mw-accent); }
 }
 @media (forced-colors: active) {
   .mw-card, .mw-lane, .mw-banner, .mw-chip, .mw-seg { border: 1px solid CanvasText; }

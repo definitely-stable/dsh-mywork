@@ -74,8 +74,12 @@ export const API_OPERATION_ID_MAX_LENGTH = 128
 /** Largest mutation body the API reads, in bytes. */
 export const API_BODY_MAX_BYTES = 64 * 1024
 
-/** Most moves one batch request may carry (B-34 bulk). */
-export const BOARD_MOVE_BATCH_MAX = 50
+/**
+ * Most moves one batch request may carry (B-34 bulk). Each member is decided
+ * against a fresh read of the graph and holds the board's single move queue
+ * while it runs, so a batch is kept to what a person selects by hand.
+ */
+export const BOARD_MOVE_BATCH_MAX = 20
 
 /**
  * Body of `POST …/v1/board/moves`: one drop, or a batch.

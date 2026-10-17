@@ -282,6 +282,8 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
   let projectionEpoch = epoch
   /** Epoch and memo of the stored view, read once per persistence. */
   let opened: { readonly persistence: BoardPersistence; readonly epoch: string; readonly state?: BoardProjectionState } | undefined
+  /** The memo the store is known to hold, so an unchanged one is not rewritten and a failed save is retried. */
+  let savedMemo: { readonly persistence: BoardPersistence; readonly epoch: string; readonly json: string } | undefined
   let latest: BoardSnapshot | undefined
   let lastGood: LastGood | undefined
   let inflight: Promise<BoardSnapshot> | undefined
@@ -351,6 +353,7 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
           // reset clock); the random tail makes a minted epoch new for certain.
           const view = persistence.openView(viewId, () => `${clock.now().toString(36)}${globalThis.crypto.randomUUID().slice(0, 8)}`)
           opened = { persistence, ...view }
+          if (view.state !== undefined) savedMemo = { persistence, epoch: view.epoch, json: JSON.stringify(view.state) }
         }
         const placements = persistence.placements(viewId)
         const previous = projectionEpoch === opened.epoch ? projection : opened.state
@@ -363,17 +366,26 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
     return { epoch, ...(previous === undefined ? {} : { previous }), placements: new Map() }
   }
 
-  /** Keep the memo of a finished projection, in memory and — when it moved — in the store. */
+  /**
+   * Keep the memo of a finished projection, in memory and in the store. The store
+   * is written whenever the memo differs from the one it **holds** — not from the
+   * one last projected — so a save that failed is retried on the next read
+   * instead of waiting for the content to change again; until it lands, a
+   * restart could otherwise reissue a revision a client saw under the same epoch.
+   */
   const remember = (stored: Stored, state: BoardProjectionState): void => {
-    const moved = projection === undefined || projectionEpoch !== stored.epoch || JSON.stringify(projection) !== JSON.stringify(state)
     projection = state
     projectionEpoch = stored.epoch
-    if (!moved || stored.persistence === undefined) return
+    const persistence = stored.persistence
+    if (persistence === undefined) return
+    const json = JSON.stringify(state)
+    if (savedMemo?.persistence === persistence && savedMemo.epoch === stored.epoch && savedMemo.json === json) return
     try {
-      stored.persistence.saveProjection(viewId, stored.epoch, state)
-      if (opened !== undefined && opened.persistence === stored.persistence) opened = { ...opened, state }
+      persistence.saveProjection(viewId, stored.epoch, state)
+      savedMemo = { persistence, epoch: stored.epoch, json }
+      if (opened !== undefined && opened.persistence === persistence) opened = { ...opened, state }
     } catch {
-      // A memo that could not be saved costs one revision bump after a restart.
+      // Not saved: `savedMemo` still names the old memo, so the next read retries.
     }
   }
 

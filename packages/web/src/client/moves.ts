@@ -16,12 +16,16 @@
 
 import type { BoardCard, BoardSnapshot, EpochMs, RezoneTarget } from '@dsh-mywork/contracts'
 import type { BoardFeed } from './feed.ts'
-import { intentFor, needsReason, stepPoint, type DropPoint, type DropVerdict } from './board/moves.ts'
+import { intentFor, needsReason, stepPoint, zoneRevision, type DropPoint, type DropVerdict } from './board/moves.ts'
 
 /** Move route, relative to the page base. */
 export const MOVES_URL = 'api/mywork/v1/board/moves'
 
-/** How long a refusal stays on screen unless dismissed. */
+/**
+ * How long the polite "moved" announcement stays in the live region. A refusal
+ * stays until it is dismissed or the next move replaces it: an alert that
+ * vanishes on a timer can be gone before it is read.
+ */
 export const NOTICE_MS = 8000
 
 /** Codes the panel has words for; anything else reads as `other`. */
@@ -34,6 +38,7 @@ export const KNOWN_REFUSALS: readonly string[] = Object.freeze([
   'REASON_REQUIRED',
   'ADAPTER_UNAVAILABLE',
   'offline',
+  'partial',
 ])
 
 /** The move sheet: the keyboard's menu, or the step a drop needs to finish. */
@@ -48,6 +53,8 @@ export interface MoveSheet {
   readonly point: DropPoint
   /** True when the sheet came from the keyboard menu and offers the reorder steps too. */
   readonly menu: boolean
+  /** Zone revision the gesture observed when the sheet opened; the intent carries it. */
+  readonly observed: number
   /** Reason being typed. */
   readonly reason: string
 }
@@ -74,6 +81,8 @@ export interface MovesState {
   readonly pending: readonly string[]
   /** The last answer. */
   readonly notice?: MoveNotice
+  /** Card whose move control should take focus back once its sheet is gone. */
+  readonly returnFocus?: string
 }
 
 /** The browser facilities the moves need, injectable for tests. */
@@ -114,6 +123,8 @@ export interface BoardMoves {
   step(card: BoardCard, laneCards: readonly BoardCard[], direction: -1 | 1): void
   /** Hide the notice. */
   dismiss(): void
+  /** The view moved focus back to the card; forget the request. */
+  focusReturned(): void
   /** Cancel timers; idempotent. */
   stop(): void
 }
@@ -144,9 +155,16 @@ export function browserMovesEnvironment(): MovesEnvironment {
   }
 }
 
-/** The refusal code of an answer body, folded onto the codes the panel has words for. */
+/**
+ * The refusal code of an answer body, folded onto the codes the panel has words
+ * for. A refusal that says the state did change (`details.stateChanged`) is
+ * `partial`: the card moved and only its place was lost, which "did not move"
+ * would misreport.
+ */
 function codeOf(body: unknown): string {
-  const code = (body as { error?: { code?: unknown } } | undefined)?.error?.code
+  const error = (body as { error?: { code?: unknown; details?: { stateChanged?: unknown } } } | undefined)?.error
+  if (error?.details?.stateChanged === true) return 'partial'
+  const code = error?.code
   return typeof code === 'string' && KNOWN_REFUSALS.includes(code) ? code : 'other'
 }
 
@@ -175,7 +193,9 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
 
   const notify = (notice: MoveNotice): void => {
     if (noticeTimer !== undefined) env.clearTimeout(noticeTimer)
+    noticeTimer = undefined
     publish({ notice })
+    if (notice.kind !== 'moved') return
     noticeTimer = env.setTimeout(() => {
       noticeTimer = undefined
       if (state.notice === notice) publish({ notice: undefined })
@@ -185,13 +205,25 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
   const cardOf = (snapshot: BoardSnapshot | undefined, taskId: string): BoardCard | undefined =>
     snapshot?.zones.flatMap(zone => zone.cards).find(card => card.taskId === taskId)
 
-  /** Send one move; the card stays where it is until the server's snapshot moves it. */
-  const send = async (card: BoardCard, choice: { readonly toState?: RezoneTarget; readonly reason?: string } & DropPoint): Promise<void> => {
+  /**
+   * Send one move; the card stays where it is until the server's snapshot moves
+   * it. `observed` is the zone revision the gesture saw.
+   */
+  const send = async (
+    card: BoardCard,
+    choice: { readonly toState?: RezoneTarget; readonly reason?: string } & DropPoint,
+    observed?: number,
+  ): Promise<void> => {
     const snapshot = feed.getState().snapshot
     if (snapshot === undefined || state.pending.includes(card.taskId)) return
     const operationId = env.operationId()
-    const intent = intentFor(snapshot, card, choice, operationId)
-    publish({ sheet: undefined, pending: Object.freeze([...state.pending, card.taskId]) })
+    const intent = intentFor(snapshot, card, choice, operationId, observed)
+    const fromSheet = state.sheet !== undefined
+    publish({
+      sheet: undefined,
+      pending: Object.freeze([...state.pending, card.taskId]),
+      ...(fromSheet ? { returnFocus: card.taskId } : {}),
+    })
     let code: string | undefined
     try {
       const answer = await env.post(MOVES_URL, { operationId, intent })
@@ -236,7 +268,8 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
         void send(card, point)
         return
       }
-      const moves = feed.getState().snapshot?.moves
+      const snapshot = feed.getState().snapshot
+      const moves = snapshot?.moves
       const [only] = verdict.states
       if (verdict.states.length === 1 && only !== undefined && !needsReason(moves, only)) {
         void send(card, { ...point, toState: only })
@@ -250,15 +283,28 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
           point,
           menu: false,
           reason: '',
+          observed: snapshot === undefined ? card.columnRevision : zoneRevision(snapshot, card),
         }),
       })
     },
     openMenu(card) {
-      const targets = feed.getState().snapshot?.moves?.rezoneTargets[card.exactState] ?? []
-      publish({ dragging: undefined, sheet: Object.freeze({ taskId: card.taskId, states: targets, point: {}, menu: true, reason: '' }) })
+      const snapshot = feed.getState().snapshot
+      const targets = snapshot?.moves?.rezoneTargets[card.exactState] ?? []
+      publish({
+        dragging: undefined,
+        sheet: Object.freeze({
+          taskId: card.taskId,
+          states: targets,
+          point: {},
+          menu: true,
+          reason: '',
+          observed: snapshot === undefined ? card.columnRevision : zoneRevision(snapshot, card),
+        }),
+      })
     },
     closeSheet() {
-      if (state.sheet !== undefined) publish({ sheet: undefined })
+      const sheet = state.sheet
+      if (sheet !== undefined) publish({ sheet: undefined, returnFocus: sheet.taskId })
     },
     choose(target) {
       const sheet = state.sheet
@@ -272,7 +318,7 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
         publish({ sheet: Object.freeze({ ...sheet, chosen: target }) })
         return
       }
-      void send(card, { ...sheet.point, toState: target })
+      void send(card, { ...sheet.point, toState: target }, sheet.observed)
     },
     setReason(text) {
       if (state.sheet !== undefined) publish({ sheet: Object.freeze({ ...state.sheet, reason: text }) })
@@ -285,7 +331,7 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
         publish({ sheet: undefined })
         return
       }
-      void send(card, { ...sheet.point, toState: sheet.chosen, reason: sheet.reason })
+      void send(card, { ...sheet.point, toState: sheet.chosen, reason: sheet.reason }, sheet.observed)
     },
     step(card, laneCards, direction) {
       const point = stepPoint(laneCards, card, direction)
@@ -294,6 +340,9 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
     },
     dismiss() {
       if (state.notice !== undefined) publish({ notice: undefined })
+    },
+    focusReturned() {
+      if (state.returnFocus !== undefined) publish({ returnFocus: undefined })
     },
     stop() {
       if (noticeTimer !== undefined) env.clearTimeout(noticeTimer)

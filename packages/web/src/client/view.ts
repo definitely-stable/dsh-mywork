@@ -21,7 +21,7 @@
 import { createElement as h, useEffect, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
 import type { BoardCard, BoardMoves, BoardSnapshot, BoardZone, EpochMs, RezoneTarget } from '@dsh-mywork/contracts'
 import { BOARD_LANES, EXIT_LANES, FLOW_LANES, LANE_TONES, laneOfState, type BoardLane, type LaneTone } from './board/lanes.ts'
-import { cardVerdict, laneVerdict, needsReason, stepPoint, type DropVerdict } from './board/moves.ts'
+import { cardVerdict, isFinal, laneVerdict, needsReason, stepPoint, type DropVerdict } from './board/moves.ts'
 import type { BoardFeed, FeedLink, FeedState } from './feed.ts'
 import { glyph } from './icons.ts'
 import type { RefusalCode, Translate, WordKey } from './locales.ts'
@@ -157,6 +157,29 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
   const interaction = useSyncExternalStore(moves.subscribe, moves.getState)
   const view = props.useStore(snapshot => snapshot)
   useEffect(() => feed.retain(), [feed])
+  // A drag whose card unmounted mid-way (the card changed lane on a refresh)
+  // fires no `dragend` on it; the document still sees the drag end, so the
+  // dimmed lanes never outlive it.
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined
+    const end = (): void => moves.endDrag()
+    document.addEventListener('dragend', end)
+    document.addEventListener('drop', end)
+    return () => {
+      document.removeEventListener('dragend', end)
+      document.removeEventListener('drop', end)
+    }
+  }, [moves])
+  // Focus goes back to the card's move control when its sheet is gone; the
+  // sheet's buttons left the document with it, and focus would fall to `body`.
+  const returnFocus = interaction.returnFocus
+  useEffect(() => {
+    if (returnFocus === undefined || typeof document === 'undefined') return
+    const card = [...document.querySelectorAll<HTMLElement>('[data-mw-card]')].find(node => node.getAttribute('data-mw-card') === returnFocus)
+    const target = card?.querySelector<HTMLElement>('.mw-card-move') ?? card?.querySelector<HTMLElement>('.mw-card-toggle')
+    target?.focus()
+    moves.focusReturned()
+  }, [returnFocus, moves])
 
   const snapshot = state.snapshot
   // `offline` is the panel's own word: the controller did not answer at all,
@@ -173,7 +196,10 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
   } else {
     const banner = bannerOf(snapshot, state.now, t)
     if (banner !== undefined) children.push(h(Banner, { key: 'banner', ...banner, t, onRetry: () => void feed.refresh() }))
-    if (interaction.notice !== undefined) {
+    // The polite region is always in the document, so a screen reader announces
+    // the text put into it rather than missing a region that arrived with it.
+    children.push(h(Announcer, { key: 'announce', notice: interaction.notice, snapshot, t }))
+    if (interaction.notice?.kind === 'refused') {
       children.push(h(Notice, { key: 'notice', notice: interaction.notice, snapshot, moves, t }))
     }
     if (snapshot.panelState === 'empty') {
@@ -475,7 +501,14 @@ function Card(props: {
   const pending = interaction.pending.includes(card.taskId)
   const movable = allowed !== undefined && !pending
   // Dropping on a card lands before it, in its zone.
-  const verdict = dragged === undefined || dragged.taskId === card.taskId ? undefined : cardVerdict(dragged, card, allowed)
+  const self = dragged !== undefined && dragged.taskId === card.taskId
+  const verdict = dragged === undefined || self ? undefined : cardVerdict(dragged, card, allowed)
+  // A card that refuses the drop hands it to its lane only when the lane is a
+  // real target for the dragged card — then it lands at the end of that zone.
+  // Over a refusing card in the dragged card's own lane, nothing happens: the
+  // lane would otherwise read it as "reorder to the end".
+  const toLane = verdict?.kind === 'refused' && dragged !== undefined
+    && laneVerdict(dragged, laneOfState(card.exactState), allowed).kind === 'rezone'
   const detailsId = `mw-card-details-${card.taskId}`
   const meta: ReactNode[] = [h('span', { key: 'id', className: 'mw-card-id' }, card.taskId)]
   if (card.roleId !== undefined) meta.push(h('span', { key: 'role', className: 'mw-meta-item' }, glyph('role', 12), card.roleId))
@@ -511,15 +544,30 @@ function Card(props: {
     },
     onDragEnd: () => moves.endDrag(),
     onDragOver: (event: DragEvent) => {
-      if (verdict === undefined || verdict.kind === 'refused') return
+      if (dragged === undefined) return
+      if (self) {
+        // Letting go where it was picked up is "no move", and is consumed here.
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
+      if (verdict?.kind === 'refused') {
+        if (!toLane) event.stopPropagation()
+        return
+      }
       event.preventDefault()
       event.stopPropagation()
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
     },
     onDrop: (event: DragEvent) => {
-      if (dragged === undefined || verdict === undefined) return
+      if (dragged === undefined) return
+      if (verdict?.kind === 'refused' && toLane) return
       event.preventDefault()
       event.stopPropagation()
+      if (self || verdict === undefined || verdict.kind === 'refused') {
+        moves.endDrag()
+        return
+      }
       moves.drop(dragged, verdict, { beforeTaskId: card.taskId })
     },
     onKeyDown: (event: KeyEvent) => {
@@ -588,11 +636,29 @@ function CardDetails(props: { readonly card: BoardCard; readonly id: string; rea
   return h('div', { className: 'mw-details', id }, h('dl', null, ...rows))
 }
 
+/** The name a notice uses for its card: the title, or the id. */
+function nameOf(snapshot: BoardSnapshot, taskId: string): string {
+  const card = snapshot.zones.flatMap(zone => zone.cards).find(entry => entry.taskId === taskId)
+  return card === undefined || card.title === '' ? taskId : card.title
+}
+
 /**
- * The last answer of the server. A refusal is an alert with its reason and a
- * dismiss; a move that landed is announced politely and shown nowhere else —
- * the card moving is the visible answer.
+ * The polite live region. Always present; it holds the words of the last move
+ * that landed — the card moving is the visible answer, this is the audible one.
  */
+function Announcer(props: {
+  readonly notice: MovesState['notice']
+  readonly snapshot: BoardSnapshot
+  readonly t: Translate
+}): ReactElement {
+  const { notice, snapshot, t } = props
+  return h('div', { className: 'mw-visually-hidden', role: 'status', 'aria-live': 'polite' },
+    notice?.kind === 'moved'
+      ? t('notice.moved', { title: nameOf(snapshot, notice.taskId), state: t(`state.${notice.code}` as WordKey) })
+      : '')
+}
+
+/** A refusal: an alert with its reason, until dismissed or replaced by the next answer. */
 function Notice(props: {
   readonly notice: NonNullable<MovesState['notice']>
   readonly snapshot: BoardSnapshot
@@ -600,17 +666,12 @@ function Notice(props: {
   readonly t: Translate
 }): ReactElement {
   const { notice, snapshot, moves, t } = props
-  const card = snapshot.zones.flatMap(zone => zone.cards).find(entry => entry.taskId === notice.taskId)
-  const name = card === undefined || card.title === '' ? notice.taskId : card.title
-  if (notice.kind === 'moved') {
-    return h('div', { className: 'mw-visually-hidden', role: 'status', 'aria-live': 'polite' },
-      t('notice.moved', { title: name, state: t(`state.${notice.code}` as WordKey) }))
-  }
+  const name = nameOf(snapshot, notice.taskId)
   const reason = notice.code.startsWith('drop.') ? t(notice.code as WordKey) : t(`refusal.${notice.code as RefusalCode}`)
   return h('div', { className: 'mw-notice', role: 'alert', 'data-mw-refusal': notice.code, 'data-mw-tone': 'danger' },
     h('span', { className: 'mw-banner-icon' }, glyph('alert', 18)),
     h('div', null,
-      h('div', { className: 'mw-banner-title' }, t('notice.refused', { title: name })),
+      h('div', { className: 'mw-banner-title' }, t(notice.code === 'partial' ? 'notice.partial' : 'notice.refused', { title: name })),
       h('div', { className: 'mw-banner-body' }, reason)),
     h('button', { type: 'button', className: 'mw-icon-button', 'aria-label': t('notice.dismiss'), onClick: () => moves.dismiss() }, glyph('close', 14)))
 }
@@ -668,7 +729,7 @@ function MoveSheetView(props: {
   } else {
     const states = sheet?.states ?? []
     if (states.length === 0) {
-      body.push(h('p', { key: 'none', className: 'mw-sheet-empty' }, t(allowed === undefined ? 'drop.read-only' : 'move.none')))
+      body.push(h('p', { key: 'none', className: 'mw-sheet-empty' }, t(allowed === undefined ? 'drop.read-only' : isFinal(card) ? 'move.final' : 'move.none')))
     } else {
       body.push(h('div', { key: 'targets', className: 'mw-sheet-targets', role: 'group', 'aria-label': t('move.targets') },
         ...states.map((state: RezoneTarget, index: number) => h('button', {

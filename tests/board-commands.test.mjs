@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { contracts } from './lib/fixtures.mjs'
-import { boardOver, dropOf, memoryGraph, openState, task, tempDir, zoneIds } from './lib/board-state.mjs'
+import { boardOver, controller, dropOf, manualClock, memoryGraph, openState, task, tempDir, zoneIds } from './lib/board-state.mjs'
 
 /** A fresh board over a fresh database. */
 async function harness(tasks) {
@@ -22,6 +22,7 @@ async function harness(tasks) {
     ...wired,
     graph,
     state,
+    persistence: wired.persistence,
     placementRows: () => state.store.transaction(tx => tx.all('SELECT task_id, zone, exact_state, order_key, reason FROM board_placement ORDER BY task_id')),
     close() {
       wired.board.stop()
@@ -237,4 +238,112 @@ test('B-14: without a store or a graph the service is unavailable and the snapsh
   assert.equal(refused.ok, false)
   assert.equal(refused.error.code, 'ADAPTER_UNAVAILABLE')
   board.stop()
+})
+
+// ------------------------------------------------- review findings (slice 2)
+
+test('review m4: a state change whose placement write failed says the state changed', async () => {
+  const h = await harness([task('T-1')])
+  try {
+    const seen = await h.board.fresh()
+    const failing = { ...h.persistence, writePlacements() { throw new Error('disk full') } }
+    const commands = controller.createBoardCommandService({
+      board: h.board,
+      resolveGraph: () => h.graph,
+      persistence: () => failing,
+      clock: manualClock(),
+    })
+    const out = await commands.move(dropOf(seen, 'T-1', { toZone: 'blocked', reason: 'x' }))
+    assert.equal(out.ok, false)
+    assert.equal(out.error.code, 'ADAPTER_UNAVAILABLE')
+    assert.equal(out.error.details.stateChanged, true)
+    assert.deepEqual(h.graph.transitions, [{ id: 'T-1', to: 'blocked' }], 'the graph did move')
+  } finally {
+    h.close()
+  }
+})
+
+test('review m5: the record lands with the rows, so a retry after a restart is replayed', async () => {
+  const dir = tempDir()
+  const graph = memoryGraph([task('T-1'), task('T-2')])
+  let first
+  let drop
+  let state = await openState(dir)
+  try {
+    const one = boardOver({ store: state.store, graph })
+    drop = dropOf(await one.board.fresh(), 'T-2', { beforeTaskId: 'T-1', operationId: 'op-across-restart' })
+    first = await one.commands.move(drop)
+    assert.equal(first.ok, true)
+    const row = state.store.read(reader => reader.get('SELECT outcome_json FROM board_operation WHERE operation_id = ?', 'op-across-restart'))
+    assert.equal(JSON.parse(row.outcome_json).boardRevision, first.value.boardRevision, 'the record carries the projected revision')
+    one.board.stop()
+  } finally {
+    state.close()
+  }
+  state = await openState(dir)
+  try {
+    const two = boardOver({ store: state.store, graph })
+    const again = await two.commands.move(drop)
+    assert.equal(again.ok, true)
+    assert.equal(again.value.replayed, true)
+    assert.equal(again.value.order, first.value.order)
+    two.board.stop()
+  } finally {
+    state.close()
+  }
+})
+
+test('review gap: the service\'s own guard refuses a task that moved between the read and the transition', async () => {
+  const h = await harness([task('T-1')])
+  try {
+    const seen = await h.board.fresh()
+    const get = h.graph.get
+    // The projection still says `ready`; the graph answers `blocked` to the
+    // service's own read, after the resolver has already accepted the drop.
+    h.graph.get = async id => ({ ...(await get(id)), state: 'blocked', revision: 2 })
+    const out = await h.commands.move(dropOf(seen, 'T-1', { toZone: 'cancelled', reason: 'x' }))
+    assert.equal(out.ok, false)
+    assert.equal(out.error.code, 'STALE_COLUMN_REVISION')
+    assert.deepEqual(h.graph.transitions, [])
+  } finally {
+    h.close()
+  }
+})
+
+test('review M1: the board reads without the write lock', async () => {
+  const h = await harness([task('T-1'), task('T-2')])
+  try {
+    const seen = await h.board.fresh()
+    await h.commands.move(dropOf(seen, 'T-2', { beforeTaskId: 'T-1', operationId: 'op-read' }))
+    // A backend whose writer is held by someone else: every transaction fails,
+    // reads still answer.
+    const locked = controller.createBoardPersistence({
+      transaction() { throw new Error('database is locked') },
+      read: body => h.state.store.read(body),
+    })
+    assert.equal(locked.placements('default').size, 2)
+    assert.equal(locked.operation('op-read').outcome.taskId, 'T-2')
+    assert.ok(locked.openView('default', () => 'never').epoch !== 'never', 'a known view opens without writing')
+  } finally {
+    h.close()
+  }
+})
+
+test('review m8: a memo that failed to save is saved on the next read', async () => {
+  const state = await openState(tempDir())
+  try {
+    const graph = memoryGraph([task('T-1')])
+    const real = controller.createBoardPersistence(state.store)
+    let failures = 1
+    const flaky = { ...real, saveProjection(...args) { if (failures > 0) { failures -= 1; throw new Error('busy') } return real.saveProjection(...args) } }
+    const board = controller.createBoardReadService({ clock: manualClock(), epoch: 'e', resolveGraph: () => graph, persistence: () => flaky })
+    await board.fresh()
+    const memo = () => state.store.read(reader => reader.get("SELECT state_json FROM board_revision WHERE view_id = 'default'")).state_json
+    assert.equal(memo(), null, 'the first save failed')
+    await board.fresh()
+    assert.notEqual(memo(), null, 'the unchanged memo was saved on the next read')
+    board.stop()
+  } finally {
+    state.close()
+  }
 })

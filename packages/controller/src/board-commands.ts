@@ -27,6 +27,7 @@
  * @module
  */
 
+import { createHash } from 'node:crypto'
 import {
   API_OPERATION_ID_MAX_LENGTH,
   BOARD_ZONES,
@@ -42,7 +43,6 @@ import {
 } from '@dsh-mywork/contracts'
 import {
   defineOperationMeta,
-  fingerprintOf,
   isMyWorkError,
   renumberKeys,
   resolveDropIntent,
@@ -155,9 +155,13 @@ export function parseDropIntent(value: unknown): DropIntent | undefined {
   }) as DropIntent
 }
 
-/** The digest a recorded move is matched against: every field that decides it. */
+/**
+ * The digest a recorded move is matched against: every field that decides it.
+ * SHA-256, not the projector's change-detection hash: an idempotency key that
+ * matched a different request by collision would replay the wrong answer.
+ */
 function requestDigest(intent: DropIntent): string {
-  return fingerprintOf(JSON.stringify([
+  return createHash('sha256').update(JSON.stringify([
     intent.viewId,
     intent.taskId,
     intent.fromZone,
@@ -167,7 +171,7 @@ function requestDigest(intent: DropIntent): string {
     intent.afterTaskId ?? null,
     intent.expectedColumnRevision,
     intent.reason?.trim() ?? null,
-  ]))
+  ])).digest('hex').slice(0, 32)
 }
 
 /** A refusal outcome. */
@@ -337,9 +341,10 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       }
     }
 
-    // Place the card. The zone's current order is written whole the first time
-    // a person orders it, so a later newcomer cannot slip between rows whose
-    // keys were only derived; a gap that cannot be split renumbers the zone.
+    // Place the card. The target zone's current order is written whole on every
+    // move — the rows are few, and a zone whose keys were only derived must not
+    // let a later newcomer slip between them; a gap that cannot be split
+    // renumbers the zone.
     const reason = drop.command === 'board.rezone' ? drop.reason : card.moveReason
     const columnRevision = target?.columnRevision ?? 0
     const rowOf = (other: BoardCard, order: string): BoardPlacementRow => Object.freeze({
@@ -375,12 +380,28 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       columnRevision,
       boardRevision: snapshot.boardRevision,
     }))
+    // The record of the move lands in the same transaction as its rows, so a move
+    // whose place was saved is always answered from the record on a retry. Its
+    // board revision is the one decided against until the projection below
+    // tells the real one.
+    const decided: BoardMoveResult = Object.freeze({
+      operationId: intent.operationId,
+      command: drop.command,
+      taskId: card.taskId,
+      fromState: card.exactState,
+      toState,
+      zone: drop.zone,
+      order,
+      boardRevision: snapshot.boardRevision,
+      replayed: false,
+    })
     try {
-      persistence.writePlacements(viewId, rows)
+      persistence.writePlacements(viewId, rows, { fingerprint: digest, outcome: decided, at: clock.now() })
     } catch {
       // The state change (if any) already landed in the graph: the card shows in
-      // its new zone, at the end of it, and the answer says what happened.
-      return refused('ADAPTER_UNAVAILABLE', `task "${card.taskId}" moved, but its place in zone "${drop.zone}" could not be saved`, {
+      // its new zone, at the end of it, without its reason. The answer says so —
+      // `stateChanged` — instead of reading as "nothing moved".
+      return refused('ADAPTER_UNAVAILABLE', `task "${card.taskId}" changed state, but its place in zone "${drop.zone}" could not be saved`, {
         taskId: card.taskId,
         stateChanged: drop.command === 'board.rezone',
       })
@@ -395,22 +416,12 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
         batch.last.set(zone.zone, zone.columnRevision)
       }
     }
-    const outcome: BoardMoveResult = Object.freeze({
-      operationId: intent.operationId,
-      command: drop.command,
-      taskId: card.taskId,
-      fromState: card.exactState,
-      toState,
-      zone: drop.zone,
-      order,
-      boardRevision: after.boardRevision,
-      replayed: false,
-    })
+    const outcome: BoardMoveResult = Object.freeze({ ...decided, boardRevision: after.boardRevision })
     try {
-      persistence.recordOperation(viewId, { fingerprint: digest, outcome }, clock.now())
+      persistence.updateOperation(outcome)
     } catch {
-      // The move is done; an unrecorded outcome only means a retry is decided
-      // afresh — and refused as stale, because the card already moved.
+      // The record stands with the revision the move was decided against; a
+      // replay then reports that one. The move itself is done.
     }
     return { ok: true, value: outcome }
   }
