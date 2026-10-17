@@ -513,6 +513,85 @@ test('the saga records a refused binding instead of losing the claim', async () 
 // F. Recovery writes the binding it owes, not only the state (delta 2а, §9)
 // ---------------------------------------------------------------------------
 
+for (const phase of ['claim', 'recover']) {
+  for (const racing of [false, true]) {
+    test(`${phase} finishes a conflicted projection ${racing ? 'without overwriting a concurrent binding' : 'with its own binding'}`, async () => {
+      const { store, graph, saga } = await sagaFixture()
+      try {
+        if (phase === 'recover') {
+          graph.port.transition = async () => {
+            throw new core.MyWorkError('ADAPTER_UNAVAILABLE', 'projection offline')
+          }
+          assert.equal(unwrap(await saga.claim(claimCommand())).state, 'attempted')
+        }
+
+        let projected = false
+        let raced = false
+        const get = graph.port.get
+        graph.port.transition = async () => {
+          Object.assign(graph.tasks.get('T-1'), { state: 'assigned', revision: 2 })
+          projected = true
+          throw new core.MyWorkError('TASK_CONFLICT', 'the projection already landed')
+        }
+        graph.port.get = async id => {
+          const observed = await get(id)
+          if (projected && !raced && racing) {
+            raced = true
+            Object.assign(graph.tasks.get(id), { revision: 3, activeAttemptId: 'attempt-other' })
+          }
+          return observed
+        }
+
+        const outcome = unwrap(await (phase === 'claim'
+          ? saga.claim(claimCommand())
+          : saga.recover({ operationId: 'op-1', action: 'recover', decision: { decidedBy: 'operator', at: 3_000 } })))
+        assert.equal(outcome.state, phase === 'claim' ? 'completed' : 'recovered')
+        assert.equal(graph.tasks.get('T-1').activeAttemptId, racing ? 'attempt-other' : 'attempt-op-1')
+        assert.equal(stepDetail(saga, 'op-1', 'projection'), racing ? 'binding: failed:STALE_REVISION' : 'binding: applied')
+        if (!racing) assert.equal(outcome.task.activeAttemptId, 'attempt-op-1')
+        assert.equal(graph.bindCalls.length, 1)
+        assert.equal(graph.bindCalls[0].expectedRevision, 2, 'binding uses the observation that accepted the projection')
+        assert.equal(saga.attemptOf('T-1').state, 'leased')
+      } finally {
+        store.close()
+      }
+    })
+  }
+  for (const competing of [
+    { state: 'ready' },
+    { state: 'assigned', assignee: 'worker-other' },
+    { state: 'assigned', activeAttemptId: 'attempt-other' },
+  ]) {
+    test(`${phase} propagates a projection conflict with ${JSON.stringify(competing)}`, async () => {
+      const { store, graph, saga } = await sagaFixture()
+      try {
+        if (phase === 'recover') {
+          graph.port.transition = async () => {
+            throw new core.MyWorkError('ADAPTER_UNAVAILABLE', 'projection offline')
+          }
+          unwrap(await saga.claim(claimCommand()))
+        }
+        const conflict = new core.MyWorkError('TASK_CONFLICT', 'another writer moved the task')
+        graph.port.transition = async () => {
+          Object.assign(graph.tasks.get('T-1'), competing)
+          throw conflict
+        }
+        await assert.rejects(
+          phase === 'claim'
+            ? saga.claim(claimCommand())
+            : saga.recover({ operationId: 'op-1', action: 'recover', decision: { decidedBy: 'operator', at: 3_000 } }),
+          error => error === conflict,
+        )
+        assert.equal(graph.tasks.get('T-1').state, competing.state)
+        assert.deepEqual(graph.bindCalls, [])
+        assert.equal(saga.attemptOf('T-1').state, 'leased')
+      } finally {
+        store.close()
+      }
+    })
+  }
+}
+
 test('a recovery that finds the state already projected still writes the missing binding', async () => {
   // §9 step 4 and step 5 are two commits, so a crash between them leaves the task
   // `assigned` with the saga still at `attempted` — the one window the recovery
