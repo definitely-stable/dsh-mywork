@@ -505,7 +505,7 @@ export const BOARD_CSS = `
   animation: mw-rise var(--mw-normal) var(--mw-ease);
 }
 .mw-sheet-head { display: grid; gap: 3px; }
-.mw-sheet-kicker { display: inline-flex; align-items: center; gap: 6px; color: var(--mw-text-3); font-size: 11.5px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; }
+.mw-sheet-kicker { display: inline-flex; align-items: center; gap: 6px; color: var(--mw-text-3); font-size: 11.5px; font-weight: 600; }
 .mw-sheet-title { margin: 0; font-size: 14px; font-weight: 620; overflow-wrap: anywhere; }
 .mw-sheet-targets { display: grid; gap: 4px; }
 .mw-target {

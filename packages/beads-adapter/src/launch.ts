@@ -81,6 +81,8 @@ export interface ResolveBeadsLaunchOptions {
   readonly execPath?: string
   /** Directory the project-local `node_modules` search starts from. */
   readonly cwd?: string
+  /** File-existence probe; tests inject one. Defaults to `existsSync`. */
+  readonly exists?: (path: string) => boolean
 }
 
 /**
@@ -121,6 +123,14 @@ export function resolveBeadsLaunch(options: ResolveBeadsLaunchOptions = {}): Bea
 
   const entry = (options.findEntry ?? (() => findBeadsEntry(options.cwd)))()
   if (entry !== undefined && entry !== '') {
+    // `@beads/bd` ships the native binary beside its JavaScript entry, and the
+    // entry does nothing but spawn it. Spawning the binary directly skips a
+    // Node start on every command — measured at ~0.4 s of ~1.7 s per `bd` call
+    // on Windows — and stays shell-free.
+    const sibling = join(dirname(entry), 'bd.exe')
+    if ((options.exists ?? existsSync)(sibling)) {
+      return Object.freeze({ command: sibling, args: Object.freeze([]), shell: false })
+    }
     return Object.freeze({
       command: options.execPath ?? process.execPath,
       args: Object.freeze([entry]),

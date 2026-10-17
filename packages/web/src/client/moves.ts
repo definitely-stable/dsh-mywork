@@ -42,8 +42,13 @@ export const MOVES_URL = 'api/mywork/v1/board/moves'
  */
 export const NOTICE_MS = 8000
 
-/** How long a move request may take before its outcome is reported as unknown. */
-export const MOVE_TIMEOUT_MS = 15_000
+/**
+ * How long a move request may take before its outcome is reported as unknown.
+ * A move is several task-graph commands on the server, each allowed 30 s; with
+ * Beads on Windows one command costs over a second, so a rezone legitimately
+ * takes several. The deadline only bounds a hung request.
+ */
+export const MOVE_TIMEOUT_MS = 45_000
 
 /** Codes the panel has words for; anything else reads as `other`. */
 export const KNOWN_REFUSALS: readonly string[] = Object.freeze([
@@ -326,6 +331,11 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
       // The feed reports its own failure; the answer below still stands.
     }
     const landed = feed.getState().snapshot
+    // An unknown outcome (no answer, a timeout) is settled by the board itself
+    // when it can be: a card that now shows the state it was moved to did move.
+    if (code === 'offline' && choice.toState !== undefined && cardOf(landed, card.taskId)?.exactState === choice.toState) {
+      code = undefined
+    }
     const keepSheet = code !== undefined && sheet !== undefined && !STALE_REFUSALS.has(code)
     publish({
       pending: Object.freeze(state.pending.filter(id => id !== card.taskId)),

@@ -632,3 +632,22 @@ test('review m10/m11: a sheet or a drag whose card left the board ends with it',
   moves.stop()
   assert.equal(listeners.size, 0, 'stopping stops watching the feed')
 })
+
+test('live check: an unknown outcome is settled by the next board — a card that shows its new state did move', async () => {
+  const state = { link: 'live', now: 1, snapshot: writable([['T-1', 'ready']]) }
+  const env = fakeEnv()
+  env.answer = new Error('the request timed out')
+  const { draw, moves, feed } = page(state, env)
+  feed.refresh = async () => {
+    // The server finished the move after the client gave up waiting.
+    state.snapshot = writable([['T-1', 'blocked', { moveReason: 'waits' }]])
+  }
+  cardNode(draw(), 'T-1').props.onKeyDown(keyEvent('m'))
+  moves.choose('blocked')
+  moves.setReason('waits')
+  moves.confirm()
+  await settle()
+  assert.equal(moves.getState().notice?.kind, 'moved', 'not "MyWork did not answer"')
+  assert.equal(moves.getState().sheet, undefined, 'and the sheet closes')
+  assert.equal(movesModule.MOVE_TIMEOUT_MS >= 30_000, true, 'a deadline above one server-side graph call')
+})

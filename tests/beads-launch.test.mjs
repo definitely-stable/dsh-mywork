@@ -31,6 +31,21 @@ test('win32 falls back to the JavaScript entry run by process.execPath', () => {
   assert.equal(launch.shell, false, 'a shell would re-split the argument vector')
 })
 
+test('win32 spawns the native bd.exe the npm package ships beside its entry, skipping a Node start', () => {
+  const probed = []
+  const launch = beads.resolveBeadsLaunch({
+    platform: 'win32',
+    findBinary: () => undefined,
+    findEntry: () => 'C:\\npm\\node_modules\\@beads\\bd\\bin\\bd.js',
+    exists: path => {
+      probed.push(path)
+      return path.endsWith('bd.exe')
+    },
+  })
+  assert.deepEqual(launch, { command: 'C:\\npm\\node_modules\\@beads\\bd\\bin\\bd.exe', args: [], shell: false })
+  assert.deepEqual(probed, ['C:\\npm\\node_modules\\@beads\\bd\\bin\\bd.exe'], 'only the sibling is probed')
+})
+
 test('win32 refuses with BEADS_BINARY_NOT_FOUND instead of falling back to the shim', () => {
   assert.throws(
     () => beads.resolveBeadsLaunch({
