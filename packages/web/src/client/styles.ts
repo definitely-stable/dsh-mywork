@@ -207,6 +207,9 @@ export const BOARD_CSS = `
 .mw-button[disabled] { cursor: default; opacity: .45; background: var(--mw-surface); }
 .mw-button-primary { border-color: transparent; background: var(--mw-primary-fill); color: var(--mw-on-primary); }
 .mw-button-primary:hover { background: var(--mw-primary-hover); }
+/* A waiting primary button keeps its fill: the plain disabled rule above would
+   put its light label on a light surface and make "Moving…" invisible. */
+.mw-button-primary[disabled], .mw-button-primary[disabled]:hover { background: var(--mw-primary-fill); }
 .mw-icon-button {
   all: unset;
   cursor: pointer;
