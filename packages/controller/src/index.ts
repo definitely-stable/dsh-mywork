@@ -477,6 +477,7 @@ export {
   type BoardPersistence,
   type BoardColumnChange,
   type BoardPendingMove,
+  type BoardStaleRow,
   type BoardPlacementRow,
   type BoardStoreBackend,
   type BoardViewRecord,

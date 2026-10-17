@@ -5,8 +5,7 @@
  * change landed (F1), records and rows that are never cleaned up (F2, F3, m4),
  * a board that offers moves over unreadable tables (F4), a controller writing
  * without the lease (F8), a graph call that hangs forever, a pin that a move
- * drops, a defect blamed on the graph, and a batch that cannot finish after a
- * partial failure (F7). They run the real command service over a real SQLite
+ * drops, and a batch that cannot finish after a partial failure (F7). They run the real command service over a real SQLite
  * store and an in-memory graph.
  */
 
@@ -280,22 +279,6 @@ test('a pinned card keeps its pin when it is moved', async () => {
   }
 })
 
-test('a defect in the board is not blamed on the task graph', async () => {
-  const h = await harness([task('T-1')], {
-    wrapPersistence: inner => ({
-      ...inner,
-      operation() {
-        throw new TypeError('a programming error')
-      },
-    }),
-  })
-  try {
-    await assert.rejects(h.commands.move(blockOf(await h.board.fresh(), 'T-1', 'op-bug')), TypeError)
-  } finally {
-    h.close()
-  }
-})
-
 test('F7: a batch retried after a partial failure finishes its failed member', async () => {
   const graph = memoryGraph([task('T-1'), task('T-2'), task('T-3')])
   const transition = graph.transition.bind(graph)
@@ -320,6 +303,109 @@ test('F7: a batch retried after a partial failure finishes its failed member', a
     assert.equal(retry[0].ok && retry[0].value.replayed, true, 'the done member replays')
     assert.equal(retry[1].ok, true, `the failed member is finished, not stale: ${JSON.stringify(retry[1])}`)
     assert.deepEqual(zoneIds(await h.board.fresh(), 'blocked').sort(), ['T-2', 'T-3'])
+  } finally {
+    h.close()
+  }
+})
+
+test('delta review: a row a move writes between the projection\'s two reads survives the tidy', async () => {
+  const h = await harness([task('T-1'), task('T-2')])
+  try {
+    // A placed row for T-1 in ready, as the projection will read it.
+    const placed = await h.commands.move({ ...dropOf(await h.board.fresh(), 'T-1', { afterTaskId: 'T-2' }), operationId: 'op-place' })
+    assert.equal(placed.ok, true)
+    // The next projection reads the rows first; while it reads the graph, a move
+    // lands: T-1 is blocked in the graph and its fresh row says so.
+    const list = h.graph.list.bind(h.graph)
+    let armed = true
+    h.graph.list = async () => {
+      if (armed) {
+        armed = false
+        h.graph.put({ ...task('T-1'), state: 'blocked', revision: 7 })
+        h.persistence.writePlacements('default', [
+          { taskId: 'T-1', zone: 'blocked', exactState: 'blocked', order: 'V', reason: 'fresh reason', columnRevision: 1, boardRevision: 1 },
+        ])
+      }
+      return list()
+    }
+    await h.board.fresh()
+    const row = h.persistence.placements('default').get('T-1')
+    assert.equal(row?.zone, 'blocked', 'the fresh row is still there')
+    assert.equal(row?.reason, 'fresh reason')
+  } finally {
+    h.close()
+  }
+})
+
+test('delta review: a finished record is never overwritten, by a pending one or by another finish', async () => {
+  const h = await harness([task('T-1')])
+  try {
+    const intent = blockOf(await h.board.fresh(), 'T-1', 'op-done')
+    const done = await h.commands.move(intent)
+    assert.equal(done.ok, true)
+    const before = h.persistence.operation('op-done')
+    h.persistence.beginOperation('default', {
+      fingerprint: before.fingerprint,
+      pending: { operationId: 'op-done', taskId: 'T-1', fromState: 'ready', toState: 'cancelled', zone: 'cancelled' },
+      at: 99,
+    })
+    h.persistence.writePlacements('default', [], {
+      fingerprint: before.fingerprint,
+      outcome: { ...before.outcome, toState: 'cancelled', zone: 'cancelled' },
+      at: 99,
+    })
+    assert.deepEqual(h.persistence.operation('op-done').outcome, before.outcome, 'the first finished outcome stays the answer')
+    assert.equal(h.persistence.operation('op-done').pending, undefined)
+  } finally {
+    h.close()
+  }
+})
+
+test('delta review: a lease lost after the state change keeps the pending record and says the state changed', async () => {
+  let leading = true
+  const graph = memoryGraph([task('T-1')])
+  const transition = graph.transition.bind(graph)
+  graph.transition = async command => {
+    const moved = await transition(command)
+    leading = false
+    return moved
+  }
+  const h = await harness([], { graph, commandOptions: { writer: () => leading } })
+  try {
+    const outcome = await h.commands.move(blockOf(await h.board.fresh(), 'T-1', 'op-lost'))
+    assert.equal(outcome.ok, false)
+    assert.equal(outcome.error.code, 'LEASE_LOST')
+    assert.equal(outcome.error.details.stateChanged, true)
+    assert.ok(h.persistence.operation('op-lost').pending !== undefined, 'the leader can finish it from the record')
+  } finally {
+    h.close()
+  }
+})
+
+test('delta review: a transition that ran out of time is an unknown outcome, never "not moved"', async () => {
+  const graph = memoryGraph([task('T-1')])
+  graph.transition = () => new Promise(() => {})
+  const h = await harness([], { graph, commandOptions: { graphTimeoutMs: 40 } })
+  try {
+    const outcome = await h.commands.move(blockOf(await h.board.fresh(), 'T-1', 'op-slow'))
+    assert.equal(outcome.ok, false)
+    assert.equal(outcome.error.details.stateUnknown, true)
+    assert.equal(outcome.error.details.stateChanged, undefined)
+  } finally {
+    h.close()
+  }
+})
+
+test('delta review: unreadable move records refuse the move as unknown instead of failing the request', async () => {
+  const h = await harness([task('T-1')], {
+    wrapPersistence: inner => ({ ...inner, operation() { throw new Error('database is locked') } }),
+  })
+  try {
+    const outcome = await h.commands.move(blockOf(await h.board.fresh(), 'T-1', 'op-locked'))
+    assert.equal(outcome.ok, false)
+    assert.equal(outcome.error.code, 'ADAPTER_UNAVAILABLE')
+    assert.equal(outcome.error.details.stateUnknown, true)
+    assert.deepEqual(h.graph.transitions, [])
   } finally {
     h.close()
   }

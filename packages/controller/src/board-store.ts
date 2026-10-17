@@ -86,6 +86,18 @@ export interface BoardPendingMove {
   readonly reason?: string
 }
 
+/** A stored row as a reader saw it: enough to touch it only if it is still that row. */
+export interface BoardStaleRow {
+  /** Task the row describes. */
+  readonly taskId: TaskId
+  /** Zone the row held. */
+  readonly zone: BoardZone
+  /** State the row held. */
+  readonly exactState: TaskState
+  /** Order key the row held: a row rewritten since, even to the same zone and state, is a different row. */
+  readonly order: string
+}
+
 /** One zone revision a move changed: `[zone, before, after]`. */
 export type BoardColumnChange = readonly [zone: BoardZone, before: number, after: number]
 
@@ -173,18 +185,22 @@ export interface BoardPersistence {
    * graph, or it now renders in another zone. Such a row is already ignored by
    * the projection; deleting it keeps an old order or reason from coming back
    * when the task returns to that zone by another path.
+   *
+   * Conditional on the row being the one the caller saw: a projection reads the
+   * rows and the graph at different moments, and a move can write a fresh row
+   * for the same task in between — that row must survive the tidy.
    * @param viewId - the view.
-   * @param taskIds - tasks whose rows go.
+   * @param rows - the stale rows, as read.
    */
-  forgetPlacements(viewId: string, taskIds: readonly TaskId[]): void
+  forgetPlacements(viewId: string, rows: readonly BoardStaleRow[]): void
   /**
    * Clear the stored reason of rows whose task changed state inside the same
    * zone: the order stays the person's, but a reason given for the old state
-   * must not be shown for the new one.
+   * must not be shown for the new one. Conditional like {@link forgetPlacements}.
    * @param viewId - the view.
-   * @param taskIds - tasks whose reasons go.
+   * @param rows - the rows, as read.
    */
-  clearReasons(viewId: string, taskIds: readonly TaskId[]): void
+  clearReasons(viewId: string, rows: readonly BoardStaleRow[]): void
 }
 
 const ZONES = new Set<string>(BOARD_ZONES)
@@ -446,17 +462,35 @@ export function createBoardPersistence(backend: BoardStoreBackend): BoardPersist
       return backend.transaction(tx => tx.run('DELETE FROM board_operation WHERE recorded_at < ?', before))
     },
 
-    forgetPlacements(viewId: string, taskIds: readonly TaskId[]): void {
-      if (taskIds.length === 0) return
+    forgetPlacements(viewId: string, rows: readonly BoardStaleRow[]): void {
+      if (rows.length === 0) return
       backend.transaction(tx => {
-        for (const taskId of taskIds) tx.run('DELETE FROM board_placement WHERE view_id = ? AND task_id = ?', viewId, taskId)
+        for (const row of rows) {
+          tx.run(
+            'DELETE FROM board_placement WHERE view_id = ? AND task_id = ? AND zone = ? AND exact_state = ? AND order_key = ?',
+            viewId,
+            row.taskId,
+            row.zone,
+            row.exactState,
+            row.order,
+          )
+        }
       })
     },
 
-    clearReasons(viewId: string, taskIds: readonly TaskId[]): void {
-      if (taskIds.length === 0) return
+    clearReasons(viewId: string, rows: readonly BoardStaleRow[]): void {
+      if (rows.length === 0) return
       backend.transaction(tx => {
-        for (const taskId of taskIds) tx.run('UPDATE board_placement SET reason = NULL WHERE view_id = ? AND task_id = ?', viewId, taskId)
+        for (const row of rows) {
+          tx.run(
+            'UPDATE board_placement SET reason = NULL WHERE view_id = ? AND task_id = ? AND zone = ? AND exact_state = ? AND order_key = ?',
+            viewId,
+            row.taskId,
+            row.zone,
+            row.exactState,
+            row.order,
+          )
+        }
       })
     },
   })

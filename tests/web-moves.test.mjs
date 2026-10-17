@@ -651,3 +651,17 @@ test('live check: an unknown outcome is settled by the next board — a card tha
   assert.equal(moves.getState().sheet, undefined, 'and the sheet closes')
   assert.equal(movesModule.MOVE_TIMEOUT_MS >= 30_000, true, 'a deadline above one server-side graph call')
 })
+
+test('delta review: "unknown" and "internal" answers are unknown outcomes the next board settles', async () => {
+  for (const body of [
+    { ok: false, error: { code: 'ADAPTER_UNAVAILABLE', message: 'x', details: { stateUnknown: true } } },
+    { ok: false, error: { code: 'internal', message: 'x' } },
+  ]) {
+    const env = fakeEnv({ status: 503, body })
+    const { draw, moves } = page({ link: 'live', now: 1, snapshot: writable([['T-1', 'ready'], ['T-2', 'ready']]) }, env)
+    moves.beginDrag('T-2')
+    laneNamed(draw(), 'ready').props.onDrop(laneEvent(['T-1', 'T-2'], 5))
+    await settle()
+    assert.equal(moves.getState().notice?.code, 'offline', body.error.code)
+  }
+})

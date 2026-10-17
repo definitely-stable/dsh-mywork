@@ -50,7 +50,7 @@ import {
   type BoardStoredPlacement,
   type BoardTaskFacts,
 } from '@dsh-mywork/core'
-import type { BoardPersistence } from './board-store.ts'
+import type { BoardPersistence, BoardStaleRow } from './board-store.ts'
 
 /**
  * How long a projection is served to a snapshot request without a new backend
@@ -412,12 +412,16 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
     const persistence = stored.persistence
     if (persistence === undefined || stored.placements.size === 0) return
     const byId = new Map(tasks.map(task => [task.id, task]))
-    const forget: TaskId[] = []
-    const clear: TaskId[] = []
+    // The rows are passed as read: the store touches a row only if it is still
+    // that row. The placements were read before the graph, and a move can land
+    // its fresh row in between; that row must not be "tidied" away.
+    const forget: BoardStaleRow[] = []
+    const clear: BoardStaleRow[] = []
     for (const [taskId, row] of stored.placements) {
       const task = byId.get(taskId)
-      if (task === undefined || projectTaskZone(task.state) !== row.zone) forget.push(taskId)
-      else if (row.exactState !== task.state && row.reason !== undefined) clear.push(taskId)
+      const seen = { taskId, zone: row.zone, exactState: row.exactState, order: row.order }
+      if (task === undefined || projectTaskZone(task.state) !== row.zone) forget.push(seen)
+      else if (row.exactState !== task.state && row.reason !== undefined) clear.push(seen)
     }
     try {
       persistence.forgetPlacements(viewId, forget)

@@ -233,6 +233,10 @@ function codeOf(status: number, body: unknown): string {
   const error = (body as { error?: { code?: unknown; details?: { stateChanged?: unknown } } } | undefined)?.error
   if (error === undefined) return status >= 500 || status === 0 ? 'offline' : 'other'
   if (error.details?.stateChanged === true) return 'partial'
+  // The server says it cannot tell whether the move happened (a graph call ran
+  // out of time; its records were unreadable), or it failed on its own: both are
+  // an unknown outcome, which the next board settles.
+  if ((error.details as { stateUnknown?: unknown } | undefined)?.stateUnknown === true || error.code === 'internal') return 'offline'
   const code = error.code
   if (code === 'unauthorized' || code === 'forbidden') return 'auth'
   if (code === 'unavailable') return 'ADAPTER_UNAVAILABLE'
@@ -336,7 +340,9 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
     if (code === 'offline' && choice.toState !== undefined && cardOf(landed, card.taskId)?.exactState === choice.toState) {
       code = undefined
     }
-    const keepSheet = code !== undefined && sheet !== undefined && !STALE_REFUSALS.has(code)
+    // A card the new board no longer shows takes its sheet with it, whatever the answer.
+    const vanished = landed !== undefined && cardOf(landed, card.taskId) === undefined
+    const keepSheet = code !== undefined && sheet !== undefined && !STALE_REFUSALS.has(code) && !vanished
     publish({
       pending: Object.freeze(state.pending.filter(id => id !== card.taskId)),
       sheet: keepSheet && code !== undefined ? Object.freeze({ ...sheet, sending: false, error: code }) : (state.sheet?.taskId === card.taskId ? undefined : state.sheet),

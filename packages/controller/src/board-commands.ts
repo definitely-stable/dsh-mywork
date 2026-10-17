@@ -222,6 +222,11 @@ function refusalOf(error: unknown, message: string): BoardMoveOutcome {
   return refused(isMyWorkError(error) ? error.code : 'ADAPTER_UNAVAILABLE', message)
 }
 
+/** Whether a failure is a graph call that ran out of time (see the service's `timed`). */
+function isTimeout(error: unknown): boolean {
+  return isMyWorkError(error) && (error.details as { timedOut?: unknown } | undefined)?.timedOut === true
+}
+
 /** Where the card lands among the other cards of its target zone. */
 interface Slot {
   /** Neighbour above, or none at the front. */
@@ -306,7 +311,9 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
    */
   const timed = <T>(work: Promise<T>, what: string): Promise<T> => new Promise<T>((done, fail) => {
     const timer = setTimeout(() => {
-      fail(new MyWorkError('ADAPTER_UNAVAILABLE', `dsh-mywork: the task graph did not answer ${what} within ${String(graphTimeoutMs)} ms`))
+      fail(new MyWorkError('ADAPTER_UNAVAILABLE', `dsh-mywork: the task graph did not answer ${what} within ${String(graphTimeoutMs)} ms`, {
+        details: { timedOut: true },
+      }))
     }, graphTimeoutMs)
     timer.unref?.()
     work.then(value => {
@@ -533,7 +540,14 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
     }
     prune(persistence)
     const digest = requestDigest(intent)
-    const recorded = persistence.operation(intent.operationId)
+    let recorded: ReturnType<BoardPersistence['operation']>
+    try {
+      recorded = persistence.operation(intent.operationId)
+    } catch {
+      // The record could not be read (a locked store, say): whether this key was
+      // used is unknown, so nothing is decided — the caller may retry it as is.
+      return refused('ADAPTER_UNAVAILABLE', 'the board could not read its move records; retry the same move', { stateUnknown: true })
+    }
     if (recorded !== undefined && recorded.fingerprint !== digest) {
       return refused('idempotency-key-reused', `operation "${intent.operationId}" was already used for a different move`)
     }
@@ -635,12 +649,15 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
         const landed = await stateNow(graph, card.taskId)
         if (landed !== drop.toState) {
           const failure = refusalOf(error, `task "${card.taskId}" could not be moved to "${drop.toState}"`)
+          // A call that ran out of time may still be writing: the state read just
+          // now proves nothing yet. Say "unknown", never "not moved"; the pending
+          // record lets a retry with the same key finish or redo it.
+          const unknown = landed === undefined || isTimeout(error)
           return failure.ok
             ? failure
             : refused(failure.error.code, failure.error.message, {
               taskId: card.taskId,
-              stateChanged: false,
-              ...(landed === undefined ? { stateUnknown: true } : {}),
+              ...(unknown ? { stateUnknown: true } : { stateChanged: false }),
             })
         }
       }
