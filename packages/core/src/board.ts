@@ -242,9 +242,14 @@ export function boardMoves(): BoardMoves {
     TaskState,
     readonly RezoneTarget[]
   >
+  const targetZones = Object.fromEntries(REZONE_TARGETS.map(target => [target, projectTaskZone(target)])) as Record<
+    RezoneTarget,
+    BoardZone
+  >
   return Object.freeze({
     rezoneTargets: Object.freeze(rezoneTargets),
     reasonRequired: REASON_REQUIRED_TARGETS,
+    targetZones: Object.freeze(targetZones),
   })
 }
 

@@ -89,20 +89,20 @@ test('the database is at the canonical version, journalled, and closed by stop()
   const allocated = app.migrations.allocated()
   assert.deepEqual(
     allocated.map(allocation => allocation.key),
-    ['background_job', 'artifact-retention', 'review_claim', 'team-state', 'instance-binding', 'attempt-worktree', 'integration-operation'],
+    ['background_job', 'artifact-retention', 'review_claim', 'team-state', 'instance-binding', 'attempt-worktree', 'integration-operation', 'board-projection'],
   )
-  assert.equal(new Set(allocated.map(allocation => allocation.version)).size, 7)
+  assert.equal(new Set(allocated.map(allocation => allocation.version)).size, 8)
   assert.equal(
     store.schemaVersion,
     store.migrations.at(-1).version,
     'the schema stamp is the last canonical migration, not a separately maintained literal',
   )
   assert.deepEqual(
-    store.migrations.slice(-7).map(migration => migration.name),
-    ['background-job', 'artifact-retention', 'review-claim', 'team-state', 'instance-binding', 'attempt-worktree', 'integration-operation'],
+    store.migrations.slice(-8).map(migration => migration.name),
+    ['background-job', 'artifact-retention', 'review-claim', 'team-state', 'instance-binding', 'attempt-worktree', 'integration-operation', 'board-projection'],
   )
   assert.deepEqual(
-    store.migrations.slice(-7).map(migration => migration.version),
+    store.migrations.slice(-8).map(migration => migration.version),
     allocated.map(allocation => allocation.version),
     'the allocator book and controller migration journal use the same versions',
   )

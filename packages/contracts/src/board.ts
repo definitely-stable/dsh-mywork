@@ -295,6 +295,8 @@ export interface BoardMoves {
   readonly rezoneTargets: Readonly<Record<TaskState, readonly RezoneTarget[]>>
   /** Targets a move into needs a reason for. */
   readonly reasonRequired: readonly RezoneTarget[]
+  /** The zone each target renders in, so a client builds `toZone` without a table of its own. */
+  readonly targetZones: Readonly<Record<RezoneTarget, BoardZone>>
 }
 
 /** Commands a card's controls issue, all of them real domain mutations. */

@@ -138,9 +138,10 @@ function routesOf(options) {
 
 const jsonBody = res => JSON.parse(res.body())
 
-test('two exact routes are produced, at the documented paths', () => {
+test('three exact routes are produced, at the documented paths', () => {
   const { routes, snapshot, events } = routesOf({ board: fakeBoard(), connection: fakeConnection(undefined) })
-  assert.equal(routes.length, 2)
+  assert.equal(routes.length, 3)
+  assert.equal(controller.BOARD_MOVES_PATH, '/api/mywork/v1/board/moves')
   assert.ok(routes.every(route => route.kind === 'exact' && typeof route.handler === 'function'))
   assert.equal(controller.BOARD_SNAPSHOT_PATH, SNAPSHOT_PATH)
   assert.equal(controller.BOARD_EVENTS_PATH, EVENTS_PATH)

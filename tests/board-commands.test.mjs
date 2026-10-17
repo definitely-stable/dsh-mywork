@@ -1,0 +1,240 @@
+/**
+ * The board's command service (B-14): compare-and-set on the zone revision,
+ * idempotency by `operationId`, the graph moved before the placement, per-move
+ * outcomes for a batch, and no move on a board that is not current.
+ *
+ * Real store, real migrations, real resolver; the task graph is an in-memory
+ * one whose transitions run the domain's own state machine.
+ */
+
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { contracts } from './lib/fixtures.mjs'
+import { boardOver, dropOf, memoryGraph, openState, task, tempDir, zoneIds } from './lib/board-state.mjs'
+
+/** A fresh board over a fresh database. */
+async function harness(tasks) {
+  const state = await openState(tempDir())
+  const graph = memoryGraph(tasks)
+  const wired = boardOver({ store: state.store, graph })
+  return {
+    ...wired,
+    graph,
+    state,
+    placementRows: () => state.store.transaction(tx => tx.all('SELECT task_id, zone, exact_state, order_key, reason FROM board_placement ORDER BY task_id')),
+    close() {
+      wired.board.stop()
+      state.close()
+    },
+  }
+}
+
+test('B-14 (а): two moves decided against the same zone revision leave exactly one winner', async () => {
+  const h = await harness([task('T-1'), task('T-2'), task('T-3')])
+  try {
+    const seen = await h.board.fresh()
+    const [first, second] = await Promise.all([
+      h.commands.move(dropOf(seen, 'T-3', { beforeTaskId: 'T-1' })),
+      h.commands.move(dropOf(seen, 'T-2', { beforeTaskId: 'T-1' })),
+    ])
+    assert.equal(first.ok, true, first.ok ? '' : first.error.message)
+    assert.equal(second.ok, false)
+    assert.equal(second.error.code, 'STALE_COLUMN_REVISION')
+    const after = await h.board.fresh()
+    assert.deepEqual(zoneIds(after, 'ready'), ['T-3', 'T-1', 'T-2'], 'only the winner moved')
+    // The zone was written once: the winner's order, the others kept as they were.
+    const rows = h.placementRows()
+    assert.deepEqual(rows.map(row => row.task_id), ['T-1', 'T-2', 'T-3'])
+    assert.ok(rows.find(row => row.task_id === 'T-3').order_key < rows.find(row => row.task_id === 'T-1').order_key)
+  } finally {
+    h.close()
+  }
+})
+
+test('B-14 (б): a retry with the same operationId answers the first outcome and changes nothing', async () => {
+  const h = await harness([task('T-1'), task('T-2')])
+  try {
+    const seen = await h.board.fresh()
+    const drop = dropOf(seen, 'T-2', { beforeTaskId: 'T-1', operationId: 'op-retry' })
+    const first = await h.commands.move(drop)
+    assert.equal(first.ok, true)
+    assert.equal(first.value.replayed, false)
+    const revision = (await h.board.fresh()).zones.find(zone => zone.zone === 'ready').columnRevision
+    const again = await h.commands.move(drop)
+    assert.equal(again.ok, true)
+    assert.equal(again.value.replayed, true)
+    assert.deepEqual({ ...again.value, replayed: false }, { ...first.value })
+    const now = await h.board.fresh()
+    assert.equal(now.zones.find(zone => zone.zone === 'ready').columnRevision, revision, 'the zone revision did not move')
+    // The same key for another move is a reused key, never a retry.
+    const reused = await h.commands.move({ ...drop, beforeTaskId: undefined, afterTaskId: 'T-1' })
+    assert.equal(reused.ok, false)
+    assert.equal(reused.error.code, 'idempotency-key-reused')
+  } finally {
+    h.close()
+  }
+})
+
+test('B-14 (в): resolve → command → apply: the stored zone is the zone of the new state', async () => {
+  const h = await harness([task('T-1'), task('T-2', 'planned')])
+  try {
+    const seen = await h.board.fresh()
+    const moved = await h.commands.move(dropOf(seen, 'T-1', { toZone: 'blocked', reason: 'waiting on the API key' }))
+    assert.equal(moved.ok, true, moved.ok ? '' : moved.error.message)
+    assert.equal(moved.value.command, 'board.rezone')
+    assert.equal(moved.value.toState, 'blocked')
+    assert.deepEqual(h.graph.transitions, [{ id: 'T-1', to: 'blocked' }], 'the graph moved, with its own state machine')
+    const row = h.placementRows().find(entry => entry.task_id === 'T-1')
+    assert.equal(row.zone, contracts.ZONE_BY_STATE[row.exact_state])
+    assert.equal(row.zone, 'blocked')
+    const after = await h.board.fresh()
+    const card = after.zones.flatMap(zone => zone.cards).find(entry => entry.taskId === 'T-1')
+    assert.equal(card.exactState, 'blocked')
+    assert.equal(card.moveReason, 'waiting on the API key', 'the reason is shown while the state holds')
+  } finally {
+    h.close()
+  }
+})
+
+test('B-14 (г): a batch of N moves answers N outcomes, and one refusal does not undo the others', async () => {
+  const h = await harness([task('T-1'), task('T-2'), task('T-3'), task('T-4'), task('T-5')])
+  try {
+    let seen = await h.board.fresh()
+    const intents = [
+      dropOf(seen, 'T-1', { toZone: 'cancelled', reason: 'duplicate' }),
+      dropOf(seen, 'T-2', { toZone: 'in-progress' }),
+      dropOf(seen, 'T-3', { toZone: 'blocked', reason: 'waits' }),
+    ]
+    const outcomes = await h.commands.moveMany(intents)
+    assert.equal(outcomes.length, 3)
+    assert.equal(outcomes[0].ok, true)
+    assert.equal(outcomes[1].ok, false)
+    assert.equal(outcomes[1].error.code, 'ADMISSION_REQUIRED')
+    // All three were built against one snapshot; the first moved the ready
+    // zone, and that change is the batch's own, so the third still applies.
+    assert.equal(outcomes[2].ok, true, outcomes[2].ok ? '' : outcomes[2].error.message)
+    seen = await h.board.fresh()
+    const stateOf = id => seen.zones.flatMap(zone => zone.cards).find(card => card.taskId === id).exactState
+    assert.deepEqual(['T-1', 'T-2', 'T-3'].map(stateOf), ['cancelled', 'ready', 'blocked'])
+  } finally {
+    h.close()
+  }
+})
+
+test('B-34: a batch does not rebase over a zone somebody else changed in between', async () => {
+  const h = await harness([task('T-1'), task('T-2'), task('T-3')])
+  try {
+    const seen = await h.board.fresh()
+    // Another writer moves the ready zone before the batch runs.
+    const other = await h.commands.move(dropOf(seen, 'T-3', { beforeTaskId: 'T-1' }))
+    assert.equal(other.ok, true)
+    const outcomes = await h.commands.moveMany([
+      dropOf(seen, 'T-1', { toZone: 'blocked', reason: 'x' }),
+      dropOf(seen, 'T-2', { toZone: 'blocked', reason: 'y' }),
+    ])
+    assert.deepEqual(outcomes.map(outcome => (outcome.ok ? 'ok' : outcome.error.code)), ['STALE_COLUMN_REVISION', 'STALE_COLUMN_REVISION'])
+    assert.deepEqual(h.graph.transitions, [])
+  } finally {
+    h.close()
+  }
+})
+
+test('B-14 (д): a board that is not current refuses before anything is written', async () => {
+  const h = await harness([task('T-1')])
+  try {
+    const seen = await h.board.fresh()
+    h.graph.failList = Object.assign(new Error('bd is gone'), { code: 'BD_GONE' })
+    const refused = await h.commands.move(dropOf(seen, 'T-1', { toZone: 'blocked', reason: 'x' }))
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.code, 'ADAPTER_UNAVAILABLE')
+    assert.deepEqual(h.graph.transitions, [], 'the graph was not touched')
+    assert.deepEqual(h.placementRows(), [], 'no placement was written')
+  } finally {
+    h.close()
+  }
+})
+
+test('B-14: a task another writer moved first is stale, and the graph is not moved over it', async () => {
+  const h = await harness([task('T-1')])
+  try {
+    const seen = await h.board.fresh()
+    // The card the person sees is `ready`; meanwhile somebody blocked it.
+    h.graph.put(task('T-1', 'blocked', { revision: 2 }))
+    const refused = await h.commands.move(dropOf(seen, 'T-1', { toZone: 'cancelled', reason: 'x' }))
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.code, 'STALE_COLUMN_REVISION')
+    assert.deepEqual(h.graph.transitions, [])
+  } finally {
+    h.close()
+  }
+})
+
+test('B-14: a running card is reordered but never dragged out of its run', async () => {
+  const h = await harness([task('T-1', 'executing', { activeAttemptId: 'A-1' }), task('T-2', 'executing', { activeAttemptId: 'A-2' })])
+  try {
+    const seen = await h.board.fresh()
+    assert.deepEqual([...seen.moves.rezoneTargets.executing], [])
+    const out = await h.commands.move(dropOf(seen, 'T-2', { toZone: 'ready' }))
+    assert.equal(out.ok, false)
+    assert.equal(out.error.code, 'TASK_CONFLICT')
+    const reorder = await h.commands.move(dropOf(seen, 'T-2', { beforeTaskId: 'T-1' }))
+    assert.equal(reorder.ok, true, reorder.ok ? '' : reorder.error.message)
+    assert.deepEqual(zoneIds(await h.board.fresh(), 'in-progress'), ['T-2', 'T-1'])
+    assert.deepEqual(h.graph.transitions, [])
+  } finally {
+    h.close()
+  }
+})
+
+test('B-14: a reorder against neighbours that are no longer adjacent is stale', async () => {
+  const h = await harness([task('T-1'), task('T-2'), task('T-3')])
+  try {
+    const seen = await h.board.fresh()
+    const refused = await h.commands.move(dropOf(seen, 'T-3', { afterTaskId: 'T-2', beforeTaskId: 'T-1' }))
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.code, 'STALE_COLUMN_REVISION')
+  } finally {
+    h.close()
+  }
+})
+
+test('B-14: many reorders at one spot keep a total order, renumbering when the gap runs out', async () => {
+  const h = await harness([task('T-1'), task('T-2'), task('T-3')])
+  try {
+    // Shuttle T-3 to the front and back again many times: every move writes one
+    // key, and a gap that cannot be split is renumbered instead of colliding.
+    for (let round = 0; round < 40; round += 1) {
+      const seen = await h.board.fresh()
+      const ids = zoneIds(seen, 'ready')
+      const mover = ids[ids.length - 1]
+      const moved = await h.commands.move(dropOf(seen, mover, { beforeTaskId: ids[0] }))
+      assert.equal(moved.ok, true, moved.ok ? '' : moved.error.message)
+    }
+    const final = zoneIds(await h.board.fresh(), 'ready')
+    assert.equal(new Set(final).size, 3)
+    const keys = h.placementRows().map(row => row.order_key)
+    assert.equal(new Set(keys).size, 3, 'no two cards share a key')
+  } finally {
+    h.close()
+  }
+})
+
+test('B-14: without a store or a graph the service is unavailable and the snapshot is read-only', async () => {
+  const { controller, manualClock } = await import('./lib/board-state.mjs')
+  const graph = memoryGraph([task('T-1')])
+  const board = controller.createBoardReadService({ clock: manualClock(), epoch: 'e', resolveGraph: () => graph })
+  const commands = controller.createBoardCommandService({
+    board,
+    resolveGraph: () => graph,
+    persistence: () => undefined,
+    clock: manualClock(),
+  })
+  assert.equal(commands.available(), false)
+  const snapshot = await board.fresh()
+  assert.equal(snapshot.moves, undefined, 'no moves are offered by a board that cannot write')
+  const refused = await commands.move(dropOf(snapshot, 'T-1', { toZone: 'blocked', reason: 'x' }))
+  assert.equal(refused.ok, false)
+  assert.equal(refused.error.code, 'ADAPTER_UNAVAILABLE')
+  board.stop()
+})

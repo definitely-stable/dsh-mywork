@@ -35,6 +35,7 @@ import {
   type TaskGraphPort,
 } from '@dsh-mywork/contracts'
 import {
+  boardMoves,
   controllerInfo,
   controllerUptimeMs,
   initialControllerState,
@@ -56,7 +57,9 @@ import {
 } from './dsh-session.ts'
 import { createAttemptRunCheckpointStore, createAttemptRunPort, type AttemptRunCheckpointStore } from './attempt-run.ts'
 import { createMyWorkApplication } from './app.ts'
+import { createBoardCommandService, type BoardCommandService } from './board-commands.ts'
 import { BOARD_FRESH_MS, createBoardReadService } from './board-read.ts'
+import { createBoardPersistence, type BoardPersistence, type BoardStoreBackend } from './board-store.ts'
 import { createBoardRouteSet, type BoardRouteConnection, type BoardWebRoute } from './web-routes.ts'
 
 /** The composition root and the database schema it owns, as this package's surface. */
@@ -463,13 +466,38 @@ export {
   type BoardTimers,
 } from './board-read.ts'
 export {
+  BOARD_PROJECTION_ALLOCATION_KEY,
+  BOARD_PROJECTION_SCHEMA_NAME,
+  BOARD_TABLES,
+  createBoardProjectionMigration,
+} from './board-schema.ts'
+export {
+  createBoardPersistence,
+  type BoardOperationRecord,
+  type BoardPersistence,
+  type BoardPlacementRow,
+  type BoardStoreBackend,
+  type BoardViewRecord,
+} from './board-store.ts'
+export {
+  createBoardCommandService,
+  parseDropIntent,
+  type BoardCommandBoard,
+  type BoardCommandOptions,
+  type BoardCommandService,
+  type BoardMoveOutcome,
+  type BoardMoveRefusal,
+} from './board-commands.ts'
+export {
   BOARD_EVENTS_PATH,
   BOARD_HEARTBEAT_MS,
   BOARD_MAX_STREAMS,
+  BOARD_MOVES_PATH,
   BOARD_SNAPSHOT_PATH,
   BOARD_SSE_RETRY_MS,
   createBoardRouteSet,
   createBoardRoutes,
+  type BoardRouteCommands,
   type BoardRouteConnection,
   type BoardRouteSet,
   type BoardRouteService,
@@ -629,21 +657,30 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     mode: 'embedded',
     ...(agentLiveness === undefined ? {} : { agentLiveness }),
   })
-  // The read-only board (ADR-029). It resolves the task graph on every read and
-  // keeps nothing of its own, so building it touches no store and no adapter.
+  // The board (ADR-029, B-12/B-14). It resolves the task graph and the MyWork
+  // store on every read — both arrive after this point (the store opens in
+  // `app.start()`, the adapter may mount later) — so building it touches
+  // neither. The resolved adapter, never `app`'s forwarding proxy: a proxy
+  // answers a function for every property, which would make the optional
+  // `list` probe vacuously true. A refusal (no taskgraph adapter) is
+  // `undefined`, which the board reports as `unavailable`, not as no work.
+  const resolveGraph = (): TaskGraphPort | undefined => {
+    const resolved = adapters.resolve<TaskGraphPort>('taskgraph')
+    return resolved.ok ? resolved.adapter : undefined
+  }
+  const persistence = boardPersistenceOf(() => app.store)
+  // Moves are offered only while both halves of a write exist; the read service
+  // asks on every projection, so a store that opens later turns them on.
+  let commands: BoardCommandService | undefined
   const board = createBoardReadService({
     clock,
     epoch: clock.now().toString(36),
     freshMs: BOARD_FRESH_MS,
-    // The resolved adapter, never `app`'s forwarding proxy: a proxy answers a
-    // function for every property, which would make the optional `list` probe
-    // vacuously true. A refusal (no taskgraph adapter) is `undefined`, which the
-    // board reports as `unavailable` rather than as an empty workspace.
-    resolveGraph: () => {
-      const resolved = adapters.resolve<TaskGraphPort>('taskgraph')
-      return resolved.ok ? resolved.adapter : undefined
-    },
+    resolveGraph,
+    persistence,
+    moves: () => (commands?.available() === true ? boardMoves() : undefined),
   })
+  commands = createBoardCommandService({ board, resolveGraph, persistence, clock })
   // One effect, one owner: the snapshot service settles first, then the
   // application takes the subsystems, the stores, and the registrations down.
   // Two separate effects would let one half of the row outlive the other.
@@ -659,7 +696,7 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     },
     'mywork controller shutdown',
   )
-  mountBoardRoutes(ctx, board)
+  mountBoardRoutes(ctx, board, commands)
   // §29/§36: the DSH LLM registry becomes a port the policy can negotiate, and it
   // is registered **before** the application starts: §16.1 observes the catalog
   // before arming the scheduler, so a registry mounted afterwards would leave the
@@ -693,15 +730,20 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
  * leaving half the surface mounted.
  * @param ctx - the plugin's host context.
  * @param board - the board the routes serve.
+ * @param commands - the moves the write route applies.
  */
-function mountBoardRoutes(ctx: Context, board: ReturnType<typeof createBoardReadService>): void {
+function mountBoardRoutes(
+  ctx: Context,
+  board: ReturnType<typeof createBoardReadService>,
+  commands: BoardCommandService,
+): void {
   void ctx.inject(['webServer', 'connection'], web => {
     const platform = web as unknown as {
       readonly webServer: { register(route: BoardWebRoute): () => void }
       readonly connection: BoardRouteConnection
     }
     web.effect(() => {
-      const set = createBoardRouteSet({ board, connection: platform.connection })
+      const set = createBoardRouteSet({ board, connection: platform.connection, commands })
       const disposers: Array<() => void> = []
       try {
         for (const route of set.routes) {
@@ -720,6 +762,24 @@ function mountBoardRoutes(ctx: Context, board: ReturnType<typeof createBoardRead
       }
     }, 'mywork: board routes')
   })
+}
+
+/**
+ * The board's persistence over whichever store is open now.
+ *
+ * One persistence per store instance, so the read service's "epoch read once
+ * per persistence" holds across reads; `undefined` while no store is open (before
+ * `app.start()`, after `app.stop()`), which reads as "no tables".
+ * @param current - the open store, if any.
+ */
+function boardPersistenceOf(current: () => BoardStoreBackend | undefined): () => BoardPersistence | undefined {
+  let cached: { readonly store: BoardStoreBackend; readonly persistence: BoardPersistence } | undefined
+  return () => {
+    const store = current()
+    if (store === undefined) return undefined
+    if (cached === undefined || cached.store !== store) cached = { store, persistence: createBoardPersistence(store) }
+    return cached.persistence
+  }
 }
 
 /**

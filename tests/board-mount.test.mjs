@@ -31,6 +31,7 @@ const { Context } = await import('@deepseek-ai/cordis')
 
 const SNAPSHOT_PATH = '/api/mywork/v1/board/snapshot'
 const EVENTS_PATH = '/api/mywork/v1/events'
+const MOVES_PATH = '/api/mywork/v1/board/moves'
 
 /** A web server that records registrations and hands back disposers. */
 function fakeWebServer() {
@@ -133,13 +134,16 @@ test('the controller mounts and unloads on a bare Cordis context, registering no
   assert.equal(ctx.get('myworkController'), undefined)
 })
 
-test('with webServer and connection present, both routes are registered and unload removes them', async () => {
+test('with webServer and connection present, the three routes are registered and unload removes them', async () => {
   const web = fakeWebServer()
   const { fiber } = await mount({ web, connection: fakeConnection(undefined) })
-  assert.deepEqual([...web.routes.keys()].sort(), [`exact ${SNAPSHOT_PATH}`, `exact ${EVENTS_PATH}`].sort())
+  assert.deepEqual(
+    [...web.routes.keys()].sort(),
+    [`exact ${SNAPSHOT_PATH}`, `exact ${EVENTS_PATH}`, `exact ${MOVES_PATH}`].sort(),
+  )
   await fiber.dispose()
   assert.equal(web.routes.size, 0, 'unloading the controller removes its routes')
-  assert.equal(web.disposed, 2)
+  assert.equal(web.disposed, 3)
 })
 
 test('routes follow the services: they appear when the platform arrives later', async () => {
@@ -153,7 +157,7 @@ test('routes follow the services: they appear when the platform arrives later', 
     },
   })
   await provider.await()
-  assert.equal(web.routes.size, 2)
+  assert.equal(web.routes.size, 3)
   await provider.dispose()
   assert.equal(web.routes.size, 0)
   await fiber.dispose()

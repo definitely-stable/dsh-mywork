@@ -197,6 +197,11 @@ import {
 import type { ControllerHeartbeat } from './heartbeat.ts'
 import { createMigrationAllocator, type AllocationAdoption, type MigrationAllocator } from './migration-allocator.ts'
 import {
+  BOARD_PROJECTION_ALLOCATION_KEY,
+  BOARD_PROJECTION_SCHEMA_NAME,
+  createBoardProjectionMigration,
+} from './board-schema.ts'
+import {
   createControllerRuntime,
   type ControllerRuntime,
   type ControllerStartupEntry,
@@ -295,6 +300,15 @@ const ALLOCATED_MIGRATIONS: readonly {
     key: INTEGRATION_ALLOCATION_KEY,
     journalName: INTEGRATION_SCHEMA_NAME,
     create: (version: number) => createIntegrationMigration(version),
+  }),
+  // The board's own tables (B-12): placements, revisions and accepted moves. It
+  // is last because it is the newest: one number per schema, from the same
+  // book, in this order — so every database this build already numbered keeps
+  // its versions and gains this one on open.
+  Object.freeze({
+    key: BOARD_PROJECTION_ALLOCATION_KEY,
+    journalName: BOARD_PROJECTION_SCHEMA_NAME,
+    create: (version: number) => createBoardProjectionMigration(version),
   }),
 ])
 

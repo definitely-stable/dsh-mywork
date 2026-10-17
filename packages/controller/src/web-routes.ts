@@ -9,9 +9,12 @@
  * applies Connection's Host/Origin and browser-token rules and answers `401`,
  * `403` or nothing, so MyWork carries no second copy of the loopback logic.
  *
- * Both routes are read-only (`GET`, plus `HEAD` for the snapshot), and every
- * response is `cache-control: no-store`: a board is live data and a cached copy
- * is a stale board. The module imports only Node's `http` *types*; the platform
+ * Two routes read (`GET`, plus `HEAD` for the snapshot) and one writes
+ * (`POST …/moves`, B-19); every response is `cache-control: no-store`: a board
+ * is live data and a cached copy is a stale board. The write route checks its
+ * envelope after the fence and before the board: `415` for a body that is not
+ * JSON, `413` past {@link API_BODY_MAX_BYTES}, `400 idempotency-key-required`
+ * for a request without an `operationId` — none of them reads any state. The module imports only Node's `http` *types*; the platform
  * services arrive through structural interfaces, so the controller still builds
  * and mounts without them (they are not a dependency, they are an opportunity).
  *
@@ -20,13 +23,25 @@
  * - `GET /api/mywork/v1/board/snapshot` → `{ ok: true, value: BoardSnapshot }`.
  * - `GET /api/mywork/v1/events` → `text/event-stream`; each event is
  *   `id: <cursor>` + `data: <BoardEventFrame json>`. A frame never carries cards.
+ * - `POST /api/mywork/v1/board/moves` with a `BoardMoveRequest` → `200 { ok:
+ *   true, value: BoardMoveResult }` for one drop, `200 { ok: true, value: {
+ *   results } }` for a batch (one outcome per drop, B-34); a refused single
+ *   drop is `409` (`503` when the board cannot write) with the domain's code.
  * - any failure → `{ ok: false, error: { code, message } }` with a stable `code`
  *   and a message that names no path, stack or secret.
  * @module
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { BoardEventFrame, BoardSnapshot } from '@dsh-mywork/contracts'
+import {
+  API_BODY_MAX_BYTES,
+  API_OPERATION_ID_MAX_LENGTH,
+  BOARD_MOVE_BATCH_MAX,
+  type BoardEventFrame,
+  type BoardSnapshot,
+  type DropIntent,
+} from '@dsh-mywork/contracts'
+import { parseDropIntent, type BoardMoveOutcome } from './board-commands.ts'
 import type { BoardTimers } from './board-read.ts'
 
 /** Path of the snapshot route. The page is served with `<base href="./">`, so clients drop the leading slash. */
@@ -34,6 +49,9 @@ export const BOARD_SNAPSHOT_PATH = '/api/mywork/v1/board/snapshot'
 
 /** Path of the event-stream route. */
 export const BOARD_EVENTS_PATH = '/api/mywork/v1/events'
+
+/** Path of the move route (B-19). */
+export const BOARD_MOVES_PATH = '/api/mywork/v1/board/moves'
 
 /** Interval of the SSE keep-alive comment. */
 export const BOARD_HEARTBEAT_MS = 15_000
@@ -49,6 +67,16 @@ export interface BoardRouteService {
   current(): BoardEventFrame | undefined
   /** See `BoardReadService.subscribe`. */
   subscribe(listener: (frame: BoardEventFrame) => void, onEnd?: () => void): () => void
+}
+
+/** The slice of the command service the move route uses. */
+export interface BoardRouteCommands {
+  /** Whether the board can write right now. */
+  available(): boolean
+  /** See `BoardCommandService.move`. */
+  move(intent: DropIntent): Promise<BoardMoveOutcome>
+  /** See `BoardCommandService.moveMany`. */
+  moveMany(intents: readonly DropIntent[]): Promise<readonly BoardMoveOutcome[]>
 }
 
 /**
@@ -89,22 +117,38 @@ export interface BoardRoutesOptions {
   readonly timers?: BoardTimers
   /** Most event streams open at once; default {@link BOARD_MAX_STREAMS}. */
   readonly maxStreams?: number
+  /** The moves; absent means the board is read-only and the move route answers `503`. */
+  readonly commands?: BoardRouteCommands
 }
 
 /** Default cap on simultaneously open event streams. */
 export const BOARD_MAX_STREAMS = 32
 
 /** Stable error codes of the routes' failure envelope. */
-type BoardRouteErrorCode = 'method-not-allowed' | 'unauthorized' | 'forbidden' | 'unavailable' | 'busy' | 'internal'
+type BoardRouteErrorCode =
+  | 'method-not-allowed'
+  | 'unauthorized'
+  | 'forbidden'
+  | 'unavailable'
+  | 'busy'
+  | 'internal'
+  | 'unsupported-media-type'
+  | 'payload-too-large'
+  | 'invalid-request'
+  | 'idempotency-key-required'
 
 /** Plain messages, so no failure ever echoes a path, a header or a stack. */
 const MESSAGES: Readonly<Record<BoardRouteErrorCode, string>> = Object.freeze({
   'method-not-allowed': 'this route only answers GET',
   unauthorized: 'the request is not authenticated',
   forbidden: 'the request is not allowed',
-  unavailable: 'the board cannot authenticate requests right now',
+  unavailable: 'the board cannot serve this request right now',
   busy: 'too many board streams are open',
   internal: 'the board could not be read',
+  'unsupported-media-type': 'the body must be application/json',
+  'payload-too-large': 'the body is larger than the board accepts',
+  'invalid-request': 'the body is not a move request',
+  'idempotency-key-required': 'a move needs an operationId',
 })
 
 /** The platform timers; the interval is unref'd so an open stream never pins the process. */
@@ -147,6 +191,37 @@ function sendFailure(
   headOnly = false,
 ): void {
   sendJson(res, status, { ok: false, error: { code, message: MESSAGES[code] } }, extra, headOnly)
+}
+
+/** Why a body could not be read. */
+type BodyFailure = 'payload-too-large' | 'invalid-request'
+
+/**
+ * Read a request body up to `limit` bytes. A declared length past the limit is
+ * refused before a byte is read; a stream that grows past it is cut off.
+ */
+async function readBody(req: IncomingMessage, limit: number): Promise<string | BodyFailure> {
+  const declared = Number(headerOf(req, 'content-length') ?? Number.NaN)
+  if (Number.isFinite(declared) && declared > limit) return 'payload-too-large'
+  const chunks: Buffer[] = []
+  let size = 0
+  try {
+    for await (const chunk of req as AsyncIterable<Buffer | string>) {
+      const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+      size += buffer.length
+      if (size > limit) return 'payload-too-large'
+      chunks.push(buffer)
+    }
+  } catch {
+    return 'invalid-request'
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+/** HTTP status of a refused move. */
+function statusOf(outcome: BoardMoveOutcome): number {
+  if (outcome.ok) return 200
+  return outcome.error.code === 'ADAPTER_UNAVAILABLE' ? 503 : 409
 }
 
 /** Header value as a single string. */
@@ -221,7 +296,7 @@ export function createBoardRoutes(options: BoardRoutesOptions): readonly BoardWe
 
 /** The routes plus the handle that ends every stream they hold open. */
 export interface BoardRouteSet {
-  /** The two routes, for `webServer.register`. */
+  /** The routes, for `webServer.register`. */
   readonly routes: readonly BoardWebRoute[]
   /**
    * End every open event stream now. Unregistering a route only removes it from
@@ -355,8 +430,89 @@ export function createBoardRouteSet(options: BoardRoutesOptions): BoardRouteSet 
     },
   })
 
+  const moves: BoardWebRoute = Object.freeze({
+    kind: 'exact',
+    path: BOARD_MOVES_PATH,
+    async handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+      if (req.method !== 'POST') {
+        sendFailure(res, 405, 'method-not-allowed', { allow: 'POST' })
+        return
+      }
+      if (!passesFence(connection, req, res, false)) return
+      const type = (headerOf(req, 'content-type') ?? '').split(';')[0]?.trim().toLowerCase()
+      if (type !== 'application/json') {
+        sendFailure(res, 415, 'unsupported-media-type')
+        return
+      }
+      const text = await readBody(req, API_BODY_MAX_BYTES)
+      if (text === 'payload-too-large' || text === 'invalid-request') {
+        sendFailure(res, text === 'payload-too-large' ? 413 : 400, text, text === 'payload-too-large' ? { connection: 'close' } : {})
+        return
+      }
+      let body: unknown
+      try {
+        body = JSON.parse(text)
+      } catch {
+        sendFailure(res, 400, 'invalid-request')
+        return
+      }
+      if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+        sendFailure(res, 400, 'invalid-request')
+        return
+      }
+      const request = body as { operationId?: unknown; intent?: unknown; intents?: unknown }
+      const operationId = typeof request.operationId === 'string' ? request.operationId.trim() : ''
+      if (operationId === '') {
+        sendFailure(res, 400, 'idempotency-key-required')
+        return
+      }
+      if (operationId.length > API_OPERATION_ID_MAX_LENGTH) {
+        sendFailure(res, 400, 'invalid-request')
+        return
+      }
+      // One drop or a batch, never both. A drop without its own key takes the
+      // request's; a batch member takes `<request key>:<index>`, so a retried
+      // batch replays member by member.
+      const single = request.intent !== undefined
+      const raw = single ? [request.intent] : request.intents
+      if (single === (request.intents !== undefined) || !Array.isArray(raw) || raw.length === 0 || raw.length > BOARD_MOVE_BATCH_MAX) {
+        sendFailure(res, 400, 'invalid-request')
+        return
+      }
+      const intents: DropIntent[] = []
+      for (const [index, item] of raw.entries()) {
+        const keyed = item !== null && typeof item === 'object' && !Array.isArray(item) && (item as { operationId?: unknown }).operationId === undefined
+          ? { ...(item as object), operationId: single ? operationId : `${operationId}:${String(index)}` }
+          : item
+        const intent = parseDropIntent(keyed)
+        if (intent === undefined) {
+          sendFailure(res, 400, 'invalid-request')
+          return
+        }
+        intents.push(intent)
+      }
+      const commands = options.commands
+      if (commands === undefined || !commands.available()) {
+        sendFailure(res, 503, 'unavailable')
+        return
+      }
+      try {
+        if (single) {
+          const [intent] = intents
+          const outcome = await commands.move(intent as DropIntent)
+          sendJson(res, statusOf(outcome), outcome)
+          return
+        }
+        const results = await commands.moveMany(intents)
+        sendJson(res, 200, { ok: true, value: { results } })
+      } catch {
+        sendFailure(res, 500, 'internal')
+      }
+    },
+  })
+
   return Object.freeze({
-    routes: Object.freeze([snapshot, events]),
+    routes: Object.freeze([snapshot, events, moves]),
     closeAll(): void {
       for (const end of [...open]) end()
     },
