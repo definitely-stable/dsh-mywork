@@ -15,6 +15,10 @@
  *
  * The layout follows the panel's width through a container query, with the
  * thresholds of `board/layout.ts`.
+ *
+ * Moves (B-34, B-35) add one visual rule: while a card is dragged, a lane the
+ * server allows is outlined in its own tone and every other lane recedes and
+ * says why. The drag never lights a target the server would refuse.
  * @module
  */
 
@@ -49,6 +53,9 @@ export const BOARD_CSS = `
   --mw-danger: var(--dsw-alias-state-error-primary, crimson);
   --mw-idle: var(--dsw-alias-state-idle-primary, gray);
   --mw-link: var(--dsw-alias-link, LinkText);
+  --mw-primary-fill: var(--dsw-alias-button-primary-fill, CanvasText);
+  --mw-primary-hover: var(--dsw-alias-button-primary-hover, color-mix(in oklab, CanvasText 82%, Canvas));
+  --mw-on-primary: var(--dsw-alias-label-primary-inverted, Canvas);
   --mw-focus-width: var(--dsw-focus-ring-width, 2px);
   --mw-focus-color: var(--dsw-focus-ring-color, var(--mw-accent));
   --mw-radius-sm: var(--dsw-radius-sm, 8px);
@@ -197,6 +204,35 @@ export const BOARD_CSS = `
 }
 .mw-button:hover { background: var(--mw-hover); }
 .mw-button:active { background: var(--mw-pressed); }
+.mw-button[disabled] { cursor: default; opacity: .45; background: var(--mw-surface); }
+.mw-button-primary { border-color: transparent; background: var(--mw-primary-fill); color: var(--mw-on-primary); }
+.mw-button-primary:hover { background: var(--mw-primary-hover); }
+.mw-icon-button {
+  all: unset;
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--mw-radius-sm);
+  color: var(--mw-text-3);
+}
+.mw-icon-button:hover { background: var(--mw-hover); color: var(--mw-text); }
+
+/* ---- the move answer ------------------------------------------------- */
+.mw-notice {
+  flex: none;
+  margin: 12px 24px 0;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 14px;
+  border-radius: var(--mw-radius-md);
+  border: 0.5px solid color-mix(in oklab, var(--mw-tone) 45%, var(--mw-line-1));
+  background: color-mix(in oklab, var(--mw-tone) 9%, var(--mw-surface));
+  animation: mw-rise var(--mw-normal) var(--mw-ease);
+}
 
 /* ---- lanes ----------------------------------------------------------- */
 .mw-lanes {
@@ -348,6 +384,114 @@ export const BOARD_CSS = `
 .mw-details dt { color: var(--mw-text-3); }
 .mw-details dd { margin: 0; overflow-wrap: anywhere; }
 
+/* ---- moves: drag, drop targets, the sheet ----------------------------- */
+[data-mw-board] { position: relative; }
+.mw-card[draggable="true"] { cursor: grab; }
+.mw-card[draggable="true"]:active { cursor: grabbing; }
+.mw-card-tools { display: inline-flex; align-items: center; gap: 4px; }
+.mw-card-move { opacity: 0; transition: opacity var(--mw-fast) var(--mw-ease); }
+.mw-card:hover .mw-card-move, .mw-card:focus-within .mw-card-move, .mw-card-move:focus-visible { opacity: 1; }
+@media (hover: none) { .mw-card-move { opacity: 1; } }
+.mw-card[data-mw-dragging] { opacity: .4; transform: scale(.98); box-shadow: none; }
+.mw-card[data-mw-pending] { opacity: .65; }
+.mw-card[data-mw-pending]::after {
+  content: "";
+  position: absolute;
+  inset: auto 12px 0;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--mw-accent), transparent);
+  background-size: 40% 100%;
+  background-repeat: no-repeat;
+  animation: mw-scan 1.1s var(--mw-ease) infinite;
+}
+.mw-card[data-mw-drop="home"], .mw-card[data-mw-drop="legal"] { box-shadow: 0 -3px 0 -1px var(--mw-accent), var(--mw-shadow); }
+.mw-move-reason {
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: var(--mw-radius-sm);
+  background: color-mix(in oklab, var(--mw-tone) 7%, transparent);
+  color: var(--mw-text-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.mw-move-reason-label { margin-right: 6px; color: var(--mw-text-3); font-weight: 600; }
+
+.mw-lane { transition: opacity var(--mw-normal) var(--mw-ease), box-shadow var(--mw-normal) var(--mw-ease), background var(--mw-normal) var(--mw-ease); }
+.mw-lane[data-mw-drop="legal"] {
+  background: color-mix(in oklab, var(--mw-tone) 11%, var(--mw-fill-quiet));
+  box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--mw-tone) 70%, transparent);
+}
+.mw-lane[data-mw-drop="home"] { box-shadow: inset 0 0 0 1px var(--mw-line-2); }
+.mw-lane[data-mw-drop="refused"] { opacity: .46; }
+.mw-lane[data-mw-drop="refused"] .mw-card { pointer-events: none; }
+.mw-drop-note {
+  grid-column: 1 / -1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 560;
+  color: var(--mw-text-2);
+  animation: mw-rise var(--mw-fast) var(--mw-ease);
+}
+.mw-lane[data-mw-drop="legal"] .mw-drop-note { color: color-mix(in oklab, var(--mw-tone) 75%, var(--mw-text)); }
+
+.mw-sheet {
+  position: absolute;
+  right: 24px;
+  bottom: 24px;
+  z-index: 5;
+  width: min(360px, calc(100% - 32px));
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--mw-radius-lg);
+  background: var(--mw-surface-raised);
+  border: 0.5px solid var(--mw-line-2);
+  box-shadow: var(--mw-shadow-lift);
+  animation: mw-rise var(--mw-normal) var(--mw-ease);
+}
+.mw-sheet-head { display: grid; gap: 3px; }
+.mw-sheet-kicker { display: inline-flex; align-items: center; gap: 6px; color: var(--mw-text-3); font-size: 11.5px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; }
+.mw-sheet-title { margin: 0; font-size: 14px; font-weight: 620; overflow-wrap: anywhere; }
+.mw-sheet-targets { display: grid; gap: 4px; }
+.mw-target {
+  all: unset;
+  cursor: pointer;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 8px 10px;
+  border-radius: var(--mw-radius-sm);
+  border: 0.5px solid var(--mw-line-1);
+}
+.mw-target:hover { background: color-mix(in oklab, var(--mw-tone) 9%, transparent); border-color: color-mix(in oklab, var(--mw-tone) 45%, var(--mw-line-1)); }
+.mw-target .mw-chip-dot { background: var(--mw-tone); }
+.mw-target-state { font-weight: 600; }
+.mw-target-lane { color: var(--mw-text-3); font-size: 12px; }
+.mw-target-note { grid-column: 2 / -1; color: var(--mw-warn-text); font-size: 11.5px; }
+.mw-sheet-target { margin: 0; display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+.mw-sheet-target .mw-chip-dot { background: var(--mw-tone); }
+.mw-sheet-label { font-size: 12px; color: var(--mw-text-2); font-weight: 550; }
+.mw-reason {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 72px;
+  resize: vertical;
+  padding: 8px 10px;
+  border-radius: var(--mw-radius-sm);
+  border: 0.5px solid var(--mw-line-2);
+  background: var(--mw-surface);
+  color: var(--mw-text);
+  font: inherit;
+}
+.mw-reason:focus-visible { outline: var(--mw-focus-width) solid var(--mw-focus-color); outline-offset: 1px; }
+.mw-sheet-order { display: flex; gap: 6px; }
+.mw-sheet-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.mw-sheet-empty { margin: 0; color: var(--mw-text-2); font-size: 12.5px; }
+
 /* ---- whole-board states ---------------------------------------------- */
 .mw-state {
   flex: 1 1 auto;
@@ -381,6 +525,8 @@ export const BOARD_CSS = `
   .mw-head { padding: 16px 16px 12px; }
   .mw-banner { margin: 12px 16px 0; grid-template-columns: auto 1fr; }
   .mw-banner .mw-button { grid-column: 2; justify-self: start; }
+  .mw-notice { margin: 12px 16px 0; }
+  .mw-sheet { left: 16px; right: 16px; bottom: 16px; width: auto; }
   .mw-lanes { grid-auto-flow: row; grid-auto-columns: auto; grid-auto-rows: max-content; grid-template-columns: minmax(0, 1fr); padding: 12px 16px 20px; }
   .mw-lane-head { position: static; }
   .mw-rail { flex-direction: column; }
@@ -397,6 +543,7 @@ export const BOARD_CSS = `
 @keyframes mw-scan { 0% { background-position: -50% 0; } 100% { background-position: 150% 0; } }
 @keyframes mw-breathe { 0%, 100% { box-shadow: 0 0 0 3px color-mix(in oklab, var(--mw-tone) 22%, transparent); } 50% { box-shadow: 0 0 0 5px color-mix(in oklab, var(--mw-tone) 8%, transparent); } }
 @keyframes mw-shimmer { from { opacity: .55; } to { opacity: 1; } }
+@keyframes mw-rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
   [data-mw-panel] *, [data-mw-panel] *::before, [data-mw-panel] *::after {
     animation: none !important;
@@ -406,10 +553,13 @@ export const BOARD_CSS = `
 @media (prefers-contrast: more) {
   [data-mw-panel] { --mw-line-1: var(--mw-line-3); --mw-line-2: var(--mw-line-3); --mw-text-3: var(--mw-text-2); --mw-text-dim: var(--mw-text-2); }
   .mw-chip, .mw-lane-count { border: 1px solid var(--mw-tone); }
+  .mw-lane[data-mw-drop="legal"] { box-shadow: inset 0 0 0 2px var(--mw-tone); }
 }
 @media (forced-colors: active) {
   .mw-card, .mw-lane, .mw-banner, .mw-chip, .mw-seg { border: 1px solid CanvasText; }
   .mw-seg-bar, .mw-chip-dot, .mw-pulse, .mw-lane-head::before { background: Highlight; forced-color-adjust: none; }
   .mw-seg[aria-pressed="true"] { outline: 2px solid Highlight; }
+  .mw-lane[data-mw-drop="legal"] { outline: 2px dashed Highlight; }
+  .mw-sheet, .mw-notice, .mw-target { border: 1px solid CanvasText; }
 }
 `

@@ -9,8 +9,9 @@
  * @module
  */
 
-import type { NeedsAttentionReason, TaskState } from '@dsh-mywork/contracts'
+import type { NeedsAttentionReason, RezoneTarget, TaskState } from '@dsh-mywork/contracts'
 import type { BoardLane } from './board/lanes.ts'
+import type { DropRefusal } from './board/moves.ts'
 
 /** Locale namespace the dictionaries are registered under. */
 export const NS = 'dsh-mywork.web'
@@ -68,7 +69,36 @@ export interface Dictionary {
   readonly 'time.minutes': string
   readonly 'time.hours': string
   readonly 'time.days': string
+  readonly 'card.reason': string
+  readonly 'move.open': string
+  readonly 'move.hint': string
+  readonly 'move.title': string
+  readonly 'move.to': string
+  readonly 'move.reason': string
+  readonly 'move.cancel': string
+  readonly 'move.confirm': string
+  readonly 'move.none': string
+  readonly 'move.targets': string
+  readonly 'move.needsReason': string
+  readonly 'move.order': string
+  readonly 'move.up': string
+  readonly 'move.down': string
+  readonly 'notice.moved': string
+  readonly 'notice.refused': string
+  readonly 'notice.dismiss': string
 }
+
+/** Refusal codes the panel words (see `KNOWN_REFUSALS`), plus the catch-all. */
+export type RefusalCode =
+  | 'STALE_COLUMN_REVISION'
+  | 'STALE_REVISION'
+  | 'TASK_CONFLICT'
+  | 'ADMISSION_REQUIRED'
+  | 'TARGET_STATE_REQUIRED'
+  | 'REASON_REQUIRED'
+  | 'ADAPTER_UNAVAILABLE'
+  | 'offline'
+  | 'other'
 
 /** Every dictionary key. */
 export type DictionaryKey = keyof Dictionary
@@ -77,9 +107,12 @@ type LaneWords = Readonly<Record<`lane.${BoardLane}`, string>>
 type LaneHints = Readonly<Record<`lane.${BoardLane}.hint`, string>>
 type StateWords = Readonly<Record<`state.${TaskState}`, string>>
 type AttentionWords = Readonly<Record<`attention.${NeedsAttentionReason}`, string>>
+type DropWords = Readonly<Record<`drop.${DropRefusal}`, string>>
+type RefusalWords = Readonly<Record<`refusal.${RefusalCode}`, string>>
+type ReasonHints = Readonly<Record<`move.reason.${RezoneTarget}`, string>>
 
 /** The full word set of one language. */
-export type Words = Dictionary & LaneWords & LaneHints & StateWords & AttentionWords
+export type Words = Dictionary & LaneWords & LaneHints & StateWords & AttentionWords & DropWords & RefusalWords & ReasonHints
 
 /** Any key of {@link Words}. */
 export type WordKey = keyof Words
@@ -136,6 +169,40 @@ const en: Words = {
   'time.minutes': '{n} min ago',
   'time.hours': '{n} h ago',
   'time.days': '{n} d ago',
+  'card.reason': 'Why',
+  'move.open': 'Move “{title}”',
+  'move.hint': 'Move (M) · reorder with Alt+↑ / Alt+↓',
+  'move.title': 'Move card',
+  'move.to': 'To {state}',
+  'move.reason': 'Why is it moving?',
+  'move.reason.planned': 'What it waits for before it can start',
+  'move.reason.ready': 'Why it can start now',
+  'move.reason.blocked': 'What it is waiting on — another task, a decision, a key…',
+  'move.reason.cancelled': 'Why it is no longer needed',
+  'move.cancel': 'Cancel',
+  'move.confirm': 'Move',
+  'move.none': 'This card moves with its run, its review or its own command, not by hand. It can still be reordered.',
+  'move.targets': 'Where to',
+  'move.needsReason': 'needs a reason',
+  'move.order': 'Order in the lane',
+  'move.up': 'Move up',
+  'move.down': 'Move down',
+  'notice.moved': '“{title}” is now {state}',
+  'notice.refused': '“{title}” did not move',
+  'notice.dismiss': 'Dismiss',
+  'drop.read-only': 'This board is read-only: MyWork has no store or no task graph to write to.',
+  'drop.admission': 'Work is started from Ready by admission, never by dragging.',
+  'drop.locked': 'Its run, review or attention trigger moves this card.',
+  'drop.illegal': 'Not a move this card can make from its state.',
+  'refusal.STALE_COLUMN_REVISION': 'The board changed under you. It has been re-read — try again.',
+  'refusal.STALE_REVISION': 'The task changed in the task graph first. The board has been re-read.',
+  'refusal.TASK_CONFLICT': 'Not a move this task can make from its state.',
+  'refusal.ADMISSION_REQUIRED': 'Work is started from Ready by admission, never by dragging.',
+  'refusal.TARGET_STATE_REQUIRED': 'This lane holds more than one state — choose which one.',
+  'refusal.REASON_REQUIRED': 'This move needs a reason.',
+  'refusal.ADAPTER_UNAVAILABLE': 'The board cannot write right now: the task graph or MyWork’s store is not available.',
+  'refusal.offline': 'MyWork did not answer. Nothing was moved.',
+  'refusal.other': 'The move was refused.',
   'lane.queue': 'Queue',
   'lane.ready': 'Ready',
   'lane.active': 'In progress',
@@ -230,6 +297,40 @@ const ru: Words = {
   'time.minutes': '{n} мин назад',
   'time.hours': '{n} ч назад',
   'time.days': '{n} дн назад',
+  'card.reason': 'Почему',
+  'move.open': 'Переместить «{title}»',
+  'move.hint': 'Переместить (M) · порядок — Alt+↑ / Alt+↓',
+  'move.title': 'Перемещение карточки',
+  'move.to': 'В «{state}»',
+  'move.reason': 'Почему карточка переезжает?',
+  'move.reason.planned': 'Чего она ждёт, прежде чем можно начать',
+  'move.reason.ready': 'Почему её уже можно начинать',
+  'move.reason.blocked': 'Чего ждёт задача — другую задачу, решение, ключ…',
+  'move.reason.cancelled': 'Почему она больше не нужна',
+  'move.cancel': 'Отмена',
+  'move.confirm': 'Переместить',
+  'move.none': 'Эту карточку двигает её попытка, проверка или отдельная команда, а не перетаскивание. Порядок в полосе менять можно.',
+  'move.targets': 'Куда',
+  'move.needsReason': 'нужна причина',
+  'move.order': 'Порядок в полосе',
+  'move.up': 'Выше',
+  'move.down': 'Ниже',
+  'notice.moved': '«{title}» теперь в состоянии «{state}»',
+  'notice.refused': '«{title}» не перемещена',
+  'notice.dismiss': 'Скрыть',
+  'drop.read-only': 'Доска только для чтения: у MyWork нет хранилища или графа задач для записи.',
+  'drop.admission': 'Работу запускает допуск из «Готово к старту», а не перетаскивание.',
+  'drop.locked': 'Эту карточку двигает её попытка, проверка или триггер внимания.',
+  'drop.illegal': 'Из её состояния так переместить нельзя.',
+  'refusal.STALE_COLUMN_REVISION': 'Доска успела измениться. Она перечитана — попробуйте ещё раз.',
+  'refusal.STALE_REVISION': 'Задача раньше изменилась в графе задач. Доска перечитана.',
+  'refusal.TASK_CONFLICT': 'Из её состояния так переместить нельзя.',
+  'refusal.ADMISSION_REQUIRED': 'Работу запускает допуск из «Готово к старту», а не перетаскивание.',
+  'refusal.TARGET_STATE_REQUIRED': 'В этой полосе несколько состояний — выберите одно.',
+  'refusal.REASON_REQUIRED': 'Для такого перемещения нужна причина.',
+  'refusal.ADAPTER_UNAVAILABLE': 'Доска сейчас не может записывать: граф задач или хранилище MyWork недоступны.',
+  'refusal.offline': 'MyWork не ответил. Ничего не перемещено.',
+  'refusal.other': 'Перемещение отклонено.',
   'lane.queue': 'Очередь',
   'lane.ready': 'Готово к старту',
   'lane.active': 'В работе',

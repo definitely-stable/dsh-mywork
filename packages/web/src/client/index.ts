@@ -18,6 +18,7 @@
 
 import { defineStore } from '@deepseek-ai/dsh-client-store'
 import { browserEnvironment, createBoardFeed, type BoardFeed } from './feed.ts'
+import { browserMovesEnvironment, createBoardMoves, type BoardMoves } from './moves.ts'
 import { DICTIONARIES, NS, staticTranslate, type Translate } from './locales.ts'
 import { BOARD_CSS, STYLE_TAG_ID } from './styles.ts'
 import { BoardGlyph, BoardPanel, MYWORK_PANEL_ID, type BoardViewState } from './view.ts'
@@ -128,7 +129,8 @@ function mountStyles(): () => void {
  * @param ctx - the client root context (services: slots, locale).
  */
 export function apply(ctx: ClientContext): void {
-  mountBoard(ctx, createBoardFeed(browserEnvironment()))
+  const feed = createBoardFeed(browserEnvironment())
+  mountBoard(ctx, feed, createBoardMoves(feed, browserMovesEnvironment()))
 }
 
 /**
@@ -137,8 +139,9 @@ export function apply(ctx: ClientContext): void {
  * no second parameter because Cordis passes the row config there.
  * @param ctx - the client root context.
  * @param feed - the data feed the page reads.
+ * @param moves - the moves the page sends; default: over `feed`, with the browser's facilities.
  */
-export function mountBoard(ctx: ClientContext, feed: BoardFeed): void {
+export function mountBoard(ctx: ClientContext, feed: BoardFeed, moves: BoardMoves = createBoardMoves(feed, browserMovesEnvironment())): void {
   const viewStore = createBoardViewStore()
 
   ctx.effect(mountStyles, 'mywork: stylesheet')
@@ -166,8 +169,11 @@ export function mountBoard(ctx: ClientContext, feed: BoardFeed): void {
     name: 'main',
     key: MYWORK_PANEL_ID,
     store: viewStore,
-    inject: () => ({ feed, t }),
+    inject: () => ({ feed, moves, t }),
   }, BoardPanel)), 'mywork: board page')
 
-  ctx.effect(() => () => feed.stop(), 'mywork: feed')
+  ctx.effect(() => () => {
+    moves.stop()
+    feed.stop()
+  }, 'mywork: feed')
 }
