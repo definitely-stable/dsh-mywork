@@ -396,9 +396,10 @@ test('an automatic actor cannot approve through the public queue path', async ()
 
 test('STALE_APPROVAL was added additively to the error dictionary', async () => {
   const codes = [...contracts.MYWORK_ERROR_CODES]
-  assert.equal(codes.length, CODES_BEFORE.length + 1, 'exactly one new code')
+  // Later cards append after it (the board's drop refusals, B-07), so the pin
+  // is "one code, right after the old ones", not "the last code".
   assert.deepEqual(codes.slice(0, CODES_BEFORE.length), CODES_BEFORE, 'the order of the existing codes is untouched')
-  assert.equal(codes.at(-1), 'STALE_APPROVAL')
+  assert.equal(codes[CODES_BEFORE.length], 'STALE_APPROVAL', 'exactly one new code, right after the old ones')
   assert.equal(codes.includes('STALE_APPROVAL'), true)
   assert.equal(CODES_BEFORE.includes('STALE_APPROVAL'), false, 'the code did not exist before this card')
 
