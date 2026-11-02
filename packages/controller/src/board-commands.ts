@@ -315,7 +315,6 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
         details: { timedOut: true },
       }))
     }, graphTimeoutMs)
-    timer.unref?.()
     work.then(value => {
       clearTimeout(timer)
       done(value)

@@ -7,7 +7,8 @@ pipeline этапов 0–4: durable state, planner/scheduler policies, worker, 
 gates, независимый review и integrator уже реализованы как отдельные runtime
 компоненты. Цепочка scheduler → worker → review → integrator проверяется на
 runtime-композиции; реальный запуск попыток включается явно через `attemptRuntime`.
-Транспорт данных для web-панели относится к следующему этапу.
+В этапе 5 уже реализованы snapshot/SSE доски, перенос карточек и сохранение их
+положения. Следующие команды оператора (B-37) остаются отдельным срезом.
 
 Ревью перед этапом 5 от 2026-10-15: [.work/plan-v0.3/evidence/pre-stage5-review-2026-10-15.md](.work/plan-v0.3/evidence/pre-stage5-review-2026-10-15.md).
 Там зафиксированы исправления, регрессионные проверки и оставшиеся границы

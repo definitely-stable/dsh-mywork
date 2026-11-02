@@ -197,6 +197,15 @@ function deliveryFake(options = {}) {
   }
 
   const sessionController = {
+    async inspect(sessionId) {
+      const saved = sessions.get(sessionId)
+      if (saved === undefined) throw dshFailure('session/not-found', 'missing session')
+      return { meta: { id: sessionId, cwd: saved.cwd, agentPreset: saved.preset }, events: [] }
+    },
+    async resolveAgent(sessionId) {
+      const agent = agentRegistry.get(sessionId)
+      return agent === undefined ? { error: dshFailure('session/not-found', 'missing session') } : { agent }
+    },
     async create(request) {
       record('session.create', {
         cwd: request.cwd,

@@ -161,6 +161,20 @@ function fakeDsh(options = {}) {
   }
 
   const sessionController = {
+    async inspect(sessionId) {
+      if (options.createFails !== undefined) throw options.createFails
+      const saved = sessions.get(sessionId)
+      if (saved === undefined) throw dshFailure('session/not-found', 'missing session')
+      return { meta: { id: sessionId, cwd: saved.cwd }, events: saved.preset === undefined ? [] : [
+        { type: 'agent-preset/selected', data: { agentPreset: saved.preset } },
+      ] }
+    },
+    async resolveAgent(sessionId) {
+      const saved = sessions.get(sessionId)
+      if (saved === undefined) return { error: dshFailure('session/not-found', 'missing session') }
+      if (options.liveAgents !== false) attached.add(sessionId)
+      return { agent: { session: { id: sessionId } } }
+    },
     async create(request) {
       record('session.create', { cwd: request.cwd, sessionId: request.sessionId, agentPreset: request.agentPreset })
       if (options.createFails !== undefined) throw options.createFails

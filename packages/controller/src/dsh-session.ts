@@ -7,8 +7,8 @@
  * published bundle keeps DSH out of its build graph, exactly as the model
  * catalog binding does:
  *
- * - `sessionController` owns sessions: `create` (fresh or idempotent adoption of
- *   an explicit identity), `list` (the roster, with `running`), `selectModel`
+ * - `sessionController` owns sessions: `create` (fresh), `inspect` and
+ *   `resolveAgent` (exact adoption), `list` (the roster, with `running`), `selectModel`
  *   (which returns the route the deployment *resolved*, not the one we asked
  *   for), `prompt`, `cancel`, and the `follow` stream that opens a session log.
  * - `agents` resolves a session id to the live agent a command needs.
@@ -192,7 +192,14 @@ export type DshFollowFrame = DshFollowSnapshot | DshFollowOtherFrame
  * or as a loud refusal rather than as a silent no-op.
  */
 export interface DshSessionController {
-  /** Create a session, or idempotently adopt the one `sessionId` names. */
+  /** Read an existing session without creating or activating it. */
+  inspect(sessionId: string, signal?: AbortSignal): Promise<{
+    readonly meta: { readonly id: string; readonly cwd?: string; readonly agentPreset?: string }
+    readonly events: readonly { readonly type: string; readonly data?: Readonly<Record<string, unknown>> }[]
+  }>
+  /** Activate the exact existing identity; never mint a replacement. */
+  resolveAgent(sessionId: string): Promise<{ readonly agent: DshAgent } | { readonly error: unknown }>
+  /** Create a conversation; DSH may replace a nonblank requested identity. */
   create(request: {
     readonly cwd?: string
     readonly sessionId?: string
@@ -486,6 +493,36 @@ export class DshSessionAdapter implements SessionPort {
     signal: AbortSignal | undefined,
   ): Promise<SessionDescription> {
     try {
+      if (request.sessionId !== undefined) {
+        const checkScope = (inspected: Awaited<ReturnType<DshSessionController['inspect']>>): string | undefined => {
+          let preset: unknown = inspected.meta.agentPreset
+          let cwd: unknown = inspected.meta.cwd
+          for (const event of inspected.events) {
+            if (event.type === 'agent-preset/selected') preset = event.data?.['agentPreset']
+            if (event.type === 'working-directory/change') cwd = event.data?.['cwd']
+          }
+          if (
+            inspected.meta.id !== request.sessionId
+            || inspected.meta.cwd !== request.workspacePath
+            || cwd !== request.workspacePath
+            || (request.agentPreset !== undefined && preset !== request.agentPreset)
+          ) {
+            throw new DshSessionRefusal('session-scope-mismatch', 'dsh-mywork: the saved session does not match the requested worktree or preset')
+          }
+          return typeof preset === 'string' ? preset : undefined
+        }
+        checkScope(await this.#api.controller.inspect(request.sessionId, signal))
+        refuseIfAborted(signal, 'adopting a session')
+        const resolved = await this.#api.controller.resolveAgent(request.sessionId)
+        refuseIfAborted(signal, 'adopting a session')
+        if ('error' in resolved) throw resolved.error
+        if (resolved.agent.session.id !== request.sessionId) {
+          throw new DshSessionRefusal('session-scope-mismatch', 'dsh-mywork: session adoption returned a different identity')
+        }
+        const preset = checkScope(await this.#api.controller.inspect(request.sessionId, signal))
+        refuseIfAborted(signal, 'adopting a session')
+        return { sessionId: request.sessionId, ...(preset === undefined ? {} : { agentPreset: preset }) }
+      }
       const created = await this.#api.controller.create({
         cwd: request.workspacePath,
         ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
@@ -497,6 +534,7 @@ export class DshSessionAdapter implements SessionPort {
       }
     } catch (error) {
       if (signal?.aborted === true) throw cancelled(`creating a session in "${request.workspacePath}"`)
+      if (error instanceof AdapterError) throw error
       throw mapDshFailure(error, `creating a session in "${request.workspacePath}"`)
     }
   }
@@ -886,7 +924,7 @@ export function mountDshRuntime(ctx: Context, adapters: MyWorkAdapters<undefined
   }
   if (!isSessionController(controller)) {
     ctx.logger?.warn?.(
-      `dsh-mywork: the DSH service "${DSH_SESSION_SERVICE}" does not answer create/list/selectModel/prompt/cancel/follow, so no session or agent-runtime adapter was registered`,
+      `dsh-mywork: the DSH service "${DSH_SESSION_SERVICE}" does not answer inspect/resolveAgent/create/list/selectModel/prompt/cancel/follow, so no session or agent-runtime adapter was registered`,
     )
     return false
   }
@@ -926,6 +964,8 @@ function isSessionController(value: unknown): value is DshSessionController {
   if (value === null || typeof value !== 'object') return false
   const candidate = value as Partial<Record<keyof DshSessionController, unknown>>
   return typeof candidate.create === 'function'
+    && typeof candidate.inspect === 'function'
+    && typeof candidate.resolveAgent === 'function'
     && typeof candidate.list === 'function'
     && typeof candidate.selectModel === 'function'
     && typeof candidate.prompt === 'function'

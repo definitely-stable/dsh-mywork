@@ -164,6 +164,20 @@ function fakeDsh(options = {}) {
   }
 
   const sessionController = {
+    async inspect(sessionId) {
+      if (options.createFails !== undefined) throw options.createFails
+      const saved = sessions.get(sessionId)
+      if (saved === undefined) throw dshFailure('session/not-found', 'missing session')
+      return { meta: { id: sessionId, cwd: saved.cwd }, events: saved.preset === undefined ? [] : [
+        { type: 'agent-preset/selected', data: { agentPreset: saved.preset } },
+      ] }
+    },
+    async resolveAgent(sessionId) {
+      const saved = sessions.get(sessionId)
+      if (saved === undefined) return { error: dshFailure('session/not-found', 'missing session') }
+      if (options.liveAgents !== false) attached.add(sessionId)
+      return { agent: { session: { id: sessionId } } }
+    },
     async create(request) {
       record('session.create', {
         cwd: request.cwd,
@@ -777,3 +791,22 @@ test('a profile without the DSH session controller mounts the controller and reg
   await fiber.dispose()
   await partialFiber.dispose()
 })
+
+for (const missing of ['inspect', 'resolveAgent']) {
+  test(`a controller missing ${missing} cannot advertise restart support`, async () => {
+    assertScratchHome()
+    const host = fakeDsh()
+    delete host.api.controller[missing]
+    const ctx = new Context()
+    await ctx.plugin({ name: 'incomplete-session-api', apply(context) {
+      context.provide(controller.DSH_SESSION_SERVICE, host.api.controller)
+    } })
+    const fiber = ctx.plugin(controller, { diagnostics: false })
+    try {
+      await fiber.await()
+      assert.deepEqual(ctx.get(contracts.MYWORK_ADAPTERS_SERVICE).list('agent-runtime'), [])
+    } finally {
+      await fiber.dispose()
+    }
+  })
+}
