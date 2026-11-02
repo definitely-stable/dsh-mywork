@@ -1,0 +1,142 @@
+# Readiness matrix B/Q на HEAD `0b64a0a` (T01, 2026-11-03)
+
+Построчная сверка шагов `22-STEPS-surface.md` (B-01…B-48, B-04L/B-05L, B-30a/B-39a) и `23-STEPS-quality.md` (Q-01…Q-47) с кодом. Заменяет групповые оценки §6 [плана 24](../24-STAGE5-CONTINUATION-2026-11-02.md) как источник текущего статуса; §6 не переписывается.
+
+**Метод.** Каждый шаг: цель и критерии приёмки → экспорт (file:line) → наличие **production-вызова** в поставляемой композиции (`controller/src/index.ts` `apply()`, `controller/src/app.ts`, клиент `web/src/client/index.ts`, CI) → тесты, покрывающие критерии. Четыре диапазона сверены независимо; ключевые утверждения перепроверены поиском по `packages/*/src` (например, `SessionLink`, `board.view.revised`, `applyWorkerSurface`, `createMemoryFabric(`, `createAttemptContextPort(`, `stepBudget(`/`chargeConsumption(` встречаются только в объявлениях и тестах; `WorkType`/`FinishCriteria` — нигде). Прогнанные профильные наборы — все PASS (доска 209/209, UI 106/106, Q-наборы 123+17+72).
+
+**Статусы.** **готово** — реализация + тесты критериев + production-вызов там, где критерий о поставке. **частично** — названный критерий не выполнен или есть только библиотека/ручная тестовая композиция. **новое** — нет реализации. **не выбран** — альтернатива, отвергнутая решением. **истор.** — шаг утратил смысл.
+
+## Итог
+
+| Ряд | готово | частично | новое | не выбран | истор. | всего |
+|---|---|---|---|---|---|---|
+| B | 19 | 15 | 14 | 4 | 1 | 53 |
+| Q | 3 | 14 | 30 | 0 | 0 | 47 |
+
+Главная причина «частично»: путь попытки в поставке fail-closed — `apply()` (`index.ts:682-694`) не передаёт `attemptIsolation`, `attemptContext`, `reviewEvidence`, `integrationAttention`, `tokenMeter`, поэтому библиотечные контекст, память, бюджет, worker-surface и attention не имеют production-потребителя (§4.2 плана подтверждён).
+
+## B — поверхность
+
+| ID | Статус | Ключевое доказательство | Остаток → задача |
+|---|---|---|---|
+| B-01 | истор. | Артефактов базовой линии нет; D02=C записан в ADR-030:36-38; роль baseline выполняет `stage5-m0-2026-11-02.md` | — |
+| B-01a | готово | `web/package.json` (`exports['./client']`, `dsh.client`); `tests/ui-package.test.mjs` | — |
+| B-02 | готово | Layout вне контракта: `web/src/client/board/layout.ts:23,33`; `BOARD_ZONE_ROWS/ICONS` удалены (сетки 3×3 нет) | — |
+| B-03 | частично | Тип `BoardAttention` (`contracts/src/board.ts:438`); писателя нет: `board-store` пишет `attention_json = NULL`; валидации `reason` нет | T07, T10 |
+| B-04 | готово | `web/src/client/board/lanes.ts` (16→7); `tests/web-board.test.mjs` «B-04…» | — |
+| B-04L | не выбран | D02=C; контракт хранит 9 зон | — |
+| B-05 | частично | Тест-замок 7 полос есть; приёмки `MW-049.md:21` («девять панелей 3x3»), `MW-053.md:21`, C-42 не сведены с 7 полосами | T20 (правка карточек) |
+| B-05L | не выбран | D02=C | — |
+| B-06 | готово | `RezoneTarget`/`CARD_COMMANDS` без `board.move`; `tests/board-rezone.test.mjs` | — |
+| B-07 | готово | `core/src/board-resolve.ts:192`, production `board-commands.ts`; `tests/board-resolver.test.mjs` | — |
+| B-08 | готово | Проверка согласованности первой (`board-resolve.ts:110-117`) | — |
+| B-09 | новое | `SessionLink` — только объявление `contracts/src/board.ts:390`; поля на карточке, писателя, тестов нет | T10 |
+| B-10 | готово | `core/src/board.ts` `panelStateFor`; `tests/board-panel-states.test.mjs`; `includeClosed` сознательно не введён | — |
+| B-11 | частично | Правило ревизии и курсора есть; единственность писателя `boardRevision` не доказана: memo пишет read-side без проверки аренды (S5-11) | T11 |
+| B-12 | готово | Миграция через аллокатор (`app.ts`); S5-01 закрыт (`692d7d5` + ревью-исправления) | — |
+| B-13 | готово | `createBoardReadService`; S5-02 закрыт; `attemptsOf` в production не подключён | T10 |
+| B-14 | частично | CAS/idempotency/recovery есть; нет авторизации актора (д) и событий `board.view.revised`/`board.placement.changed` в outbox (е/ж) — объявлены, не пишутся | T07/T15 (актор); события — **нет задачи** |
+| B-15 | готово | SSE-кадр без карточек, курсор, heartbeat (`web-routes.ts`); `tests/web-routes.test.mjs` | S5-08 (backlog медленного клиента) → T11 |
+| B-16 | готово | degraded/empty/unavailable (`board-read.ts`); `tests/board-read.test.mjs`, `board-mount.test.mjs` | — |
+| B-17 | новое | Нет ни Null adapter, ни read-only legacy adapter | T14 (legacy); Null adapter — **нет задачи** |
+| B-18 | готово | `ctx.inject(['webServer','connection'])` (`index.ts`) вместо буквального `export const inject`; точный peer rc.5 | — |
+| B-19 | частично | Envelope/лимиты/idempotency для `POST /board/moves`; `ApiRequest<T>` не объявлен; прочих маршрутов `/v1` нет | T07/T08, T13, T14 |
+| B-20 | готово | R2: `webServer.register` + платформенный `connection.requestRejection` (`web-routes.ts:296-320`); тесты fence 401/403/503 | Live-повтор на rc.5 → T19 |
+| B-21 | не выбран | D01=R2 | — |
+| B-22 | не выбран | D01=R2 | — |
+| B-23 | новое | CLI нет | T08, T17 |
+| B-24 | готово | Манифест клиентской строки, `cordis.patch.yml`; `tests/ui-package.test.mjs:134,202`; `dsh.client.inject/external` не объявлены (необязательны) | Clean-machine mount → T19 |
+| B-25 | готово | `web/scripts/build-client.mjs` (lazy-CJS, externals); `tests/ui-package.test.mjs:163` | T19 |
+| B-26 | готово | Слоты под `ctx.effect` (`web/src/client/index.ts:160-178`); `tests/web-board.test.mjs:306` | GUI-проверка выгрузки → T19 |
+| B-27 | готово | Только `data-mw-*`; скан исходников и бандла `tests/ui-attributes.test.mjs:99` | — |
+| B-28 | готово | Слот-`store` с persist (`web/src/client/index.ts:55-68`) | Selection/filters → T12 |
+| B-29 | частично | Мост токенов, медиа-запросы, ru/en; `ThemeCapability`/`resolveSurfacePolicy` клиентом не используются; нет теста 5 режимов и смены локали без ремонтажа | T12, T19 |
+| B-30 | частично | Полосы, strip ≤1100 px; `list` — не таблица; Overview без счётчиков/глубины/расхода; нет 1024×768 | T11, T12, T19 |
+| B-31 | частично | Анатомия карточки есть; `attemptCount`/`attention` в поставке не производятся; нет WIP, stale на карточке, возраста | T08, T10, T12 |
+| B-32 | новое | Нет DOM-замеров и виртуализации; `probe-board-scale` — только backend | T11 |
+| B-33 | частично | degraded/recovery/paused есть; `legacy-cutover` нет | T14, T19 |
+| B-34 | частично | Клавиатурное перемещение и batch API есть; нет multi-select и bulk-панели, клиент batch не вызывает | T12 |
+| B-35 | готово | DnD через резолвер, только легальные цели, причина для blocked/cancelled; `tests/web-moves.test.mjs`; живой прогон в `stage5-board-commands-slice.md` §8.2 | Доступность → T12 |
+| B-36 | частично | Только inline `CardDetails`; detail panel и session link нет | T10 |
+| B-37 | частично | Причина рендерится; producer `attention` нет; `task.resolve-attention`/`task.stop-and-cancel` — только литералы | T07, T08, T09 |
+| B-38 | новое | Graph/calendar нет | T13 |
+| B-39 | частично | Медиа-запросы, Tab-достижимость; нет a11y-матрицы и замеров контраста | T12, T19 |
+| B-30a | частично | Записанного GUI-отчёта (ширины, perf, скриншоты баннеров) нет; стенд вне git | T12, T19 |
+| B-39a | частично | Записанной матрицы темы/доступности нет; только light/dark без замеров | T12, T19 |
+| B-40 | новое | Legacy reader нет | T14 |
+| B-41 | новое | Мастер импорта нет; `import.committed` без producer | T14 |
+| B-42 | новое | Исполнение запрещено кампанией; `tests/cutover-preconditions.test.mjs` тоже нет | T19 (пакет), cutover — отдельная разрешённая операция |
+| B-43 | новое | Перечня 33 сценариев и `tests/acceptance.test.mjs` нет | T20 |
+| B-44 | новое | Проверочного прогона импорта нет | T14 |
+| B-45 | новое | Блокер не переоформлен (`MW-043.md:4`, `INDEX.md:81` содержат MW-011); сущности идеи нет | T13 (+ правка карточки) |
+| B-46 | новое | UI Team/Settings нет | T15 |
+| B-47 | новое | UI Role Lab/Activity нет | T15 |
+| B-48 | новое | Редактор workflow нет | T16 |
+
+## Q — качество и эксплуатация
+
+| ID | Статус | Ключевое доказательство | Остаток → задача |
+|---|---|---|---|
+| Q-01 | частично | discover/materialize/артефакт снапшота есть; `buildAttemptPrompt` (`execution/src/worker.ts:478-491`) не включает содержимое снапшота; порт без production-вызова | T06 (payload), T05-A (binding) |
+| Q-02 | частично | Skill provider (`core/src/skill.ts:639`) не подключён ни к одному порту попытки | T06, T05-A |
+| Q-03 | частично | Фабрика памяти без вызова вне core; плагин памяти регистрирует провайдер напрямую (`beads-adapter/src/memory-plugin.ts:108-114`) | T06 |
+| Q-04 | новое | memory-native — `Map`; признака durable и проверки при монтировании нет | T06 |
+| Q-05 | частично | Conformance есть; real-bd memory suite при отсутствии `bd` пропускается, `MYWORK_REQUIRE_BEADS` его не касается | T06, T17 |
+| Q-06 | частично | Снапшот — артефакт; resume материализует заново (`worker.ts:1341`); пины — процессный Map(64); таблицы окон нет | T06, T05 |
+| Q-07 | новое | Байтовых бюджетов нет | T06 |
+| Q-08 | новое | `SessionLink` без producer | T10 |
+| Q-09 | новое | Контракта `HumanDecision` и пяти кодов нет | T07 |
+| Q-10 | частично | `BoardAttention.decisionId?`, `attention_json` есть; `human-decision-pending`, `gate.asked` нет | T07; producer → T08/T10 |
+| Q-11 | новое | Чистых функций lifecycle нет | T07 |
+| Q-12 | новое | Таблицы `human_decisions` нет | T07 |
+| Q-13 | новое | Команды ответа с CAS нет | T07, T08 |
+| Q-14 | новое | Идемпотентности ответа нет | T07 |
+| Q-15 | новое | Аудита `gate.asked`/`gate.decided`/`human.override` для решений нет | T07 |
+| Q-16 | новое | Тестов решения нет | T07 |
+| Q-17 | новое | Доставки ответа нет; выбор steer/queue (`dsh-session.ts:852-857`) — предпосылка | T08, T06 |
+| Q-18 | новое | `DiscussionMessage` и маршрутов нет | T08, T10 |
+| Q-19 | новое | Nonterminal yield нет; `applyWorkerSurface` без production-вызова | T07, T08, T05 |
+| Q-20 | новое | `WorkType`/`FINISH_CRITERIA` нет | T09 |
+| Q-21 | новое | `FINISH_CRITERIA_UNMET` нет | T09 |
+| Q-22 | новое | `ARTIFACT_KINDS` = 13, трёх нужных нет; не-Git интеграторов нет | T09 |
+| Q-23 | новое | Нет WorkType и HumanDecision | T09 |
+| Q-24 | новое | Learner нет; `applyStrategyLearning` без production-вызова, `work_proposal` — не кандидат обучения | T18 |
+| Q-25 | новое | Только словарь (`maxOptimizerCostPerDay`, `optimizer.promoted`) | T18 |
+| Q-26 | новое | Носитель background jobs есть, optimizer нет | T18 |
+| Q-27 | частично | `emitProductEvent` (`controller/src/telemetry.ts:340`) без production-вызова | T05, T17 |
+| Q-28 | новое | `metrics.ts` нет; `budgetMeter` в поставке `undefined`; `chargeConsumption` без вызова | T05-C, T17 |
+| Q-29 | новое | Счётчика in-flight вызовов модели нет; `llm-limit` — наблюдаемое насыщение | T05-C |
+| Q-30 | частично | `stepBudget`/лимиты — библиотека; в production только admission по ledgers без начисления; `HumanDecision` нет | T05-C, T07 |
+| Q-31 | новое | Doctor нет | T17 |
+| Q-32 | готово | `resolveBeadsLaunch`/runner/`probeBeads`; CI `beads-backend` с `MYWORK_REQUIRE_BEADS` | Печать пробы в doctor → T17 |
+| Q-33 | новое | `runConformance` только из тестов; команды и матрицы нет | T17 |
+| Q-34 | готово | `SESSION_REFUSAL_REASONS`, `mountDshRuntime` в `apply()`; `tests/session-conformance.test.mjs` (8) | — |
+| Q-35 | частично | `model-not-routable` есть; `ModelAvailabilityPort` и тест «пустой `listModels` → отказ» нет | T05-A (или решение снять порт) |
+| Q-36 | новое | `invariant.ts`, `INVARIANT_VIOLATED`, тестов инвариантов нет | **нет задачи** (ближе всего T17/T20) |
+| Q-37 | частично | Allowlist — библиотека; worker scope в поставке — только preset/permission (`attempt-run.ts:130`) | T05, T08 |
+| Q-38 | частично | Deny-only auto-review в production (`execution/src/review-queue.ts:1478-1530`); гейтовой половины нет | T07, T08 |
+| Q-39 | новое | Тела не сканируются; `assertNoSecretMaterial` только для метаданных | T06, T14, T17 |
+| Q-40 | частично | Примитивы retention — библиотека; в production только retention `board_operation` (T02) | T07, T17 |
+| Q-41 | новое | Recovery открытых решений нет | T07, T08, T06 |
+| Q-42 | готово | Канонический список + journal verify (`app.ts`, `storage/src/store.ts`, `migrations.ts`); тесты storage | — |
+| Q-43 | новое | Evidence export нет | T17 |
+| Q-44 | новое | Import/repair нет | T17, T14 |
+| Q-45 | частично | Пины, `engines ^24.22.1`, `files`, профильный CI-job; beads-adapter `private` без `dsh.bundle`; матрица F-50 не пересчитана для rc.5 | T19 |
+| Q-46 | частично | Jobs и тег `v0.1.0-m1` есть; зелёный удалённый прогон не подтверждён | T20 |
+| Q-47 | новое | Отчёта приёмки operational v0.1 нет | T20 |
+
+## Пробелы очереди T01–T22
+
+Шаги с остатком, которого не покрывает ни одна задача плана 24:
+
+1. **B-14 (е/ж):** события `board.view.revised` и `board.placement.changed` объявлены в `contracts/src/events.ts:46-48`, но в outbox не пишутся.
+2. **B-17:** Null adapter доски — T14 покрывает только legacy reader.
+3. **Q-36:** собственные runtime-инварианты (`INVARIANT_VIOLATED`); строки 6/6а матрицы Q-47 ссылаются на отсутствующие тесты.
+4. **Q-35:** нужно решение — создать `ModelAvailabilityPort` с тестом P20 или явно снять шаг.
+
+## Уточнения к §6 плана 24
+
+- §6.1 называет «работающими» B-29/B-30/B-31/B-33 — фактически частично (см. таблицу). Утверждение «локальные ручные прогоны H есть» для B-39/B-30a/B-39a не подкреплено записанными отчётами.
+- §6.2: Q-04, Q-07, Q-08, Q-28, Q-29, Q-36, Q-39 — **новое**, не «есть/проверить»; Q-09…Q-19 — новое, кроме Q-10 (частично).
+- Остатки S5-01/S5-02 в строках B-12…B-16 закрыты в этой кампании; остаются S5-08 и S5-11 (T11).
+- Якоря §4.2 сдвинулись: `index.ts:653` → `:682`, `worker.ts:851` → `:858-878`; содержание подтверждено.
