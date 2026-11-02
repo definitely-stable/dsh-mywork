@@ -49,6 +49,7 @@ import {
   type ControllerState,
 } from '@dsh-mywork/core'
 import { readGatePolicies } from '@dsh-mywork/gate-runner'
+import { readSqliteRuntime } from '@dsh-mywork/storage'
 import { mountModelCatalog } from './model-catalog.ts'
 import {
   DSH_AGENT_RUNTIME_KIND,
@@ -838,6 +839,21 @@ function resolveClock(ctx: Context): ClockPort {
   return provided ?? systemClock
 }
 
+/**
+ * SQLite part of the mount diagnostic (S5-03): the linked library version and
+ * whether it carries the WAL-reset fix. Reporting only — an unsafe runtime
+ * still mounts; refusing it is the release/doctor policy's call, not this
+ * line's. A failure to read the library is reported, never thrown.
+ */
+function sqliteDiagnostic(): string {
+  try {
+    const runtime = readSqliteRuntime()
+    return `sqlite=${runtime.sqliteVersion} sqliteWalResetSafe=${String(runtime.walReset.safe)}`
+  } catch {
+    return 'sqlite=unknown sqliteWalResetSafe=false'
+  }
+}
+
 /** The control-plane service published as `myworkController`. */
 export class MyWorkControllerService extends Service implements MyWorkController {
   // TypeScript-private, not `#`-private: Cordis hands services to callers
@@ -857,7 +873,7 @@ export class MyWorkControllerService extends Service implements MyWorkController
     this.config = config
     this.clock = clock
     this.state = mountController(initialControllerState(), clock.now())
-    if (this.config.diagnostics) this.write(mountDiagnostic(this.info()))
+    if (this.config.diagnostics) this.write(`${mountDiagnostic(this.info())} ${sqliteDiagnostic()}`)
   }
 
   /** Snapshot of the controller's current lifecycle state. */

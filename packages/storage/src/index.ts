@@ -102,6 +102,18 @@ export {
   type SqlRow,
   type SqlValue,
 } from './sql.ts'
+export {
+  SQLITE_WAL_RESET_BACKPORTS,
+  SQLITE_WAL_RESET_FIXED_IN,
+  compareSqliteVersions,
+  parseSqliteVersion,
+  readSqliteRuntime,
+  sqliteWalResetVerdict,
+  type SqliteRuntimeFingerprint,
+  type SqliteVersionTriple,
+  type SqliteWalResetCode,
+  type SqliteWalResetVerdict,
+} from './sqlite-runtime.ts'
 export { JOURNAL_TABLE, readMigrationJournal } from './journal-file.ts'
 export {
   compact,

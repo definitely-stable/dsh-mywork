@@ -267,7 +267,17 @@ await step('diagnostics config writes one line each for mount, reconciliation, a
     mountAt < reconcileAt && reconcileAt < stopAt,
     `the reconcile report sits between the mount and the stop lines, received ${context}`,
   )
-  assert.match(lines[mountAt], /^dsh-mywork: controller mounted service=myworkController version=\d+\.\d+\.\d+ contexts=control\n$/)
+  // S5-03: the mount line also names the linked SQLite and its WAL-reset verdict,
+  // and the verdict must agree with the runtime the smoke itself runs on.
+  const sqlite = storage.readSqliteRuntime()
+  assert.match(
+    lines[mountAt],
+    /^dsh-mywork: controller mounted service=myworkController version=\d+\.\d+\.\d+ contexts=control sqlite=\d+\.\d+\.\d+ sqliteWalResetSafe=(true|false)\n$/,
+  )
+  assert.ok(
+    lines[mountAt].endsWith(` sqlite=${sqlite.sqliteVersion} sqliteWalResetSafe=${String(sqlite.walReset.safe)}\n`),
+    `mount line must report the runtime SQLite, received ${JSON.stringify(lines[mountAt])}`,
+  )
   assert.match(
     lines[reconcileAt],
     /^dsh-mywork: reconciled .+: \d+ staged operation\(s\), \d+ open claim\(s\), \d+ stale lease\(s\)\n$/,

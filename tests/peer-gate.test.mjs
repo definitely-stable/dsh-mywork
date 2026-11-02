@@ -3,7 +3,9 @@ import { readFileSync, readdirSync } from 'node:fs'
 import test from 'node:test'
 
 const manifest = pkg => JSON.parse(readFileSync(new URL(`../${pkg}/package.json`, import.meta.url)))
-const nodeRange = '^22.19.0 || >=24.0.0'
+// S5-03: Node 24.22.1 is the pinned production runtime; Node 22.19.0 links
+// SQLite 3.50.4 without the WAL-reset fix and is no longer an accepted floor.
+const nodeRange = '^24.22.1'
 
 test('the development workspace and delivered bundles share the supported Node floor', () => {
   for (const pkg of ['.', 'packages/controller', 'packages/web']) {

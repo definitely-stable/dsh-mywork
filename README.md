@@ -393,7 +393,7 @@ Runtime-данные не лежат в репозитории: `@dsh-mywork/sto
 
 ## Требования
 
-- Node.js `^22.19.0 || >=24.0.0`; матрица CI — `22.19.0` и `24.22.1`.
+- Node.js 24.22.1 — закреплённый production runtime (`engines`: `^24.22.1`; версии выше пина не считаются проверенными). Node 22.19.0 поставляет SQLite 3.50.4 без исправления [WAL-reset](https://sqlite.org/wal.html#walreset) (3.51.3, backports 3.50.7/3.44.6) и для production не принимается: CI держит его только как negative job `node22-refusal`. `node scripts/check-runtime.mjs` печатает fingerprint runtime и отказывает небезопасному SQLite.
 - pnpm 12.4.2 (пин в `packageManager`)
 - DSH `0.2.1-rc.5` — единственная целевая версия новых controller/web и пин CLI в CI. Исторический рабочий launcher на `0.2.0-rc.2` ещё не переключён: приёмка и откат отслеживаются в `.work/reports/dsh-migration-2026-10-31.md`.
 

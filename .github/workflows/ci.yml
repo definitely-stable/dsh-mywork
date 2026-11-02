@@ -14,6 +14,16 @@
 #
 # Every job runs on windows-latest: the scripts and the tests are
 # Windows-specific (`cmd /c`, `where.exe`, backslash paths, `.cmd` shims).
+#
+# Runtime policy (S5-03): Node 24.22.1 is the pinned production runtime, and
+# every production job runs on exactly that patch. Node 22.19.0 links SQLite
+# 3.50.4, which predates the WAL-reset fix (3.51.3; backports 3.50.7 and
+# 3.44.6, https://sqlite.org/wal.html#walreset), so the Node 22 line is
+# historical compatibility only. `node22-refusal` keeps it visible as a
+# negative job: it passes only while `scripts/check-runtime.mjs` refuses that
+# runtime. A Node 22 line comes back to production only with an exact patch,
+# a measured safe SQLite, and a green build-test on it. Versions above the pin
+# are not exercised here and are not claimed as tested.
 
 name: ci
 
@@ -30,14 +40,15 @@ jobs:
   build-test:
     name: gate L — build and test (no dsh)
     runs-on: windows-latest
-    strategy:
-      matrix:
-        node: ['22.19.0', '24.22.1']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node }}
+          node-version: '24.22.1'
+      # Prints the runtime fingerprint (Node, SQLite version and source id,
+      # WAL-reset verdict) and fails on a runtime production does not accept.
+      - name: Production runtime gate
+        run: node scripts/check-runtime.mjs
       - name: Enable corepack
         run: corepack enable
       # `--frozen-lockfile` is only safe once `pnpm-lock.yaml` is committed
@@ -74,6 +85,36 @@ jobs:
       - name: Unit and contract tests
         run: node scripts/run-tests.mjs "tests/**/*.test.mjs"
 
+  # Negative compatibility job: proves the gate refuses the historical Node 22
+  # runtime instead of letting it pass as production. No install or build runs
+  # here — the gate is dependency-free, and nothing else is claimed for Node 22.
+  # The step fails if the gate ever accepts this runtime, which is the signal to
+  # re-measure and decide the Node 22 policy explicitly.
+  node22-refusal:
+    name: node 22.19.0 — refused as production (negative)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.19.0'
+      - name: The runtime gate refuses Node 22.19.0 / SQLite 3.50.4
+        shell: pwsh
+        run: |
+          $json = node scripts/check-runtime.mjs
+          $code = $LASTEXITCODE
+          $json | Write-Output
+          if ($code -eq 0) {
+            throw 'check-runtime accepted Node 22.19.0; the production policy refuses it (S5-03)'
+          }
+          # Refused for the right reason: the measured SQLite, not only the Node line.
+          $fingerprint = ($json -join "`n") | ConvertFrom-Json
+          if ($fingerprint.sqliteWalResetSafe -ne $false) {
+            throw "expected an unsafe SQLite on Node 22.19.0, measured $($fingerprint.sqliteVersion)"
+          }
+          Write-Output "check-runtime refused Node 22.19.0 / SQLite $($fingerprint.sqliteVersion) as expected (exit $code)"
+          exit 0
+
   beads-backend:
     name: beads backend — real bd, no skips
     runs-on: windows-latest
@@ -81,7 +122,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22.19.0'
+          node-version: '24.22.1'
       - name: Enable corepack
         run: corepack enable
       - name: Install dependencies
@@ -142,7 +183,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22.19.0'
+          node-version: '24.22.1'
       - name: Enable corepack
         run: corepack enable
       - name: Install dependencies
