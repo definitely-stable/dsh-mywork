@@ -93,6 +93,22 @@ export const BOARD_READ_TIMEOUT_MS = 30_000
  */
 export const BOARD_MAX_DETACHED_READS = 1
 
+/**
+ * Longest delay a platform timer honours. Node fires a larger `setTimeout`
+ * after 1 ms instead, which would turn a generous budget into an instant
+ * timeout, so every budget here is refused above it.
+ */
+export const BOARD_TIMER_MAX_MS = 2_147_483_647
+
+/**
+ * Whether `value` is a usable timer budget: a positive integer no platform
+ * timer would cut short.
+ * @param value - the configured budget.
+ */
+export function isTimerBudget(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= BOARD_TIMER_MAX_MS
+}
+
 /** Timer seam, so a test drives the poll without real time. */
 export interface BoardTimers {
   /**
@@ -305,15 +321,32 @@ function commonWorkspace(tasks: readonly Task[]): WorkspaceId | undefined {
  * `blocked()` — each ref read back with `get()` so the card carries the real
  * state — and the result is flagged partial, because those two queries cannot see
  * a running, reviewed or finished task.
+ *
+ * A failed call fails the read only once **every** call it started has settled:
+ * the read's deadline counts backend calls still running, and `Promise.all`
+ * would reject at the first failure while a sibling keeps hanging, uncounted.
  */
 async function readGraph(graph: TaskGraphPort): Promise<GraphRead> {
   if (typeof graph.list === 'function') {
     return { tasks: await graph.list(), partial: false }
   }
-  const [ready, blocked] = await Promise.all([graph.ready(), graph.blocked()])
-  const ids = [...new Set([...ready, ...blocked].map(ref => ref.id))]
-  const tasks = await Promise.all(ids.map(id => graph.get(id)))
+  const refs = await settleAll<readonly { readonly id: TaskId }[]>([() => graph.ready(), () => graph.blocked()])
+  const ids = [...new Set(refs.flat().map(ref => ref.id))]
+  const tasks = await settleAll(ids.map(id => () => graph.get(id)))
   return { tasks, partial: true }
+}
+
+/**
+ * Start every call, wait until all of them settled, then answer their values
+ * or throw the first failure. A call that throws synchronously counts as a
+ * failure, not as an escape that leaves its siblings unobserved.
+ * @param calls - the calls, started in order.
+ */
+async function settleAll<T>(calls: readonly (() => Promise<T>)[]): Promise<T[]> {
+  const settled = await Promise.allSettled(calls.map(call => Promise.resolve().then(call)))
+  const failed = settled.find(result => result.status === 'rejected')
+  if (failed !== undefined) throw failed.reason
+  return settled.map(result => (result as PromiseFulfilledResult<T>).value)
 }
 
 /**
@@ -334,8 +367,8 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
     throw new TypeError(`dsh-mywork: pollIntervalMs must be a positive integer, received ${String(pollIntervalMs)}`)
   }
   const readTimeoutMs = options.readTimeoutMs ?? BOARD_READ_TIMEOUT_MS
-  if (!Number.isInteger(readTimeoutMs) || readTimeoutMs <= 0) {
-    throw new TypeError(`dsh-mywork: readTimeoutMs must be a positive integer, received ${String(readTimeoutMs)}`)
+  if (!isTimerBudget(readTimeoutMs)) {
+    throw new TypeError(`dsh-mywork: readTimeoutMs must be a positive integer of at most ${String(BOARD_TIMER_MAX_MS)} ms, received ${String(readTimeoutMs)}`)
   }
   const maxDetachedReads = options.maxDetachedReads ?? BOARD_MAX_DETACHED_READS
   if (!Number.isInteger(maxDetachedReads) || maxDetachedReads < 1) {
@@ -370,8 +403,12 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
    * its own caller but saves, tidies and publishes nothing.
    */
   let generation = 0
-  /** Timed-out reads whose backend call has not settled yet. */
-  let detached = 0
+  /**
+   * Timed-out reads whose backend calls have not settled yet, per adapter: a
+   * hung adapter must not keep a replacement one from being asked, and a late
+   * settle only ever releases the count of the adapter it was charged to.
+   */
+  const detached = new WeakMap<TaskGraphPort, number>()
 
   const frameOf = (snapshot: BoardSnapshot): BoardEventFrame =>
     Object.freeze({
@@ -547,11 +584,13 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
    * the cycle fails with `READ_TIMEOUT` and the backend's late answer is
    * dropped: nothing that settles after the deadline reaches a projection.
    * The deadline frees the board, it does not stop the backend — so while
-   * {@link maxDetachedReads} such calls have not settled, the graph is not asked
-   * again (`READ_PENDING`), and a hung backend costs one call, not one per poll.
+   * {@link maxDetachedReads} such reads of this adapter have not settled, it is
+   * not asked again (`READ_PENDING`), and a hung backend costs a bounded number
+   * of calls, not one per poll. Reads resume as soon as one of them settles;
+   * the backend's own process timeout is what ends a truly hung call.
    */
   const boundedRead = (graph: TaskGraphPort): Promise<{ readonly read: GraphRead; readonly facts: ReadonlyMap<TaskId, BoardTaskFacts> }> => {
-    if (detached >= maxDetachedReads) {
+    if ((detached.get(graph) ?? 0) >= maxDetachedReads) {
       return Promise.reject(new BoardReadDetached('dsh-mywork: an earlier board read has not finished in the task graph'))
     }
     const work = (async () => {
@@ -562,12 +601,12 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
       let late = false
       const handle = setTimer(() => {
         late = true
-        detached += 1
+        detached.set(graph, (detached.get(graph) ?? 0) + 1)
         fail(new BoardReadTimeout(`dsh-mywork: the board read did not finish within ${String(readTimeoutMs)} ms`))
       }, readTimeoutMs)
       const settle = (): boolean => {
         if (late) {
-          detached -= 1
+          detached.set(graph, Math.max(0, (detached.get(graph) ?? 0) - 1))
           return false
         }
         clearTimer(handle)

@@ -567,3 +567,117 @@ test('S5-02: read deadline options are validated', () => {
   assert.equal(controller.BOARD_READ_TIMEOUT_MS, 30_000)
   assert.equal(controller.BOARD_MAX_DETACHED_READS, 1)
 })
+
+test('S5-02: a narrow graph whose blocked() fails at once still counts the ready() call left hanging', async () => {
+  let readyCalls = 0
+  const graph = {
+    ready() {
+      readyCalls += 1
+      return new Promise(() => {})
+    },
+    async blocked() {
+      throw Object.assign(new Error('bd blocked failed'), { code: 'ADAPTER_UNAVAILABLE' })
+    },
+    async get() {
+      throw new Error('unused')
+    },
+  }
+  const timers = manualTimers()
+  const { board } = service(graph, { timers, readTimeoutMs: 25 })
+  const first = board.snapshot()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(timers.armed, 1, 'the early failure does not end the read while ready() still runs')
+  timers.fire()
+  assert.match((await first).degraded.detail, /READ_TIMEOUT/)
+  for (let poll = 0; poll < 4; poll += 1) {
+    assert.match((await board.snapshot()).degraded.detail, /READ_PENDING/)
+  }
+  assert.equal(readyCalls, 1, 'the hung ready() is counted, so polls do not pile up new ones')
+  board.stop()
+})
+
+test('S5-02: a hung adapter does not keep its replacement from being read', async () => {
+  const hung = listGraph([task('T-1')])
+  hung.gate = new Promise(() => {})
+  const healthy = listGraph([task('T-2')])
+  let graph = hung
+  const timers = manualTimers()
+  const board = controller.createBoardReadService({ resolveGraph: () => graph, clock: manualClock(), epoch: 'e1', timers, readTimeoutMs: 25 })
+  const first = board.snapshot()
+  await Promise.resolve()
+  timers.fire()
+  assert.equal((await first).panelState, 'degraded')
+  assert.match((await board.snapshot()).degraded.detail, /READ_PENDING/)
+  graph = healthy
+  const replaced = await board.snapshot()
+  assert.equal(replaced.panelState, 'ready', 'the new adapter is asked even though the old one never answered')
+  assert.deepEqual(zoneOf(replaced, 'ready').cards.map(card => card.taskId), ['T-2'])
+  board.stop()
+})
+
+test('S5-02: a partial read never tidies stored placements', async () => {
+  const graph = narrowGraph([task('T-1')])
+  const persistence = recordingPersistence(new Map([['GONE', { zone: 'ready', exactState: 'ready', order: 'a0' }]]))
+  const { board } = service(graph, { timers: manualTimers(), persistence: () => persistence })
+  const snapshot = await board.snapshot()
+  assert.equal(snapshot.degraded.reason, 'partial-read')
+  assert.equal(persistence.writes.filter(([name]) => name === 'forgetPlacements' || name === 'clearReasons').length, 0)
+  board.stop()
+})
+
+test('S5-02: polls behind a hung read move no revision and send no frame', async () => {
+  const graph = listGraph([task('T-1')])
+  const timers = manualTimers()
+  const { board } = service(graph, { timers, readTimeoutMs: 25 })
+  await board.snapshot()
+  graph.gate = new Promise(() => {})
+  const frames = []
+  board.subscribe(frame => frames.push(frame))
+  const timedOut = board.refresh()
+  await Promise.resolve()
+  timers.fire()
+  await timedOut
+  await board.refresh()
+  const settled = { revision: board.current().boardRevision, frames: frames.length }
+  for (let poll = 0; poll < 5; poll += 1) await board.refresh()
+  assert.equal(board.current().boardRevision, settled.revision, 'READ_PENDING repeated does not tick the revision')
+  assert.equal(frames.length, settled.frames, 'and notifies nobody')
+  board.stop()
+})
+
+test('S5-02: a late answer saves no memo and leaves the last good cards in place', async () => {
+  const graph = listGraph([task('T-1')])
+  const timers = manualTimers()
+  const persistence = recordingPersistence()
+  const { board } = service(graph, { timers, readTimeoutMs: 25, persistence: () => persistence })
+  await board.snapshot()
+  let release
+  graph.gate = new Promise(resolve => {
+    release = resolve
+  })
+  graph.tasks = [task('T-1', 'done'), task('T-LATE')]
+  const pending = board.refresh()
+  await Promise.resolve()
+  timers.fire()
+  await pending
+  const saves = persistence.writes.filter(([name]) => name === 'saveProjection').length
+  graph.gate = undefined
+  release()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(persistence.writes.filter(([name]) => name === 'saveProjection').length, saves, 'the late answer saved nothing')
+  // Fail the next read: the cards shown are the last good ones, not the late ones.
+  graph.failure = Object.assign(new Error('down'), { code: 'ADAPTER_UNAVAILABLE' })
+  const failed = await board.snapshot()
+  assert.deepEqual(failed.zones.flatMap(zone => zone.cards.map(card => card.taskId)), ['T-1'])
+  board.stop()
+})
+
+test('S5-02: the row config boardReadTimeoutMs is validated before any timer sees it', () => {
+  assert.equal(controller.boardReadTimeoutOf(undefined), controller.BOARD_READ_TIMEOUT_MS)
+  assert.equal(controller.boardReadTimeoutOf({ boardReadTimeoutMs: 5_000 }), 5_000)
+  for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '5000', 2 ** 31]) {
+    assert.throws(() => controller.boardReadTimeoutOf({ boardReadTimeoutMs: bad }), TypeError, `boardReadTimeoutMs ${String(bad)}`)
+  }
+  const base = { resolveGraph: () => undefined, clock: manualClock(), epoch: 'e' }
+  assert.throws(() => controller.createBoardReadService({ ...base, readTimeoutMs: 2 ** 31 }), TypeError)
+})

@@ -130,15 +130,26 @@ export interface BoardUnresolvedOperation {
   readonly viewId: string
   /** Task the move named. */
   readonly taskId: TaskId
+  /** Digest of the request the record answers; a decision about the record names it. */
+  readonly fingerprint: string
   /** Clock reading of the record. */
   readonly at: number
   /**
-   * `pending` — a started rezone a retry of the same move can finish;
-   * `unreadable` — a row this build cannot read, left for an operator.
+   * `pending` — a started rezone, finished by a retry of the same move or by an
+   * operator's decision; `unreadable` — a row this build cannot read, left for
+   * an operator.
    */
   readonly status: 'pending' | 'unreadable'
   /** The started rezone, when the record is pending. */
   readonly pending?: BoardPendingMove
+}
+
+/** One page of {@link BoardPersistence.unresolvedOperations}. */
+export interface BoardUnresolvedPage {
+  /** Most records to list; default 100. */
+  readonly limit?: number
+  /** List only records after this one in `(at, operationId)` order — the last record of the previous page. */
+  readonly after?: Pick<BoardUnresolvedOperation, 'at' | 'operationId'>
 }
 
 /** The board's persistence port. */
@@ -207,13 +218,22 @@ export interface BoardPersistence {
   pruneOperations(before: number): number
   /**
    * Records retention keeps because they are not finished: started rezones
-   * still pending, and rows this build cannot read. Oldest first. A pending one
-   * is finished by a retry of the same move; anything else waits for an
-   * operator's decision.
+   * still pending, and rows this build cannot read. Oldest first, a page at a
+   * time. A pending one is finished by a retry of the same move; anything else
+   * waits for an operator's decision.
    * @param before - clock reading; only records strictly older are listed.
-   * @param limit - most records to list; default 100.
+   * @param page - page size and the record to continue after.
    */
-  unresolvedOperations(before: number, limit?: number): readonly BoardUnresolvedOperation[]
+  unresolvedOperations(before: number, page?: BoardUnresolvedPage): readonly BoardUnresolvedOperation[]
+  /**
+   * Delete one record that is **not** finished — a pending move, or a row this
+   * build cannot read — when it still answers `fingerprint`. A finished record
+   * is never deleted here: it is a retry's answer until retention takes it.
+   * @param operationId - the move's idempotency key.
+   * @param fingerprint - the digest the record must still carry.
+   * @returns whether a record was deleted.
+   */
+  discardOperation(operationId: string, fingerprint: string): boolean
   /**
    * Delete placement rows that no longer describe a card: its task left the
    * graph, or it now renders in another zone. Such a row is already ignored by
@@ -278,14 +298,26 @@ function memoOf(json: string | undefined): BoardProjectionState | undefined {
  * SQL predicate of a record that is finished and readable: valid JSON, no
  * pending move, and a move outcome's identifying fields — the shape
  * {@link recordOf} reads as an outcome. `CASE` guards `json_extract`, which
- * fails on malformed JSON instead of answering false.
+ * fails on malformed JSON instead of answering false, and `IS 1` keeps the
+ * answer two-valued: a missing field yields NULL, and a NULL predicate would
+ * leave a row neither pruned nor listed as unresolved.
  */
-const FINISHED_RECORD = `(CASE WHEN json_valid(outcome_json) AND json_type(outcome_json) = 'object' THEN
+const FINISHED_RECORD = `((CASE WHEN json_valid(outcome_json) AND json_type(outcome_json) = 'object' THEN
   json_type(outcome_json, '$.pending') IS NULL
   AND json_extract(outcome_json, '$.command') IN ('board.reorder', 'board.rezone')
   AND json_type(outcome_json, '$.operationId') = 'text'
   AND json_type(outcome_json, '$.taskId') = 'text'
-ELSE 0 END)`
+ELSE 0 END) IS 1)`
+
+/**
+ * SQL predicate of a readable pending record: what a finished outcome may
+ * replace. A row with malformed JSON is neither, and is never touched by JSON
+ * functions that would fail on it.
+ * @param column - the qualified outcome column.
+ */
+function pendingRecord(column: string): string {
+  return `((CASE WHEN json_valid(${column}) THEN json_type(${column}, '$.pending') = 'object' ELSE 0 END) IS 1)`
+}
 
 /** The stored JSON of a record: a finished outcome (with its zone changes) or a pending move. */
 function recordJson(record: BoardOperationRecord): string {
@@ -313,7 +345,7 @@ function insertOperation(tx: SqlExecutor, viewId: string, record: BoardOperation
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(operation_id) DO UPDATE SET outcome_json = excluded.outcome_json, recorded_at = excluded.recorded_at
          WHERE board_operation.fingerprint = excluded.fingerprint
-           AND json_extract(board_operation.outcome_json, '$.pending') IS NOT NULL`,
+           AND ${pendingRecord('board_operation.outcome_json')}`,
     operationId,
     viewId,
     taskId,
@@ -498,7 +530,7 @@ export function createBoardPersistence(backend: BoardStoreBackend): BoardPersist
           // Only a finished record is updated; a pending one is finished by the
           // placement write, never by this.
           `UPDATE board_operation SET outcome_json = ?
-           WHERE operation_id = ? AND json_extract(outcome_json, '$.pending') IS NULL`,
+           WHERE operation_id = ? AND ${FINISHED_RECORD}`,
           JSON.stringify(columns === undefined ? outcome : { ...outcome, columns }),
           outcome.operationId,
         )
@@ -512,24 +544,40 @@ export function createBoardPersistence(backend: BoardStoreBackend): BoardPersist
       ))
     },
 
-    unresolvedOperations(before: number, limit = 100): readonly BoardUnresolvedOperation[] {
+    unresolvedOperations(before: number, page: BoardUnresolvedPage = {}): readonly BoardUnresolvedOperation[] {
+      const limit = Math.max(1, Math.floor(page.limit ?? 100))
+      const after = page.after
       return backend.read(reader => Object.freeze(reader.all(
-        `SELECT operation_id, view_id, task_id, outcome_json, recorded_at FROM board_operation
+        `SELECT operation_id, view_id, task_id, fingerprint, outcome_json, recorded_at FROM board_operation
          WHERE recorded_at < ? AND NOT ${FINISHED_RECORD}
+           AND (? IS NULL OR recorded_at > ? OR (recorded_at = ? AND operation_id > ?))
          ORDER BY recorded_at, operation_id LIMIT ?`,
         before,
-        Math.max(1, Math.floor(limit)),
+        after?.at ?? null,
+        after?.at ?? null,
+        after?.at ?? null,
+        after?.operationId ?? null,
+        limit,
       ).map(row => {
         const pending = recordOf(text(row, 'outcome_json'))?.pending
         return Object.freeze({
           operationId: text(row, 'operation_id') ?? '',
           viewId: text(row, 'view_id') ?? '',
           taskId: text(row, 'task_id') ?? '',
+          fingerprint: text(row, 'fingerprint') ?? '',
           at: Number(row.recorded_at),
           status: pending === undefined ? 'unreadable' as const : 'pending' as const,
           ...(pending === undefined ? {} : { pending }),
         })
       })))
+    },
+
+    discardOperation(operationId: string, fingerprint: string): boolean {
+      return backend.transaction(tx => tx.run(
+        `DELETE FROM board_operation WHERE operation_id = ? AND fingerprint = ? AND NOT ${FINISHED_RECORD}`,
+        operationId,
+        fingerprint,
+      )) > 0
     },
 
     forgetPlacements(viewId: string, rows: readonly BoardStaleRow[]): void {

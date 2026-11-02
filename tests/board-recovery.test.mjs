@@ -162,9 +162,55 @@ test('F2: move records older than the retention window are pruned', async () => 
   }
 })
 
-test('S5-01: a pending rezone outlives the retention window and a restart, and its replay finishes it once', async () => {
+/** Move deadlines the test moves by hand: `advance` fires what is due and lets the promises run. */
+function commandTimers() {
+  let now = 0
+  const armed = new Set()
+  return {
+    now: () => now,
+    setTimeout(callback, ms) {
+      const handle = { callback, at: now + ms }
+      armed.add(handle)
+      return handle
+    },
+    clearTimeout(handle) {
+      armed.delete(handle)
+    },
+    async advance(ms) {
+      now += ms
+      for (let round = 0; round < 20; round += 1) {
+        for (const handle of [...armed].filter(entry => entry.at <= now).sort((a, b) => a.at - b.at)) {
+          armed.delete(handle)
+          handle.callback()
+        }
+        await new Promise(resolve => setImmediate(resolve))
+      }
+    },
+  }
+}
+
+/** Let queued work run as far as it can without any time passing. */
+async function settled() {
+  for (let round = 0; round < 20; round += 1) await new Promise(resolve => setImmediate(resolve))
+}
+
+/** Insert a raw `board_operation` row, as a crash, a repair or another build could leave it. */
+function rawRecord(store, operationId, json, at, fingerprint = 'f') {
+  store.transaction(tx => {
+    tx.run(`INSERT INTO board_operation (operation_id, view_id, task_id, fingerprint, outcome_json, recorded_at)
+            VALUES (?, 'default', 'T-9', ?, ?, ?)`, operationId, fingerprint, json, at)
+  })
+}
+
+/** Ids of every stored move record, read straight from the table. */
+function storedIds(store) {
+  return store.read(reader => reader.all('SELECT operation_id FROM board_operation ORDER BY operation_id')).map(row => row.operation_id)
+}
+
+test('S5-01: a pending rezone outlives the retention window and a closed and reopened store, and its replay finishes it once', async () => {
   const clock = manualClock()
-  const state = await openState(tempDir())
+  const dir = tempDir()
+  let state = await openState(dir)
   const graph = memoryGraph([task('T-1'), task('T-2')])
   const first = boardOver({ store: state.store, graph, clock, wrapPersistence: failingWrites(1) })
   let second
@@ -175,10 +221,12 @@ test('S5-01: a pending rezone outlives the retention window and a restart, and i
     assert.equal(failed.error.details.stateChanged, true)
     assert.equal((await graph.get('T-1')).state, 'blocked')
     first.board.stop()
+    state.close()
 
-    // Past retention, on a new service over the same store (a restart): the prune
-    // runs before the replay and must not take the pending record with it.
+    // Past retention, after a cold restart: the prune runs before the replay and
+    // must not take the pending record with it.
     clock.advance(controller.BOARD_OPERATION_RETENTION_MS + 1)
+    state = await openState(dir)
     second = boardOver({ store: state.store, graph, clock })
     const replay = await second.commands.move(intent)
     assert.equal(replay.ok, true, `the replay finishes the move: ${JSON.stringify(replay)}`)
@@ -208,13 +256,21 @@ test('S5-01: retention deletes only finished records; pending and unreadable one
     assert.equal(pending.ok, false)
     const finished = await h.commands.move({ ...dropOf(await h.board.fresh(), 'T-3', { beforeTaskId: 'T-2' }), operationId: 'op-done' })
     assert.equal(finished.ok, true)
-    // A row this build cannot read, and one whose pending field is not an object.
-    h.state.store.transaction(tx => {
-      tx.run(`INSERT INTO board_operation (operation_id, view_id, task_id, fingerprint, outcome_json, recorded_at)
-              VALUES ('op-garbled', 'default', 'T-9', 'f', '{not json', ?)`, clock.now())
-      tx.run(`INSERT INTO board_operation (operation_id, view_id, task_id, fingerprint, outcome_json, recorded_at)
-              VALUES ('op-null', 'default', 'T-9', 'f', '{"pending":null,"command":"board.rezone","operationId":"op-null","taskId":"T-9"}', ?)`, clock.now())
-    })
+    // Rows this build cannot read: malformed JSON, a pending field that is not an
+    // object, JSON that is not an object, and objects missing an outcome's fields
+    // (a NULL from a missing field must not leave a row neither pruned nor listed).
+    const unreadable = {
+      'op-garbled': '{not json',
+      'op-null': '{"pending":null,"command":"board.rezone","operationId":"op-null","taskId":"T-9"}',
+      'op-empty': '{}',
+      'op-partial': '{"command":"board.rezone"}',
+      'op-nocommand': '{"command":null,"operationId":"x","taskId":"y"}',
+      'op-array': '[]',
+      'op-text': '"x"',
+      'op-number': '123',
+      'op-jsonnull': 'null',
+    }
+    for (const [id, json] of Object.entries(unreadable)) rawRecord(h.state.store, id, json, clock.now())
     assert.deepEqual(h.commands.unresolved(), [], 'nothing is past the window yet')
 
     clock.advance(3_600_001)
@@ -228,29 +284,173 @@ test('S5-01: retention deletes only finished records; pending and unreadable one
     const next = await h.commands.move({ ...dropOf(again, 'T-2', { beforeTaskId: 'T-3' }), operationId: 'op-trigger' })
     assert.equal(next.ok, true, JSON.stringify(next))
 
-    assert.equal(h.persistence.operation('op-done'), undefined, 'the old finished record is pruned')
-    assert.ok(h.persistence.operation('op-cutoff') !== undefined, 'a record exactly at the cutoff stays')
+    const kept = storedIds(h.state.store)
+    assert.equal(kept.includes('op-done'), false, 'the old finished record is deleted, not merely unreadable')
+    assert.ok(kept.includes('op-cutoff'), 'a record exactly at the cutoff stays')
     assert.equal(h.persistence.operation('op-pending').pending.reason, 'waits on the vendor', 'the pending record stays')
-    const kept = h.state.store.read(reader => reader.all('SELECT operation_id FROM board_operation ORDER BY operation_id')).map(row => row.operation_id)
-    assert.ok(kept.includes('op-garbled') && kept.includes('op-null'), 'unreadable rows are not deleted silently')
+    for (const id of Object.keys(unreadable)) assert.ok(kept.includes(id), `${id} is not deleted silently`)
 
     const queue = h.commands.unresolved()
     assert.deepEqual(queue.map(entry => [entry.operationId, entry.status]).sort(), [
-      ['op-garbled', 'unreadable'],
-      ['op-null', 'unreadable'],
+      ...Object.keys(unreadable).map(id => [id, 'unreadable']),
       ['op-pending', 'pending'],
-    ])
+    ].sort())
     const waiting = queue.find(entry => entry.operationId === 'op-pending')
     assert.equal(waiting.taskId, 'T-1')
     assert.equal(waiting.pending.toState, 'blocked')
+    assert.match(waiting.fingerprint, /^[0-9a-f]{32}$/)
   } finally {
     h.close()
   }
 })
 
-test('S5-02: a board read stuck inside a move does not outlive the move deadline, and the queue moves on', async () => {
+test('S5-01: the recovery queue pages through every record without loss or overlap', async () => {
+  const clock = manualClock()
+  const h = await harness([task('T-1')], { clock, commandOptions: { retentionMs: 1000 } })
+  try {
+    for (let index = 0; index < 105; index += 1) {
+      rawRecord(h.state.store, `op-${String(index).padStart(3, '0')}`, '{}', clock.now() + (index % 7))
+    }
+    clock.advance(10_000)
+    const first = h.commands.unresolved()
+    assert.equal(first.length, 100)
+    const rest = h.commands.unresolved({ after: first.at(-1) })
+    assert.equal(rest.length, 5)
+    const all = [...first, ...rest].map(entry => entry.operationId)
+    assert.equal(new Set(all).size, 105, 'no record is listed twice, none is missed')
+    assert.deepEqual(h.commands.unresolved({ limit: 3 }).map(entry => entry.operationId), all.slice(0, 3))
+  } finally {
+    h.close()
+  }
+})
+
+test('S5-01: an unreadable recovery queue is a typed failure, never an empty one', () => {
+  const base = { board: { fresh: async () => { throw new Error('unused') } }, resolveGraph: () => undefined, clock: manualClock() }
+  const throwing = controller.createBoardCommandService({ ...base, persistence: () => { throw new Error('store locked') } })
+  assert.throws(() => throwing.unresolved(), error => error.code === 'ADAPTER_UNAVAILABLE')
+  const failingRead = controller.createBoardCommandService({
+    ...base,
+    persistence: () => ({ unresolvedOperations: () => { throw new Error('SQLITE_BUSY') } }),
+  })
+  assert.throws(() => failingRead.unresolved(), error => error.code === 'ADAPTER_UNAVAILABLE')
+  const none = controller.createBoardCommandService({ ...base, persistence: () => undefined })
+  assert.deepEqual(none.unresolved(), [], 'no tables at all is an empty queue')
+})
+
+test('S5-01: a transition the graph refused leaves no pending record behind', async () => {
+  const graph = memoryGraph([task('T-1')])
+  graph.transition = async () => {
+    throw new core.MyWorkError('STALE_REVISION', 'task T-1 moved on')
+  }
+  const h = await harness([], { graph })
+  try {
+    const outcome = await h.commands.move(blockOf(await h.board.fresh(), 'T-1', 'op-refused'))
+    assert.equal(outcome.ok, false)
+    assert.equal(outcome.error.details.stateChanged, false)
+    assert.equal(h.persistence.operation('op-refused'), undefined, 'a move that provably did not start leaves nothing to finish')
+  } finally {
+    h.close()
+  }
+})
+
+test('S5-01: a pending move another writer overtook is refused once and its record dropped', async () => {
+  const h = await harness([task('T-1'), task('T-2')], { wrapPersistence: failingWrites(1) })
+  try {
+    const intent = blockOf(await h.board.fresh(), 'T-1', 'op-overtaken')
+    assert.equal((await h.commands.move(intent)).ok, false)
+    h.graph.put(task('T-1', 'cancelled', { revision: 3 }))
+    const retry = await h.commands.move(intent)
+    assert.equal(retry.ok, false)
+    assert.equal(retry.error.code, 'STALE_COLUMN_REVISION')
+    assert.equal(h.persistence.operation('op-overtaken'), undefined, 'the record no longer waits for a retry that is always stale')
+  } finally {
+    h.close()
+  }
+})
+
+test('S5-01: an operator finishes or discards what the recovery queue lists', async () => {
+  const clock = manualClock()
+  const h = await harness([task('T-1'), task('T-2'), task('T-3')], {
+    clock,
+    commandOptions: { retentionMs: 1000 },
+    wrapPersistence: failingWrites(1),
+  })
+  try {
+    assert.equal((await h.commands.move(blockOf(await h.board.fresh(), 'T-1', 'op-landed', 'vendor'))).ok, false)
+    // A pending record whose state change never landed (the task is still ready).
+    h.persistence.beginOperation('default', {
+      fingerprint: 'fp-never',
+      pending: { operationId: 'op-never', taskId: 'T-2', fromState: 'ready', toState: 'blocked', zone: 'blocked', reason: 'never' },
+      at: clock.now(),
+    })
+    rawRecord(h.state.store, 'op-bad', '{}', clock.now(), 'fp-bad')
+    clock.advance(5_000)
+    const queue = Object.fromEntries(h.commands.unresolved().map(entry => [entry.operationId, entry]))
+    assert.deepEqual(Object.keys(queue).sort(), ['op-bad', 'op-landed', 'op-never'])
+
+    const wrong = await h.commands.resolve({ operationId: 'op-landed', fingerprint: 'not-it', decision: 'finish' })
+    assert.equal(wrong.ok, false)
+    assert.equal(wrong.error.code, 'TASK_CONFLICT', 'a decision about another version of the record is refused')
+
+    const finished = await h.commands.resolve({ operationId: 'op-landed', fingerprint: queue['op-landed'].fingerprint, decision: 'finish' })
+    assert.equal(finished.ok, true, JSON.stringify(finished))
+    assert.equal(finished.value.decision, 'finished')
+    assert.equal(finished.value.move.toState, 'blocked')
+    const card = (await h.board.fresh()).zones.find(zone => zone.zone === 'blocked').cards.find(entry => entry.taskId === 'T-1')
+    assert.equal(card.moveReason, 'vendor', 'the stored reason lands with the card')
+    assert.ok(h.persistence.operation('op-landed').outcome !== undefined)
+    assert.deepEqual(h.graph.transitions, [{ id: 'T-1', to: 'blocked' }], 'finishing moved nothing in the graph')
+
+    const never = await h.commands.resolve({ operationId: 'op-never', fingerprint: 'fp-never', decision: 'finish' })
+    assert.equal(never.ok, false)
+    assert.equal(never.error.details.stateChanged, false, 'a move that never landed is not "finished"')
+    const dropped = await h.commands.resolve({ operationId: 'op-never', fingerprint: 'fp-never', decision: 'discard' })
+    assert.equal(dropped.ok && dropped.value.decision, 'discarded')
+
+    const bad = await h.commands.resolve({ operationId: 'op-bad', fingerprint: 'fp-bad', decision: 'discard' })
+    assert.equal(bad.ok, true)
+    assert.equal(storedIds(h.state.store).includes('op-bad'), false)
+
+    const done = await h.commands.resolve({ operationId: 'op-landed', fingerprint: queue['op-landed'].fingerprint, decision: 'discard' })
+    assert.equal(done.ok, false, 'a finished record is a retry\'s answer, never discarded')
+    assert.deepEqual(h.commands.unresolved(), [])
+  } finally {
+    h.close()
+  }
+})
+
+test('S5-01: writing over a corrupt record of the same key fails no statement and overwrites nothing', async () => {
+  const h = await harness([task('T-1')])
+  try {
+    rawRecord(h.state.store, 'op-corrupt', '{not json', 1, 'fp-same')
+    const outcome = {
+      operationId: 'op-corrupt', command: 'board.reorder', taskId: 'T-1', fromState: 'ready', toState: 'ready',
+      zone: 'ready', order: 'a0', boardRevision: 1, replayed: false,
+    }
+    // Same fingerprint, so the upsert's own guard is what meets the malformed JSON.
+    h.persistence.writePlacements('default', [], { fingerprint: 'fp-same', outcome, at: 2 })
+    h.persistence.updateOperation(outcome)
+    const raw = h.state.store.read(reader => reader.get("SELECT outcome_json FROM board_operation WHERE operation_id = 'op-corrupt'"))
+    assert.equal(raw.outcome_json, '{not json', 'the corrupt row is left for the operator, not overwritten')
+  } finally {
+    h.close()
+  }
+})
+
+test('S5-02: move budgets are validated, so a typo cannot turn every deadline into "now"', () => {
+  const base = { board: { fresh: async () => { throw new Error('unused') } }, resolveGraph: () => undefined, persistence: () => undefined, clock: manualClock() }
+  for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31]) {
+    assert.throws(() => controller.createBoardCommandService({ ...base, commandTimeoutMs: bad }), TypeError, `commandTimeoutMs ${String(bad)}`)
+    assert.throws(() => controller.createBoardCommandService({ ...base, graphTimeoutMs: bad }), TypeError, `graphTimeoutMs ${String(bad)}`)
+  }
+  assert.throws(() => controller.createBoardCommandService({ ...base, retentionMs: Number.NaN }), TypeError)
+  assert.equal(controller.BOARD_TIMER_MAX_MS, 2 ** 31 - 1)
+})
+
+test('S5-02: a board read stuck inside a move is bounded by the move deadline, not by the graph budget', async () => {
   const graph = memoryGraph([task('H-1'), task('H-2')])
-  const h = await harness([], { graph, commandOptions: { graphTimeoutMs: 20 } })
+  const timers = commandTimers()
+  const h = await harness([], { graph, commandOptions: { commandTimeoutMs: 40, graphTimeoutMs: 60_000, timers } })
   try {
     const seen = await h.board.fresh()
     const tasks = await graph.list()
@@ -258,15 +458,20 @@ test('S5-02: a board read stuck inside a move does not outlive the move deadline
     graph.list = () => new Promise(resolve => {
       release = resolve
     })
-    const stuck = await h.commands.move({ ...dropOf(seen, 'H-1', { beforeTaskId: 'H-2' }), operationId: 'op-stuck' })
-    assert.equal(stuck.ok, false, 'the move is answered while the read still hangs')
-    assert.equal(stuck.error.code, 'ADAPTER_UNAVAILABLE')
-    assert.equal(stuck.error.details.stateChanged, false)
-    assert.equal(stuck.error.details.timedOut, true)
+    const stuck = h.commands.move({ ...dropOf(seen, 'H-1', { beforeTaskId: 'H-2' }), operationId: 'op-stuck' })
+    await settled()
+    await timers.advance(40)
+    const answer = await stuck
+    assert.equal(answer.ok, false, 'the move is answered while the read still hangs')
+    assert.equal(answer.error.code, 'ADAPTER_UNAVAILABLE')
+    assert.equal(answer.error.details.stateChanged, false)
+    assert.equal(answer.error.details.timedOut, true)
     assert.equal(h.persistence.operation('op-stuck'), undefined, 'nothing was recorded for a move that never started')
 
-    const behind = await h.commands.move({ ...dropOf(seen, 'H-1', { beforeTaskId: 'H-2' }), operationId: 'op-behind' })
-    assert.equal(behind.ok, false, 'the next move is bounded too, not stuck behind the old read')
+    const behind = h.commands.move({ ...dropOf(seen, 'H-1', { beforeTaskId: 'H-2' }), operationId: 'op-behind' })
+    await settled()
+    await timers.advance(40)
+    assert.equal((await behind).ok, false, 'the next move is bounded too, not stuck behind the old read')
 
     graph.list = async () => tasks
     release(tasks)
@@ -281,16 +486,18 @@ test('S5-02: moves queued behind a hung transition are answered by their own dea
   const graph = memoryGraph([task('Q-1'), task('Q-2'), task('Q-3')])
   const transition = graph.transition.bind(graph)
   graph.transition = () => new Promise(() => {})
-  const h = await harness([], { graph, commandOptions: { commandTimeoutMs: 60 } })
+  const timers = commandTimers()
+  const h = await harness([], { graph, commandOptions: { commandTimeoutMs: 60, timers } })
   try {
     const seen = await h.board.fresh()
-    const started = Date.now()
-    const [hung, second, third] = await Promise.all([
+    const answers = Promise.all([
       h.commands.move(blockOf(seen, 'Q-1', 'op-hung')),
       h.commands.move({ ...dropOf(seen, 'Q-3', { beforeTaskId: 'Q-2' }), operationId: 'op-q2' }),
       h.commands.move({ ...dropOf(seen, 'Q-2', { beforeTaskId: 'Q-1' }), operationId: 'op-q3' }),
     ])
-    assert.ok(Date.now() - started < 5_000, 'every answer came within the deadline, not after the hung call')
+    await settled()
+    await timers.advance(60)
+    const [hung, second, third] = await answers
     assert.equal(hung.ok, false)
     assert.equal(hung.error.details.stateUnknown, true, 'a timed-out transition is unknown, never "not moved"')
     assert.ok(h.persistence.operation('op-hung').pending !== undefined, 'its pending record waits for reconciliation')
@@ -307,6 +514,80 @@ test('S5-02: moves queued behind a hung transition are answered by their own dea
     assert.equal(h.persistence.operation('op-q2'), undefined)
     assert.equal(h.persistence.operation('op-q3'), undefined)
     assert.deepEqual(graph.transitions, [], 'the hung transition never landed and nothing else transitioned')
+  } finally {
+    h.close()
+  }
+})
+
+test('S5-02: a retry that expires in the queue answers the outcome already recorded under its key', async () => {
+  const graph = memoryGraph([task('R-1'), task('R-2'), task('R-3')])
+  const transition = graph.transition.bind(graph)
+  const timers = commandTimers()
+  const h = await harness([], { graph, commandOptions: { commandTimeoutMs: 50, timers } })
+  try {
+    const intent = { ...dropOf(await h.board.fresh(), 'R-2', { beforeTaskId: 'R-1' }), operationId: 'op-once' }
+    const first = await h.commands.move(intent)
+    assert.equal(first.ok, true)
+
+    graph.transition = () => new Promise(() => {})
+    const ahead = h.commands.move(blockOf(await h.board.fresh(), 'R-3', 'op-ahead'))
+    const retry = h.commands.move(intent)
+    await settled()
+    await timers.advance(50)
+    const replayed = await retry
+    assert.equal(replayed.ok, true, `the lost answer is replayed, not denied: ${JSON.stringify(replayed)}`)
+    assert.equal(replayed.value.replayed, true)
+    assert.equal(replayed.value.order, first.value.order)
+    await ahead
+    graph.transition = transition
+  } finally {
+    h.close()
+  }
+})
+
+test('S5-02: a retry of a pending move that times out before asking the graph is unknown, not "not moved"', async () => {
+  const graph = memoryGraph([task('P-1'), task('P-2')])
+  const timers = commandTimers()
+  const h = await harness([], { graph, commandOptions: { commandTimeoutMs: 40, graphTimeoutMs: 60_000, timers }, wrapPersistence: failingWrites(1) })
+  try {
+    const intent = blockOf(await h.board.fresh(), 'P-1', 'op-p')
+    assert.equal((await h.commands.move(intent)).error.details.stateChanged, true)
+    let release
+    const tasks = await graph.list()
+    graph.list = () => new Promise(resolve => {
+      release = resolve
+    })
+    const retry = h.commands.move(intent)
+    await settled()
+    await timers.advance(40)
+    const answer = await retry
+    assert.equal(answer.ok, false)
+    assert.equal(answer.error.details.stateUnknown, true)
+    assert.equal(answer.error.details.stateChanged, undefined)
+    release(tasks)
+  } finally {
+    h.close()
+  }
+})
+
+test('S5-02: a move whose follow-up read is degraded keeps the revision it was decided against', async () => {
+  const graph = memoryGraph([task('D-1'), task('D-2')])
+  const h = await harness([], {
+    graph,
+    wrapPersistence: inner => ({
+      ...inner,
+      writePlacements(...args) {
+        inner.writePlacements(...args)
+        graph.failList = new Error('bd went away')
+      },
+    }),
+  })
+  try {
+    const seen = await h.board.fresh()
+    const outcome = await h.commands.move({ ...dropOf(seen, 'D-2', { beforeTaskId: 'D-1' }), operationId: 'op-degraded' })
+    assert.equal(outcome.ok, true, JSON.stringify(outcome))
+    assert.equal(outcome.value.boardRevision, seen.boardRevision, 'no revision of a degraded picture is reported as the move\'s')
+    assert.equal(h.persistence.operation('op-degraded').columns, undefined, 'no zone change is recorded from a degraded read')
   } finally {
     h.close()
   }
