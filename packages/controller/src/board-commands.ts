@@ -53,7 +53,13 @@ import {
   type OrderedCard,
   type ResolvedDrop,
 } from '@dsh-mywork/core'
-import type { BoardColumnChange, BoardPendingMove, BoardPlacementRow, BoardPersistence } from './board-store.ts'
+import type {
+  BoardColumnChange,
+  BoardPendingMove,
+  BoardPlacementRow,
+  BoardPersistence,
+  BoardUnresolvedOperation,
+} from './board-store.ts'
 
 /** A refusal: a domain code, or the API's `idempotency-key-reused`. */
 export interface BoardMoveRefusal {
@@ -97,12 +103,21 @@ export interface BoardCommandOptions {
   readonly writer?: () => boolean
   /** Deadline of one task-graph call; default {@link BOARD_GRAPH_TIMEOUT_MS}. */
   readonly graphTimeoutMs?: number
+  /**
+   * Absolute deadline of one move, from the moment it is queued: the wait behind
+   * earlier moves, the board read, the task read and the transition all spend
+   * the same budget, which no await extends. Default {@link BOARD_COMMAND_TIMEOUT_MS}.
+   */
+  readonly commandTimeoutMs?: number
   /** How long move records are kept; default {@link BOARD_OPERATION_RETENTION_MS}. */
   readonly retentionMs?: number
 }
 
 /** Deadline of one task-graph call made by a move. */
 export const BOARD_GRAPH_TIMEOUT_MS = 30_000
+
+/** Absolute deadline of one move, queue wait included (S5-02). */
+export const BOARD_COMMAND_TIMEOUT_MS = 30_000
 
 /**
  * How long a move record answers retries: far beyond any client retry, short
@@ -133,6 +148,14 @@ export interface BoardCommandService {
    * @param intents - the drops.
    */
   moveMany(intents: readonly DropIntent[]): Promise<readonly BoardMoveOutcome[]>
+  /**
+   * Move records the retention window has passed but that are not finished —
+   * started rezones still pending, rows this build cannot read — for the
+   * operator's recovery queue (Q-40). Retention never deletes them; a retry of
+   * the same move finishes a pending one, anything else needs a decision.
+   * Empty when the board has no tables.
+   */
+  unresolved(): readonly BoardUnresolvedOperation[]
 }
 
 const ZONES = new Set<string>(BOARD_ZONES)
@@ -286,6 +309,7 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
   const viewId = options.viewId ?? 'default'
   const { board, clock } = options
   const graphTimeoutMs = options.graphTimeoutMs ?? BOARD_GRAPH_TIMEOUT_MS
+  const commandTimeoutMs = options.commandTimeoutMs ?? BOARD_COMMAND_TIMEOUT_MS
   const retentionMs = options.retentionMs ?? BOARD_OPERATION_RETENTION_MS
   const writer = options.writer ?? (() => true)
   /** Tail of the queue: every move starts after the previous one settled. */
@@ -304,17 +328,20 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
   }
 
   /**
-   * One graph call with a deadline. A `bd` process that hangs would otherwise
-   * hold the queue — and with it every later move — forever. A call that times
-   * out may still land; every caller of a *write* re-reads the task before it
-   * decides what happened.
+   * One awaited call with a deadline: the shorter of one graph call's budget and
+   * what is left of the move's own `deadline` (a `performance.now()` reading).
+   * A `bd` process that hangs — or a board read stuck behind one — would
+   * otherwise hold the queue, and with it every later move, forever. A call that
+   * times out may still land; every caller of a *write* re-reads the task before
+   * it decides what happened.
    */
-  const timed = <T>(work: Promise<T>, what: string): Promise<T> => new Promise<T>((done, fail) => {
+  const timed = <T>(work: Promise<T>, what: string, deadline: number): Promise<T> => new Promise<T>((done, fail) => {
+    const ms = Math.max(0, Math.min(graphTimeoutMs, deadline - performance.now()))
     const timer = setTimeout(() => {
-      fail(new MyWorkError('ADAPTER_UNAVAILABLE', `dsh-mywork: the task graph did not answer ${what} within ${String(graphTimeoutMs)} ms`, {
+      fail(new MyWorkError('ADAPTER_UNAVAILABLE', `dsh-mywork: the task graph did not answer ${what} within ${String(ms)} ms`, {
         details: { timedOut: true },
       }))
-    }, graphTimeoutMs)
+    }, ms)
     work.then(value => {
       clearTimeout(timer)
       done(value)
@@ -325,9 +352,9 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
   })
 
   /** The task's state now, or `undefined` when the graph cannot say. */
-  const stateNow = async (graph: TaskGraphPort, taskId: string): Promise<TaskState | undefined> => {
+  const stateNow = async (graph: TaskGraphPort, taskId: string, deadline: number): Promise<TaskState | undefined> => {
     try {
-      return (await timed(graph.get(taskId), `reading task "${taskId}"`)).state
+      return (await timed(graph.get(taskId), `reading task "${taskId}"`, deadline)).state
     } catch {
       return undefined
     }
@@ -434,6 +461,7 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
     decided: BoardMoveResult,
     digest: string,
     batch: BatchZones | undefined,
+    deadline: number,
   ): Promise<BoardMoveOutcome> => {
     // A controller that lost the lease writes nothing more. A rezone that already
     // landed keeps its pending record, so the leader's retry finishes it.
@@ -455,7 +483,15 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
         stateChanged: decided.command === 'board.rezone',
       })
     }
-    const after = await board.fresh()
+    // The move is done; the read after it only reports the new revisions. A read
+    // that does not come back in time leaves the record with the revision the
+    // move was decided against, as a failed update below does.
+    let after: BoardSnapshot
+    try {
+      after = await timed(board.fresh(), 'reading the board after the move', deadline)
+    } catch {
+      return { ok: true, value: decided }
+    }
     const columns: BoardColumnChange[] = []
     for (const zone of after.zones) {
       const before = snapshot.zones.find(entry => entry.zone === zone.zone)?.columnRevision
@@ -485,8 +521,9 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
     pending: BoardPendingMove,
     digest: string,
     batch: BatchZones | undefined,
+    deadline: number,
   ): Promise<BoardMoveOutcome | undefined> => {
-    const state = await stateNow(graph, pending.taskId)
+    const state = await stateNow(graph, pending.taskId, deadline)
     if (state === undefined) {
       return refused('ADAPTER_UNAVAILABLE', `task "${pending.taskId}" could not be read to finish its move`, { taskId: pending.taskId })
     }
@@ -522,10 +559,10 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       boardRevision: snapshot.boardRevision,
       replayed: false,
     })
-    return finish(persistence, snapshot, rows, decided, digest, batch)
+    return finish(persistence, snapshot, rows, decided, digest, batch, deadline)
   }
 
-  const apply = async (requested: DropIntent, batch?: BatchZones): Promise<BoardMoveOutcome> => {
+  const apply = async (requested: DropIntent, deadline: number, batch?: BatchZones): Promise<BoardMoveOutcome> => {
     let intent = requested
     const parts = resolve()
     if (parts === undefined) {
@@ -555,7 +592,17 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       return { ok: true, value: Object.freeze({ ...recorded.outcome, replayed: true }) }
     }
 
-    const snapshot = await board.fresh()
+    let snapshot: BoardSnapshot
+    try {
+      snapshot = await timed(board.fresh(), 'reading the board', deadline)
+    } catch {
+      // Nothing was started: a stuck read only delays the decision, so the move is
+      // refused as not applied, and the queue moves on.
+      return refused('ADAPTER_UNAVAILABLE', 'the board could not be read in time, so the move was not applied; retry it', {
+        stateChanged: false,
+        timedOut: true,
+      })
+    }
     if (
       snapshot.panelState === 'degraded'
       || snapshot.panelState === 'unavailable'
@@ -567,7 +614,7 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       })
     }
     if (recorded?.pending !== undefined) {
-      const recovered = await recover(graph, persistence, snapshot, intent, recorded.pending, digest, batch)
+      const recovered = await recover(graph, persistence, snapshot, intent, recorded.pending, digest, batch, deadline)
       if (recovered !== undefined) return recovered
     }
     if (batch !== undefined) {
@@ -605,7 +652,7 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       // board's picture can be older than the graph.
       let task
       try {
-        task = await timed(graph.get(card.taskId), `reading task "${card.taskId}"`)
+        task = await timed(graph.get(card.taskId), `reading task "${card.taskId}"`, deadline)
       } catch (error) {
         return refusalOf(error, `task "${card.taskId}" could not be read`)
       }
@@ -617,6 +664,15 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       }
       const pure = transitionTask(task, { to: drop.toState, expectedRevision: task.revision, at: clock.now() }, meta)
       if (!pure.ok) return refused(pure.error.code, pure.error.message, pure.error.details)
+      // Out of time before anything was written: refuse cleanly rather than start
+      // a transition whose answer this move could no longer wait for.
+      if (deadline - performance.now() <= 0) {
+        return refused('ADAPTER_UNAVAILABLE', `task "${card.taskId}" was not moved: the move ran out of time before it started`, {
+          taskId: card.taskId,
+          stateChanged: false,
+          timedOut: true,
+        })
+      }
       // The pending record lands before the graph is asked: whatever happens
       // after this line, a retry with the same key can tell what to finish.
       try {
@@ -641,11 +697,11 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       const late = notWriter()
       if (late !== undefined) return late
       try {
-        await timed(graph.transition({ id: card.taskId, to: drop.toState, meta, expectedRevision: task.revision }), `moving task "${card.taskId}"`)
+        await timed(graph.transition({ id: card.taskId, to: drop.toState, meta, expectedRevision: task.revision }), `moving task "${card.taskId}"`, deadline)
       } catch (error) {
         // A transition can fail after it landed (the backend wrote, then its
         // read-back failed or timed out). Ask the graph instead of guessing.
-        const landed = await stateNow(graph, card.taskId)
+        const landed = await stateNow(graph, card.taskId, deadline)
         if (landed !== drop.toState) {
           const failure = refusalOf(error, `task "${card.taskId}" could not be moved to "${drop.toState}"`)
           // A call that ran out of time may still be writing: the state read just
@@ -675,18 +731,46 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       boardRevision: snapshot.boardRevision,
       replayed: false,
     })
-    return finish(persistence, snapshot, rows, decided, digest, batch)
+    return finish(persistence, snapshot, rows, decided, digest, batch, deadline)
   }
 
   const enqueue = (intent: DropIntent, batch?: BatchZones): Promise<BoardMoveOutcome> => {
+    // The move's budget starts now, before it waits behind earlier moves.
+    const deadline = performance.now() + commandTimeoutMs
+    /** Set once the move began; from then on `apply` keeps its own deadline. */
+    let started = false
+    /** Set when the deadline passed in the queue: the move must never start later. */
+    let expired = false
     // A typed failure is a refusal like any other; anything else is a defect and
     // propagates, so the route answers `500 internal` instead of blaming the graph.
-    const next = queue.then(() => apply(intent, batch)).catch((error: unknown) => {
+    const waitedTooLong = (): BoardMoveOutcome =>
+      refused('ADAPTER_UNAVAILABLE', 'the move was not applied: it waited too long behind other moves', { stateChanged: false, timedOut: true })
+    const next = queue.then(() => {
+      // Its timer may not have run yet when the deadline passed: the clock decides.
+      if (expired || performance.now() >= deadline) return waitedTooLong()
+      started = true
+      return apply(intent, deadline, batch)
+    }).catch((error: unknown) => {
       if (isMyWorkError(error)) return refused(error.code, 'the move could not be applied')
       throw error
     })
     queue = next.catch(() => undefined)
-    return next
+    return new Promise<BoardMoveOutcome>((done, fail) => {
+      const timer = setTimeout(() => {
+        // A move still waiting for its turn is answered now and dropped; one that
+        // began is bounded by its own awaits and answers what really happened.
+        if (started) return
+        expired = true
+        done(waitedTooLong())
+      }, Math.max(0, deadline - performance.now()))
+      next.then(value => {
+        clearTimeout(timer)
+        done(value)
+      }, (error: unknown) => {
+        clearTimeout(timer)
+        fail(error)
+      })
+    })
   }
 
   return Object.freeze({
@@ -697,6 +781,16 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       const batch: BatchZones = { origin: new Map(), last: new Map() }
       for (const intent of intents) outcomes.push(await enqueue(intent, batch))
       return Object.freeze(outcomes)
+    },
+    unresolved(): readonly BoardUnresolvedOperation[] {
+      // The tables alone answer this; a missing graph does not hide what waits.
+      let persistence: BoardPersistence | undefined
+      try {
+        persistence = options.persistence()
+      } catch {
+        persistence = undefined
+      }
+      return persistence === undefined ? Object.freeze([]) : persistence.unresolvedOperations(clock.now() - retentionMs)
     },
   })
 }

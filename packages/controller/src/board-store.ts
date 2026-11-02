@@ -122,6 +122,25 @@ export interface BoardOperationRecord {
   readonly at: number
 }
 
+/** A move record retention keeps because it is not finished. */
+export interface BoardUnresolvedOperation {
+  /** Idempotency key of the move. */
+  readonly operationId: string
+  /** View the move acted on. */
+  readonly viewId: string
+  /** Task the move named. */
+  readonly taskId: TaskId
+  /** Clock reading of the record. */
+  readonly at: number
+  /**
+   * `pending` — a started rezone a retry of the same move can finish;
+   * `unreadable` — a row this build cannot read, left for an operator.
+   */
+  readonly status: 'pending' | 'unreadable'
+  /** The started rezone, when the record is pending. */
+  readonly pending?: BoardPendingMove
+}
+
 /** The board's persistence port. */
 export interface BoardPersistence {
   /**
@@ -173,13 +192,28 @@ export interface BoardPersistence {
    */
   operation(operationId: string): BoardOperationRecord | undefined
   /**
-   * Delete move records older than `before`. Retries only make sense within a
-   * client's retry horizon; past it a record is dead weight in a table that
-   * would otherwise grow with every drag.
-   * @param before - clock reading; strictly older records go.
+   * Delete **finished** move records older than `before`. Retries only make
+   * sense within a client's retry horizon; past it a finished record is dead
+   * weight in a table that would otherwise grow with every drag.
+   *
+   * A pending record is never deleted here, however old: it is the only place
+   * the reason of a started rezone lives, and without it a retry of a move
+   * whose state change already landed is refused as stale. A row this build
+   * cannot read is kept too — deleting it would decide what it was. Both stay
+   * for {@link unresolvedOperations} to report.
+   * @param before - clock reading; strictly older finished records go.
    * @returns how many records were deleted.
    */
   pruneOperations(before: number): number
+  /**
+   * Records retention keeps because they are not finished: started rezones
+   * still pending, and rows this build cannot read. Oldest first. A pending one
+   * is finished by a retry of the same move; anything else waits for an
+   * operator's decision.
+   * @param before - clock reading; only records strictly older are listed.
+   * @param limit - most records to list; default 100.
+   */
+  unresolvedOperations(before: number, limit?: number): readonly BoardUnresolvedOperation[]
   /**
    * Delete placement rows that no longer describe a card: its task left the
    * graph, or it now renders in another zone. Such a row is already ignored by
@@ -239,6 +273,19 @@ function memoOf(json: string | undefined): BoardProjectionState | undefined {
     zones: Object.freeze(zones),
   })
 }
+
+/**
+ * SQL predicate of a record that is finished and readable: valid JSON, no
+ * pending move, and a move outcome's identifying fields — the shape
+ * {@link recordOf} reads as an outcome. `CASE` guards `json_extract`, which
+ * fails on malformed JSON instead of answering false.
+ */
+const FINISHED_RECORD = `(CASE WHEN json_valid(outcome_json) AND json_type(outcome_json) = 'object' THEN
+  json_type(outcome_json, '$.pending') IS NULL
+  AND json_extract(outcome_json, '$.command') IN ('board.reorder', 'board.rezone')
+  AND json_type(outcome_json, '$.operationId') = 'text'
+  AND json_type(outcome_json, '$.taskId') = 'text'
+ELSE 0 END)`
 
 /** The stored JSON of a record: a finished outcome (with its zone changes) or a pending move. */
 function recordJson(record: BoardOperationRecord): string {
@@ -459,7 +506,30 @@ export function createBoardPersistence(backend: BoardStoreBackend): BoardPersist
     },
 
     pruneOperations(before: number): number {
-      return backend.transaction(tx => tx.run('DELETE FROM board_operation WHERE recorded_at < ?', before))
+      return backend.transaction(tx => tx.run(
+        `DELETE FROM board_operation WHERE recorded_at < ? AND ${FINISHED_RECORD}`,
+        before,
+      ))
+    },
+
+    unresolvedOperations(before: number, limit = 100): readonly BoardUnresolvedOperation[] {
+      return backend.read(reader => Object.freeze(reader.all(
+        `SELECT operation_id, view_id, task_id, outcome_json, recorded_at FROM board_operation
+         WHERE recorded_at < ? AND NOT ${FINISHED_RECORD}
+         ORDER BY recorded_at, operation_id LIMIT ?`,
+        before,
+        Math.max(1, Math.floor(limit)),
+      ).map(row => {
+        const pending = recordOf(text(row, 'outcome_json'))?.pending
+        return Object.freeze({
+          operationId: text(row, 'operation_id') ?? '',
+          viewId: text(row, 'view_id') ?? '',
+          taskId: text(row, 'task_id') ?? '',
+          at: Number(row.recorded_at),
+          status: pending === undefined ? 'unreadable' as const : 'pending' as const,
+          ...(pending === undefined ? {} : { pending }),
+        })
+      })))
     },
 
     forgetPlacements(viewId: string, rows: readonly BoardStaleRow[]): void {

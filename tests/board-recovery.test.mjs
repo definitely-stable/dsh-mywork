@@ -162,6 +162,156 @@ test('F2: move records older than the retention window are pruned', async () => 
   }
 })
 
+test('S5-01: a pending rezone outlives the retention window and a restart, and its replay finishes it once', async () => {
+  const clock = manualClock()
+  const state = await openState(tempDir())
+  const graph = memoryGraph([task('T-1'), task('T-2')])
+  const first = boardOver({ store: state.store, graph, clock, wrapPersistence: failingWrites(1) })
+  let second
+  try {
+    const intent = blockOf(await first.board.fresh(), 'T-1', 'op-kept', 'preserve me')
+    const failed = await first.commands.move(intent)
+    assert.equal(failed.ok, false)
+    assert.equal(failed.error.details.stateChanged, true)
+    assert.equal((await graph.get('T-1')).state, 'blocked')
+    first.board.stop()
+
+    // Past retention, on a new service over the same store (a restart): the prune
+    // runs before the replay and must not take the pending record with it.
+    clock.advance(controller.BOARD_OPERATION_RETENTION_MS + 1)
+    second = boardOver({ store: state.store, graph, clock })
+    const replay = await second.commands.move(intent)
+    assert.equal(replay.ok, true, `the replay finishes the move: ${JSON.stringify(replay)}`)
+    assert.equal(replay.value.replayed, false)
+    assert.deepEqual(graph.transitions, [{ id: 'T-1', to: 'blocked' }], 'the graph moved once')
+    const card = (await second.board.fresh()).zones.find(zone => zone.zone === 'blocked').cards.find(entry => entry.taskId === 'T-1')
+    assert.equal(card.moveReason, 'preserve me', 'the reason survived retention')
+    assert.equal(second.persistence.operation('op-kept').pending, undefined, 'the record is finished now')
+  } finally {
+    second?.board.stop()
+    first.board.stop()
+    state.close()
+  }
+})
+
+test('S5-01: retention deletes only finished records; pending and unreadable ones stay for the recovery queue', async () => {
+  const clock = manualClock()
+  const h = await harness([task('T-1'), task('T-2'), task('T-3')], {
+    clock,
+    commandOptions: { retentionMs: 1000 },
+    wrapPersistence: failingWrites(1),
+  })
+  try {
+    // A pending rezone (its placement write fails), and a finished reorder.
+    const seen = await h.board.fresh()
+    const pending = await h.commands.move(blockOf(seen, 'T-1', 'op-pending'))
+    assert.equal(pending.ok, false)
+    const finished = await h.commands.move({ ...dropOf(await h.board.fresh(), 'T-3', { beforeTaskId: 'T-2' }), operationId: 'op-done' })
+    assert.equal(finished.ok, true)
+    // A row this build cannot read, and one whose pending field is not an object.
+    h.state.store.transaction(tx => {
+      tx.run(`INSERT INTO board_operation (operation_id, view_id, task_id, fingerprint, outcome_json, recorded_at)
+              VALUES ('op-garbled', 'default', 'T-9', 'f', '{not json', ?)`, clock.now())
+      tx.run(`INSERT INTO board_operation (operation_id, view_id, task_id, fingerprint, outcome_json, recorded_at)
+              VALUES ('op-null', 'default', 'T-9', 'f', '{"pending":null,"command":"board.rezone","operationId":"op-null","taskId":"T-9"}', ?)`, clock.now())
+    })
+    assert.deepEqual(h.commands.unresolved(), [], 'nothing is past the window yet')
+
+    clock.advance(3_600_001)
+    // Exactly at the cutoff: a finished record written now minus the window stays.
+    h.state.store.transaction(tx => {
+      tx.run(`INSERT INTO board_operation (operation_id, view_id, task_id, fingerprint, outcome_json, recorded_at)
+              SELECT 'op-cutoff', view_id, task_id, fingerprint, replace(outcome_json, 'op-done', 'op-cutoff'), ?
+              FROM board_operation WHERE operation_id = 'op-done'`, clock.now() - 1000)
+    })
+    const again = await h.board.fresh()
+    const next = await h.commands.move({ ...dropOf(again, 'T-2', { beforeTaskId: 'T-3' }), operationId: 'op-trigger' })
+    assert.equal(next.ok, true, JSON.stringify(next))
+
+    assert.equal(h.persistence.operation('op-done'), undefined, 'the old finished record is pruned')
+    assert.ok(h.persistence.operation('op-cutoff') !== undefined, 'a record exactly at the cutoff stays')
+    assert.equal(h.persistence.operation('op-pending').pending.reason, 'waits on the vendor', 'the pending record stays')
+    const kept = h.state.store.read(reader => reader.all('SELECT operation_id FROM board_operation ORDER BY operation_id')).map(row => row.operation_id)
+    assert.ok(kept.includes('op-garbled') && kept.includes('op-null'), 'unreadable rows are not deleted silently')
+
+    const queue = h.commands.unresolved()
+    assert.deepEqual(queue.map(entry => [entry.operationId, entry.status]).sort(), [
+      ['op-garbled', 'unreadable'],
+      ['op-null', 'unreadable'],
+      ['op-pending', 'pending'],
+    ])
+    const waiting = queue.find(entry => entry.operationId === 'op-pending')
+    assert.equal(waiting.taskId, 'T-1')
+    assert.equal(waiting.pending.toState, 'blocked')
+  } finally {
+    h.close()
+  }
+})
+
+test('S5-02: a board read stuck inside a move does not outlive the move deadline, and the queue moves on', async () => {
+  const graph = memoryGraph([task('H-1'), task('H-2')])
+  const h = await harness([], { graph, commandOptions: { graphTimeoutMs: 20 } })
+  try {
+    const seen = await h.board.fresh()
+    const tasks = await graph.list()
+    let release
+    graph.list = () => new Promise(resolve => {
+      release = resolve
+    })
+    const stuck = await h.commands.move({ ...dropOf(seen, 'H-1', { beforeTaskId: 'H-2' }), operationId: 'op-stuck' })
+    assert.equal(stuck.ok, false, 'the move is answered while the read still hangs')
+    assert.equal(stuck.error.code, 'ADAPTER_UNAVAILABLE')
+    assert.equal(stuck.error.details.stateChanged, false)
+    assert.equal(stuck.error.details.timedOut, true)
+    assert.equal(h.persistence.operation('op-stuck'), undefined, 'nothing was recorded for a move that never started')
+
+    const behind = await h.commands.move({ ...dropOf(seen, 'H-1', { beforeTaskId: 'H-2' }), operationId: 'op-behind' })
+    assert.equal(behind.ok, false, 'the next move is bounded too, not stuck behind the old read')
+
+    graph.list = async () => tasks
+    release(tasks)
+    const next = await h.commands.move({ ...dropOf(await h.board.fresh(), 'H-2', { beforeTaskId: 'H-1' }), operationId: 'op-free' })
+    assert.equal(next.ok, true, `once the graph answers, moves run again: ${JSON.stringify(next)}`)
+  } finally {
+    h.close()
+  }
+})
+
+test('S5-02: moves queued behind a hung transition are answered by their own deadline and never start later', async () => {
+  const graph = memoryGraph([task('Q-1'), task('Q-2'), task('Q-3')])
+  const transition = graph.transition.bind(graph)
+  graph.transition = () => new Promise(() => {})
+  const h = await harness([], { graph, commandOptions: { commandTimeoutMs: 60 } })
+  try {
+    const seen = await h.board.fresh()
+    const started = Date.now()
+    const [hung, second, third] = await Promise.all([
+      h.commands.move(blockOf(seen, 'Q-1', 'op-hung')),
+      h.commands.move({ ...dropOf(seen, 'Q-3', { beforeTaskId: 'Q-2' }), operationId: 'op-q2' }),
+      h.commands.move({ ...dropOf(seen, 'Q-2', { beforeTaskId: 'Q-1' }), operationId: 'op-q3' }),
+    ])
+    assert.ok(Date.now() - started < 5_000, 'every answer came within the deadline, not after the hung call')
+    assert.equal(hung.ok, false)
+    assert.equal(hung.error.details.stateUnknown, true, 'a timed-out transition is unknown, never "not moved"')
+    assert.ok(h.persistence.operation('op-hung').pending !== undefined, 'its pending record waits for reconciliation')
+    for (const queued of [second, third]) {
+      assert.equal(queued.ok, false)
+      assert.equal(queued.error.details.stateChanged, false)
+      assert.equal(queued.error.details.timedOut, true)
+    }
+
+    // Let the queue drain, then check the queued moves never ran after their answer.
+    graph.transition = transition
+    const after = await h.commands.move({ ...dropOf(await h.board.fresh(), 'Q-3', { beforeTaskId: 'Q-1' }), operationId: 'op-after' })
+    assert.equal(after.ok, true, JSON.stringify(after))
+    assert.equal(h.persistence.operation('op-q2'), undefined)
+    assert.equal(h.persistence.operation('op-q3'), undefined)
+    assert.deepEqual(graph.transitions, [], 'the hung transition never landed and nothing else transitioned')
+  } finally {
+    h.close()
+  }
+})
+
 test('F3: order keys stay bounded while newcomers keep arriving and cards keep moving', async () => {
   const h = await harness([task('T-0'), task('T-1')])
   try {

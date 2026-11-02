@@ -58,7 +58,7 @@ import {
 import { createAttemptRunCheckpointStore, createAttemptRunPort, type AttemptRunCheckpointStore } from './attempt-run.ts'
 import { createMyWorkApplication } from './app.ts'
 import { createBoardCommandService, type BoardCommandService } from './board-commands.ts'
-import { BOARD_FRESH_MS, createBoardReadService } from './board-read.ts'
+import { BOARD_FRESH_MS, BOARD_READ_TIMEOUT_MS, createBoardReadService } from './board-read.ts'
 import { createBoardPersistence, type BoardPersistence, type BoardStoreBackend } from './board-store.ts'
 import { createBoardRouteSet, type BoardRouteConnection, type BoardWebRoute } from './web-routes.ts'
 
@@ -458,7 +458,9 @@ export {
 
 export {
   BOARD_FRESH_MS,
+  BOARD_MAX_DETACHED_READS,
   BOARD_POLL_INTERVAL_MS,
+  BOARD_READ_TIMEOUT_MS,
   DEFAULT_BOARD_VIEW_ID,
   createBoardReadService,
   type BoardReadOptions,
@@ -480,9 +482,11 @@ export {
   type BoardStaleRow,
   type BoardPlacementRow,
   type BoardStoreBackend,
+  type BoardUnresolvedOperation,
   type BoardViewRecord,
 } from './board-store.ts'
 export {
+  BOARD_COMMAND_TIMEOUT_MS,
   BOARD_GRAPH_TIMEOUT_MS,
   BOARD_OPERATION_RETENTION_MS,
   BOARD_ORDER_KEY_MAX_LENGTH,
@@ -558,6 +562,29 @@ export interface Config {
    * is defined once, beside the runner that executes the gates.
    */
   gatePolicies?: unknown
+  /**
+   * Budget of one board read cycle, in milliseconds (S5-02): a read of the task
+   * graph that has not finished by then is shown as `degraded` and its late
+   * answer is dropped. Default {@link BOARD_READ_TIMEOUT_MS}; a positive integer.
+   */
+  boardReadTimeoutMs?: number
+}
+
+/**
+ * The board read budget the row asked for.
+ * @param config - the row configuration.
+ * @returns the budget in milliseconds.
+ * @throws {TypeError} when the value is not a positive integer — a typo must not
+ *   read as "no deadline".
+ */
+export function boardReadTimeoutOf(config?: Config): number {
+  const value = config?.boardReadTimeoutMs ?? BOARD_READ_TIMEOUT_MS
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new TypeError(
+      `dsh-mywork: boardReadTimeoutMs must be a positive integer of milliseconds, received ${JSON.stringify(config?.boardReadTimeoutMs)}`,
+    )
+  }
+  return value
 }
 
 /**
@@ -625,6 +652,7 @@ export function liveAttemptRuntime(adapters: MyWorkAdapters<undefined>, clock: C
  */
 export async function apply(ctx: Context, config?: Config): Promise<void> {
   const resolved = resolveControllerConfig(config)
+  const boardReadTimeoutMs = boardReadTimeoutOf(config)
   const clock = resolveClock(ctx)
   const service = new MyWorkControllerService(ctx, resolved, clock)
   const adapters = new MyWorkAdaptersService(ctx)
@@ -682,6 +710,7 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     clock,
     epoch: clock.now().toString(36),
     freshMs: BOARD_FRESH_MS,
+    readTimeoutMs: boardReadTimeoutMs,
     resolveGraph,
     persistence,
     moves: () => (commands?.available() === true ? boardMoves() : undefined),

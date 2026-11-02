@@ -408,3 +408,162 @@ test('review M1: stopping the board ends every subscription it still holds, once
   board.subscribe(() => {}, () => late.push('late'))
   assert.deepEqual(late, ['late'], 'subscribing to a stopped board ends immediately')
 })
+
+/** Timers whose one-shot callbacks the test fires by hand: the read deadline without real time. */
+function manualTimers() {
+  const pending = new Set()
+  return {
+    setInterval: () => ({}),
+    clearInterval() {},
+    setTimeout(callback, ms) {
+      const handle = { callback, ms }
+      pending.add(handle)
+      return handle
+    },
+    clearTimeout(handle) {
+      pending.delete(handle)
+    },
+    /** Run every armed one-shot callback, as if its time had come. */
+    fire() {
+      for (const handle of [...pending]) {
+        pending.delete(handle)
+        handle.callback()
+      }
+    },
+    get armed() {
+      return pending.size
+    },
+  }
+}
+
+/** A persistence double that records every write the read service makes. */
+function recordingPersistence(placements = new Map()) {
+  const writes = []
+  return {
+    writes,
+    openView: () => ({ epoch: 'stored' }),
+    placements: () => placements,
+    saveProjection: (...args) => writes.push(['saveProjection', ...args]),
+    forgetPlacements: (...args) => writes.push(['forgetPlacements', ...args]),
+    clearReasons: (...args) => writes.push(['clearReasons', ...args]),
+  }
+}
+
+test('S5-02: a read that outlives its budget is answered degraded, keeps the last good cards, and its late answer is dropped', async () => {
+  const graph = listGraph([task('T-1'), task('T-2', 'blocked')])
+  const timers = manualTimers()
+  const { board } = service(graph, { timers, readTimeoutMs: 25 })
+  const good = await board.snapshot()
+  assert.equal(good.panelState, 'ready')
+  assert.equal(timers.armed, 0, 'a finished read leaves no deadline armed')
+
+  const frames = []
+  board.subscribe(frame => frames.push(frame))
+  let release
+  graph.gate = new Promise(resolve => {
+    release = resolve
+  })
+  graph.tasks = [task('T-1', 'done')]
+  const pending = board.refresh()
+  await Promise.resolve()
+  assert.equal(timers.armed, 1, 'the read runs under a deadline')
+  timers.fire()
+  await pending
+  const timedOut = board.current()
+  assert.equal(timedOut.panelState, 'degraded')
+  assert.equal(timedOut.degraded.reason, 'adapter-unavailable')
+  assert.match(timedOut.degraded.detail, /READ_TIMEOUT/)
+  assert.equal(timedOut.degraded.snapshotAt, good.generatedAt, 'the degradation names the last good read')
+  const stale = await board.snapshot().catch(() => undefined)
+  assert.ok(stale !== undefined)
+
+  // The backend answers late: nothing it says reaches the board.
+  const framesBefore = frames.length
+  const revisionBefore = board.current().boardRevision
+  graph.gate = undefined
+  release()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(board.current().boardRevision, revisionBefore, 'the late answer moves no revision')
+  assert.equal(frames.length, framesBefore, 'the late answer publishes no frame')
+  board.stop()
+})
+
+test('S5-02: while a timed-out read is still running in the backend, the graph is not asked again', async () => {
+  const graph = listGraph([task('T-1')])
+  const timers = manualTimers()
+  const { board } = service(graph, { timers, readTimeoutMs: 25 })
+  let release
+  graph.gate = new Promise(resolve => {
+    release = resolve
+  })
+  const first = board.snapshot()
+  await Promise.resolve()
+  timers.fire()
+  assert.equal((await first).panelState, 'degraded')
+  assert.equal(graph.listCalls, 1)
+
+  for (let poll = 0; poll < 5; poll += 1) {
+    const again = await board.snapshot()
+    assert.equal(again.panelState, 'degraded')
+    assert.match(again.degraded.detail, /READ_PENDING/)
+  }
+  assert.equal(graph.listCalls, 1, 'five reads behind a hung one cost the backend no new call')
+  assert.equal(timers.armed, 0, 'refused reads arm no deadline')
+
+  graph.gate = undefined
+  release()
+  await new Promise(resolve => setImmediate(resolve))
+  const recovered = await board.snapshot()
+  assert.equal(recovered.panelState, 'ready', 'once the backend settles, reads resume')
+  assert.equal(graph.listCalls, 2)
+  board.stop()
+})
+
+test('S5-02: a timed-out or partial read leaves stored placements alone; only a complete read tidies', async () => {
+  const graph = listGraph([task('T-1')])
+  const timers = manualTimers()
+  const placements = new Map([['GONE', { zone: 'ready', exactState: 'ready', order: 'a0' }]])
+  const persistence = recordingPersistence(placements)
+  const { board } = service(graph, { timers, readTimeoutMs: 25, persistence: () => persistence })
+  let release
+  graph.gate = new Promise(resolve => {
+    release = resolve
+  })
+  const first = board.snapshot()
+  await Promise.resolve()
+  timers.fire()
+  await first
+  graph.gate = undefined
+  release()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(persistence.writes.filter(([name]) => name === 'forgetPlacements').length, 0, 'the timed-out read tidied nothing')
+  await board.snapshot()
+  assert.equal(persistence.writes.filter(([name]) => name === 'forgetPlacements').length, 1, 'the complete read does')
+  board.stop()
+})
+
+test('S5-02: a read still running when the board stops saves no memo and tidies nothing', async () => {
+  const graph = listGraph([task('T-1')])
+  const persistence = recordingPersistence(new Map([['GONE', { zone: 'ready', exactState: 'ready', order: 'a0' }]]))
+  const { board } = service(graph, { timers: manualTimers(), persistence: () => persistence })
+  let release
+  graph.gate = new Promise(resolve => {
+    release = resolve
+  })
+  const reading = board.snapshot()
+  await Promise.resolve()
+  board.stop()
+  graph.gate = undefined
+  release()
+  const answered = await reading
+  assert.equal(answered.panelState, 'ready', 'its own caller still gets the board it read')
+  assert.deepEqual(persistence.writes, [], 'nothing was written for a stopped board')
+})
+
+test('S5-02: read deadline options are validated', () => {
+  const base = { resolveGraph: () => undefined, clock: manualClock(), epoch: 'e' }
+  assert.throws(() => controller.createBoardReadService({ ...base, readTimeoutMs: 0 }), TypeError)
+  assert.throws(() => controller.createBoardReadService({ ...base, maxDetachedReads: 0 }), TypeError)
+  assert.equal(controller.BOARD_READ_TIMEOUT_MS, 30_000)
+  assert.equal(controller.BOARD_MAX_DETACHED_READS, 1)
+})

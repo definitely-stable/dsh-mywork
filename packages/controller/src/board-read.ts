@@ -79,6 +79,20 @@ const PARTIAL_STALE_ZONES: readonly BoardZone[] = Object.freeze(
   TASK_ZONES.filter(zone => zone !== 'ready' && zone !== 'blocked'),
 )
 
+/**
+ * Default budget of one whole read cycle — graph read and per-card facts
+ * together (S5-02). A read that has not finished by then is answered as a
+ * `degraded` board; its late result is dropped.
+ */
+export const BOARD_READ_TIMEOUT_MS = 30_000
+
+/**
+ * Default number of timed-out reads whose backend call may still be running
+ * before the board stops asking the graph again. One hung `bd` process must not
+ * become a new orphaned call on every poll.
+ */
+export const BOARD_MAX_DETACHED_READS = 1
+
 /** Timer seam, so a test drives the poll without real time. */
 export interface BoardTimers {
   /**
@@ -93,6 +107,19 @@ export interface BoardTimers {
    * @param handle - the handle {@link BoardTimers.setInterval} returned.
    */
   clearInterval(handle: unknown): void
+  /**
+   * Run `callback` once after `ms` milliseconds. Optional: a seam without it
+   * gets the platform timer for the read deadline.
+   * @param callback - the work.
+   * @param ms - delay in milliseconds.
+   * @returns an opaque handle for {@link BoardTimers.clearTimeout}.
+   */
+  setTimeout?(callback: () => void, ms: number): unknown
+  /**
+   * Cancel a pending {@link BoardTimers.setTimeout}.
+   * @param handle - the handle it returned.
+   */
+  clearTimeout?(handle: unknown): void
 }
 
 /** Options accepted by {@link createBoardReadService}. */
@@ -129,6 +156,17 @@ export interface BoardReadOptions {
   readonly viewId?: string
   /** Timer seam; defaults to the platform timers, unref'd so a poll never holds the process open. */
   readonly timers?: BoardTimers
+  /**
+   * Budget of one read cycle (graph read plus facts); default
+   * {@link BOARD_READ_TIMEOUT_MS}. Past it the read is answered `degraded`, and
+   * whatever the backend answers later is dropped.
+   */
+  readonly readTimeoutMs?: number
+  /**
+   * Timed-out reads whose backend call may still be running before the graph is
+   * not asked again until one of them settles; default {@link BOARD_MAX_DETACHED_READS}.
+   */
+  readonly maxDetachedReads?: number
   /**
    * The board's tables, or `undefined` while there are none (the store is not
    * open yet, or this deployment has none). Called on every read: the store
@@ -209,7 +247,7 @@ interface GraphRead {
 }
 
 /** The platform timers, unref'd so an idle poll never keeps the host alive. */
-const platformTimers: BoardTimers = Object.freeze({
+const platformTimers: Required<BoardTimers> = Object.freeze({
   setInterval(callback: () => void, ms: number): unknown {
     const handle = setInterval(callback, ms)
     handle.unref()
@@ -218,7 +256,25 @@ const platformTimers: BoardTimers = Object.freeze({
   clearInterval(handle: unknown): void {
     clearInterval(handle as NodeJS.Timeout)
   },
+  setTimeout(callback: () => void, ms: number): unknown {
+    const handle = setTimeout(callback, ms)
+    handle.unref()
+    return handle
+  },
+  clearTimeout(handle: unknown): void {
+    clearTimeout(handle as NodeJS.Timeout)
+  },
 })
+
+/** A read cycle that ran out of its budget; `code` is what the degradation names. */
+class BoardReadTimeout extends Error {
+  readonly code = 'READ_TIMEOUT'
+}
+
+/** The graph was not asked: earlier timed-out reads are still running in the backend. */
+class BoardReadDetached extends Error {
+  readonly code = 'READ_PENDING'
+}
 
 /**
  * The stable failure code of a thrown value, for a `detail` that must not leak.
@@ -277,9 +333,22 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
   if (!Number.isInteger(pollIntervalMs) || pollIntervalMs <= 0) {
     throw new TypeError(`dsh-mywork: pollIntervalMs must be a positive integer, received ${String(pollIntervalMs)}`)
   }
+  const readTimeoutMs = options.readTimeoutMs ?? BOARD_READ_TIMEOUT_MS
+  if (!Number.isInteger(readTimeoutMs) || readTimeoutMs <= 0) {
+    throw new TypeError(`dsh-mywork: readTimeoutMs must be a positive integer, received ${String(readTimeoutMs)}`)
+  }
+  const maxDetachedReads = options.maxDetachedReads ?? BOARD_MAX_DETACHED_READS
+  if (!Number.isInteger(maxDetachedReads) || maxDetachedReads < 1) {
+    throw new TypeError(`dsh-mywork: maxDetachedReads must be a positive integer, received ${String(maxDetachedReads)}`)
+  }
   const freshMs = Math.max(0, options.freshMs ?? 0)
   const viewId = options.viewId ?? DEFAULT_BOARD_VIEW_ID
   const timers = options.timers ?? platformTimers
+  // A seam with both one-shot methods drives the deadline; one with neither gets
+  // the platform's. Never one of each: a handle must go back to its own timer.
+  const oneShot = timers.setTimeout !== undefined && timers.clearTimeout !== undefined ? timers : platformTimers
+  const setTimer = (callback: () => void, ms: number): unknown => oneShot.setTimeout?.(callback, ms)
+  const clearTimer = (handle: unknown): void => oneShot.clearTimeout?.(handle)
   const { clock, epoch } = options
 
   /** Listener → its end callback (a no-op when the subscriber gave none). */
@@ -296,6 +365,13 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
   let inflight: Promise<BoardSnapshot> | undefined
   let timer: unknown
   let stopped = false
+  /**
+   * Bumped by `stop()`. A read started under an older generation finishes for
+   * its own caller but saves, tidies and publishes nothing.
+   */
+  let generation = 0
+  /** Timed-out reads whose backend call has not settled yet. */
+  let detached = 0
 
   const frameOf = (snapshot: BoardSnapshot): BoardEventFrame =>
     Object.freeze({
@@ -383,7 +459,10 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
    * instead of waiting for the content to change again; until it lands, a
    * restart could otherwise reissue a revision a client saw under the same epoch.
    */
-  const remember = (stored: Stored, state: BoardProjectionState): void => {
+  const remember = (stored: Stored, state: BoardProjectionState, gen: number): void => {
+    // A read that outlived `stop()` keeps no memo: the revisions it would save
+    // were decided against a board this service no longer answers for.
+    if (gen !== generation) return
     projection = state
     projectionEpoch = stored.epoch
     const persistence = stored.persistence
@@ -408,9 +487,9 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
    * reason, which was given for the old state. The projection already ignores
    * both, so this moves no revision; it writes only when something is stale.
    */
-  const tidy = (stored: Stored, tasks: readonly Task[]): void => {
+  const tidy = (stored: Stored, tasks: readonly Task[], gen: number): void => {
     const persistence = stored.persistence
-    if (persistence === undefined || stored.placements.size === 0) return
+    if (gen !== generation || persistence === undefined || stored.placements.size === 0) return
     const byId = new Map(tasks.map(task => [task.id, task]))
     // The rows are passed as read: the store touches a row only if it is still
     // that row. The placements were read before the graph, and a move can land
@@ -446,6 +525,7 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
     stored: Stored,
     degraded: DegradedProjection,
     kept: LastGood | undefined,
+    gen: number,
   ): BoardSnapshot => {
     const workspaceId = kept === undefined ? undefined : commonWorkspace(kept.tasks)
     // A degraded board accepts no move: it is showing cards it could not
@@ -458,24 +538,66 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
       placements: stored.placements,
       degraded: stabilised(degraded),
     })
-    remember(stored, result.state)
+    remember(stored, result.state, gen)
     return result.snapshot
   }
 
+  /**
+   * The graph read and the per-card facts under one deadline (S5-02). Past it
+   * the cycle fails with `READ_TIMEOUT` and the backend's late answer is
+   * dropped: nothing that settles after the deadline reaches a projection.
+   * The deadline frees the board, it does not stop the backend — so while
+   * {@link maxDetachedReads} such calls have not settled, the graph is not asked
+   * again (`READ_PENDING`), and a hung backend costs one call, not one per poll.
+   */
+  const boundedRead = (graph: TaskGraphPort): Promise<{ readonly read: GraphRead; readonly facts: ReadonlyMap<TaskId, BoardTaskFacts> }> => {
+    if (detached >= maxDetachedReads) {
+      return Promise.reject(new BoardReadDetached('dsh-mywork: an earlier board read has not finished in the task graph'))
+    }
+    const work = (async () => {
+      const read = await readGraph(graph)
+      return { read, facts: await factsOf(read.tasks) }
+    })()
+    return new Promise((done, fail) => {
+      let late = false
+      const handle = setTimer(() => {
+        late = true
+        detached += 1
+        fail(new BoardReadTimeout(`dsh-mywork: the board read did not finish within ${String(readTimeoutMs)} ms`))
+      }, readTimeoutMs)
+      const settle = (): boolean => {
+        if (late) {
+          detached -= 1
+          return false
+        }
+        clearTimer(handle)
+        return true
+      }
+      work.then(value => {
+        if (settle()) done(value)
+      }, (error: unknown) => {
+        if (settle()) fail(error)
+      })
+    })
+  }
+
   /** One read of the graph and one projection of it. */
-  const readAndProject = async (): Promise<BoardSnapshot> => {
+  const readAndProject = async (gen: number): Promise<BoardSnapshot> => {
     const at = clock.now()
     const stored = storedSide()
     const base = { viewId, epoch: stored.epoch, at, ...(stored.previous === undefined ? {} : { previous: stored.previous }) }
     let read: GraphRead
+    let facts: ReadonlyMap<TaskId, BoardTaskFacts>
     try {
       const graph = options.resolveGraph()
       if (graph === undefined) {
         const result = projectBoardSnapshot({ ...base, tasks: [], registered: false })
-        remember(stored, result.state)
+        remember(stored, result.state, gen)
         return result.snapshot
       }
-      read = await readGraph(graph)
+      const bounded = await boundedRead(graph)
+      read = bounded.read
+      facts = bounded.facts
     } catch (error) {
       // A graph that could not be read. The board keeps showing the last good
       // cards and says so; it is never empty and never an exception.
@@ -489,10 +611,10 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
           staleZones: TASK_ZONES,
         },
         lastGood,
+        gen,
       )
     }
 
-    const facts = await factsOf(read.tasks)
     const workspaceId = commonWorkspace(read.tasks)
     const moves = read.partial || stored.unreadable === true ? undefined : movesNow()
     try {
@@ -514,9 +636,9 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
             }
           : {}),
       })
-      remember(stored, result.state)
-      lastGood = { tasks: read.tasks, facts, generatedAt: at }
-      if (!read.partial) tidy(stored, read.tasks)
+      remember(stored, result.state, gen)
+      if (gen === generation) lastGood = { tasks: read.tasks, facts, generatedAt: at }
+      if (!read.partial) tidy(stored, read.tasks, gen)
       return result.snapshot
     } catch (error) {
       // The graph answered with a set the projector refuses (a duplicated task
@@ -532,6 +654,7 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
           staleZones: TASK_ZONES,
         },
         lastGood,
+        gen,
       )
     }
   }
@@ -555,9 +678,10 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
 
   const run = (): Promise<BoardSnapshot> => {
     if (inflight !== undefined) return inflight
-    const pending = readAndProject()
+    const gen = generation
+    const pending = readAndProject(gen)
       .then(snapshot => {
-        publish(snapshot)
+        if (gen === generation) publish(snapshot)
         return snapshot
       })
       .finally(() => {
@@ -625,6 +749,10 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
     stop(): void {
       if (stopped) return
       stopped = true
+      generation += 1
+      // A read in flight belongs to the old generation; a call after the stop
+      // starts its own instead of joining it.
+      inflight = undefined
       stopPolling()
       const ends = [...listeners.values()]
       listeners.clear()
