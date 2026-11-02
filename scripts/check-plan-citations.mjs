@@ -59,10 +59,10 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const SUPERSEDED_RANGE = '>=0.1.7-rc.2 <0.2.0'
 
 /** The commit the plan is verified against now (checked positively below). */
-const CURRENT_COMMIT = '639ed0153'
+const CURRENT_COMMIT = 'b830ec950'
 
 /** The version the plan targets now; overridden from the checkout when given. */
-const CURRENT_VERSION_FALLBACK = '0.2.0-rc.2'
+const CURRENT_VERSION_FALLBACK = '0.2.1-rc.5'
 
 /**
  * Artifacts whose job is to record what was true at the time they were written.
@@ -365,9 +365,9 @@ for (const manifest of ['packages/controller/package.json', 'packages/web/packag
 const controls = []
 const skippedControls = []
 if (corpusPresent) {
-  const delta = join(options.planDir, '02-PLATFORM-DELTA-0.2.0-rc.2.md')
+  const delta = join(options.planDir, '02-PLATFORM-DELTA-0.2.1-rc.5.md')
   if (!existsSync(delta)) {
-    controls.push('the delta document 02-PLATFORM-DELTA-0.2.0-rc.2.md is missing')
+    controls.push('the delta document 02-PLATFORM-DELTA-0.2.1-rc.5.md is missing')
   } else {
     const text = readFileSync(delta, 'utf8')
     if (!text.includes(commit)) controls.push(`the delta document does not name the current commit ${commit}`)

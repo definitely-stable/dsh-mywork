@@ -157,7 +157,7 @@ test('the UI manifest declares the client half the platform scanner requires', (
   // D04: the publishable package names the platform by package name and states
   // the DSH range it was built against.
   assert.equal(typeof manifest.peerDependencies['@deepseek-ai/dsh'], 'string')
-  assert.equal(typeof manifest.dsh.engines.dsh, 'string')
+  assert.equal(manifest.engines.dsh, '0.2.1-rc.5')
 })
 
 test('the browser half survives the full build as a classic script', () => {

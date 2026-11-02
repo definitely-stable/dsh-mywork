@@ -30,11 +30,14 @@ jobs:
   build-test:
     name: gate L — build and test (no dsh)
     runs-on: windows-latest
+    strategy:
+      matrix:
+        node: ['22.19.0', '24.22.1']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22.x'
+          node-version: ${{ matrix.node }}
       - name: Enable corepack
         run: corepack enable
       # `--frozen-lockfile` is only safe once `pnpm-lock.yaml` is committed
@@ -78,7 +81,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22.x'
+          node-version: '22.19.0'
       - name: Enable corepack
         run: corepack enable
       - name: Install dependencies
@@ -139,7 +142,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22.x'
+          node-version: '22.19.0'
       - name: Enable corepack
         run: corepack enable
       - name: Install dependencies
@@ -147,11 +150,9 @@ jobs:
       - name: Build
         run: corepack pnpm -r run build
       # Pinned exactly, not by range: a floating CLI version would make the
-      # gate non-reproducible. Bumped 0.1.7-rc.2 -> 0.2.0-rc.2 on 2026-10-03
-      # together with the peer range (`>=0.1.7-rc.2 <0.3.0-0`); the old pin would
-      # have exercised a runtime the plugin no longer targets.
+      # gate non-reproducible. Keep it aligned with engines.dsh in both bundles.
       - name: Install the DSH CLI
-        run: npm install -g @deepseek-ai/dsh@0.2.0-rc.2
+        run: npm install -g @deepseek-ai/dsh@0.2.1-rc.5
       - name: dsh version
         run: dsh --version
       - name: Pack the controller bundle

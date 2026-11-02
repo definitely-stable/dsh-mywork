@@ -66,7 +66,7 @@ function fixture(options = {}) {
   const source = readFileSync(gateSource, 'utf8')
     .replace(/const CURRENT_COMMIT = '[^']+'/, `const CURRENT_COMMIT = '${options.commit ?? 'aaaaaaaab'}'`)
     .replace(/const CURRENT_VERSION_FALLBACK = '[^']+'/, `const CURRENT_VERSION_FALLBACK = '${options.version ?? '0.0.0-test'}'`)
-    .replace(/2-PLATFORM-DELTA-0\.2\.0-rc\.2\.md/g, '2-PLATFORM-DELTA-test.md')
+    .replace(/2-PLATFORM-DELTA-0\.2\.1-rc\.5\.md/g, '2-PLATFORM-DELTA-test.md')
   writeFileSync(gate, source)
   writeFileSync(join(root, 'README.md'), options.readme ?? '# fixture\n\nNo platform citations here.\n')
   for (const manifest of ['packages/controller/package.json', 'packages/web/package.json']) {
