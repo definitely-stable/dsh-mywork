@@ -393,7 +393,7 @@ Runtime-данные не лежат в репозитории: `@dsh-mywork/sto
 
 ## Требования
 
-- Node.js 24.22.1 — закреплённый production runtime (`engines`: `^24.22.1`; версии выше пина не считаются проверенными). Node 22.19.0 поставляет SQLite 3.50.4 без исправления [WAL-reset](https://sqlite.org/wal.html#walreset) (3.51.3, backports 3.50.7/3.44.6) и для production не принимается: CI держит его только как negative job `node22-refusal`. `node scripts/check-runtime.mjs` печатает fingerprint runtime и отказывает небезопасному SQLite.
+- Node.js 24.22.1 — закреплённый production runtime (`engines`: `^24.22.1`; версии выше пина не считаются проверенными). Node 22.19.0 поставляет SQLite 3.50.4 без исправления [WAL-reset](https://sqlite.org/wal.html#walreset) (3.51.3, backports 3.50.7/3.44.6) и для production не принимается: линия Node 22 — только историческая, а не поддерживаемый или production runtime; CI держит её только как negative job `node22-refusal`. `node scripts/check-runtime.mjs` (`pnpm run check:runtime`, первый шаг `pnpm run check`) печатает fingerprint runtime и отказывает Node вне линии 24 или ниже пина, а также небезопасному SQLite. `verify:profile` этот гейт пока не вызывает: подключение runtime-гейта к release doctor — задача T17.
 - pnpm 12.4.2 (пин в `packageManager`)
 - DSH `0.2.1-rc.5` — единственная целевая версия новых controller/web и пин CLI в CI. Исторический рабочий launcher на `0.2.0-rc.2` ещё не переключён: приёмка и откат отслеживаются в `.work/reports/dsh-migration-2026-10-31.md`.
 
@@ -416,7 +416,7 @@ pnpm run typecheck      # tsc --noEmit по каждому пакету
 pnpm run build          # tsdown → lib/ каждого пакета
 pnpm run smoke          # воспроизводимый smoke: mount/dispose плагина без LLM
 pnpm run test           # доменные тесты (нужен предварительный build)
-pnpm run check          # typecheck + build + smoke + test
+pnpm run check          # runtime gate + typecheck + build + smoke + test
 pnpm run pack:local     # pnpm pack контроллера в .tmp/pack
 pnpm run verify:profile # упаковка + установка и boot в изолированном DSH-профиле
 ```
@@ -431,9 +431,10 @@ controller. Это убирает отдельный многогигабайт�
 специального heap override в package script.
 
 `pnpm run test` проходит через `scripts/run-tests.mjs` и сохраняет
-single-process режим Node test runner: на Node 22 используется
-`--experimental-test-isolation=none`, а на Node 23.6+ —
-`--test-isolation=none`. Process-per-file режим намеренно не используется,
+single-process режим Node test runner: `--test-isolation=none` (Node 23.6+, в
+том числе закреплённый 24.22.1). Запасной `--experimental-test-isolation=none`
+оставлен только для того, чтобы исторический (negative) runtime Node 22 мог
+запустить runner; поддерживаемым runtime Node 22 это не делает. Process-per-file режим намеренно не используется,
 поскольку в ограниченном sandbox создание дочернего test process может завершаться
 `spawn EPERM`. Сами integration/contract suites при необходимости запускают
 контролируемые subprocesses (например Git или Beads); LLM для тестов не требуется.

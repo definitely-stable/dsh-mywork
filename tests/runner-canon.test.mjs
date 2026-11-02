@@ -45,8 +45,11 @@ const CANON_PREFIX = 'corepack pnpm -r run '
 /** The five scripts R-06 translated; each must still route through pnpm. */
 const CANON_SCRIPTS = ['build', 'typecheck', 'check', 'pack:local', 'verify:profile']
 
-/** The steps the `check` chain runs, in the order it runs them. */
-const CHECK_STEPS = ['typecheck', 'build', 'smoke', 'test', 'check:plan', 'check:ledgers']
+/**
+ * The steps the `check` chain runs, in the order it runs them. The runtime
+ * gate (S5-03) goes first: nothing after it means anything on a refused runtime.
+ */
+const CHECK_STEPS = ['check:runtime', 'typecheck', 'build', 'smoke', 'test', 'check:plan', 'check:ledgers']
 
 /**
  * `pnpm` used as a command word: `pnpm run …`, but not a path component such as
@@ -179,7 +182,7 @@ test('every workflow step that names pnpm invokes the same canon', () => {
     `workflow steps invoking a bare pnpm: ${JSON.stringify(offenders, null, 2)}`)
 })
 
-test('the check chain still runs today\u2019s six steps, in order, each self-contained', () => {
+test('the check chain still runs today\u2019s seven steps, in order, each self-contained', () => {
   const value = scripts.check
   assert.equal(typeof value, 'string', 'the root manifest has no "check" script')
 

@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /**
- * Run the Node test runner without per-file process isolation on every Node
- * version supported by this workspace.
+ * Run the Node test runner without per-file process isolation.
  *
  * Node 22.8 introduced the option as `--experimental-test-isolation`; Node
- * 23.6 renamed it to `--test-isolation`. The repository supports Node 22, so
- * spelling the newer flag directly makes an otherwise supported runtime refuse
- * to start the suite before a single test executes.
+ * 23.6 renamed it to `--test-isolation`. The supported runtime is the Node 24
+ * pin (see `scripts/check-runtime.mjs`), which takes the newer flag. Node 22
+ * is historical only, not a supported or production runtime; the older
+ * spelling is kept solely so that negative/historical runtime can still start
+ * the runner instead of failing on an unknown flag.
  *
  * Arguments are passed through unchanged after the compatible isolation flag,
  * so callers may provide one test file or the canonical glob.

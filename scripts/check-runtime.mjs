@@ -22,10 +22,10 @@ import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 
-/** The pinned, tested production runtime. */
-const PINNED_NODE = '24.22.1'
+/** The pinned, tested production runtime; CI, `engines` and README follow it. */
+export const PINNED_NODE = '24.22.1'
 /** The only accepted Node major line. */
-const SUPPORTED_NODE_MAJOR = 24
+export const SUPPORTED_NODE_MAJOR = 24
 
 /** Main-line WAL-reset fix and its documented branch backports. */
 const WAL_RESET_FIXED_IN = [3, 51, 3]
@@ -34,10 +34,16 @@ const WAL_RESET_BACKPORTS = [
   [3, 44, 6],
 ]
 
-/** `major.minor.patch` (a fourth component tolerated) as numbers, or undefined. */
+/**
+ * `major.minor.patch` (a fourth component tolerated) as numbers, or undefined.
+ * Like `parseSqliteVersion`, a component too large to be an exact integer is
+ * not a version.
+ */
 function parseVersion(version) {
   const match = /^(\d+)\.(\d+)\.(\d+)(?:\.\d+)?$/.exec(String(version).trim())
-  return match === null ? undefined : [Number(match[1]), Number(match[2]), Number(match[3])]
+  if (match === null) return undefined
+  const parts = [Number(match[1]), Number(match[2]), Number(match[3])]
+  return parts.every(Number.isSafeInteger) ? parts : undefined
 }
 
 /** Numeric component-wise comparison; never lexicographic. */
@@ -62,6 +68,43 @@ export function walResetSafe(version) {
 }
 
 /**
+ * Apply the policy to given runtime facts. Pure, so the Node-line rules are
+ * testable on any runtime, not only on the one CI happens to start.
+ * @param facts - `node` (a Node version), `sqliteVersion` (as `sqlite_version()`
+ *   reports it), and optionally `sqliteSourceId` and `processSqlite`.
+ * @returns the fingerprint printed by the CLI.
+ */
+export function runtimeVerdict({ node, sqliteVersion, sqliteSourceId = null, processSqlite = null }) {
+  const nodeParsed = parseVersion(node)
+  const pinnedParsed = parseVersion(PINNED_NODE)
+  const sqliteSafe = walResetSafe(sqliteVersion)
+
+  const reasons = []
+  if (nodeParsed === undefined || nodeParsed[0] !== SUPPORTED_NODE_MAJOR) {
+    reasons.push(`Node ${node} is not on the supported production line (Node ${SUPPORTED_NODE_MAJOR}, pinned ${PINNED_NODE})`)
+  } else if (compare(nodeParsed, pinnedParsed) < 0) {
+    reasons.push(`Node ${node} is older than the pinned production runtime ${PINNED_NODE}`)
+  }
+  if (!sqliteSafe) {
+    reasons.push(
+      `SQLite ${sqliteVersion} predates the WAL-reset fix (3.51.3, or backports 3.50.7 / 3.44.6; https://sqlite.org/wal.html#walreset)`,
+    )
+  }
+
+  return {
+    node,
+    pinnedNode: PINNED_NODE,
+    pinned: node === PINNED_NODE,
+    processSqlite,
+    sqliteVersion,
+    sqliteSourceId,
+    sqliteWalResetSafe: sqliteSafe,
+    accepted: reasons.length === 0,
+    reasons,
+  }
+}
+
+/**
  * Measure the runtime and apply the policy.
  * @returns the fingerprint printed by the CLI.
  */
@@ -80,35 +123,12 @@ export function checkRuntime() {
     database.close()
   }
 
-  const node = process.versions.node
-  const nodeParsed = parseVersion(node)
-  const pinnedParsed = parseVersion(PINNED_NODE)
-  const sqliteSafe = walResetSafe(sqliteVersion)
-
-  const reasons = []
-  if (nodeParsed === undefined || nodeParsed[0] !== SUPPORTED_NODE_MAJOR) {
-    reasons.push(`Node ${node} is not on the supported production line (Node ${SUPPORTED_NODE_MAJOR}, pinned ${PINNED_NODE})`)
-  } else if (compare(nodeParsed, pinnedParsed) < 0) {
-    reasons.push(`Node ${node} is older than the pinned production runtime ${PINNED_NODE}`)
-  }
-  if (!sqliteSafe) {
-    reasons.push(
-      `SQLite ${sqliteVersion} predates the WAL-reset fix (3.51.3, or backports 3.50.7 / 3.44.6; https://sqlite.org/wal.html#walreset)`,
-    )
-  }
-
-  const fingerprint = {
-    node,
-    pinnedNode: PINNED_NODE,
-    pinned: node === PINNED_NODE,
-    processSqlite: process.versions.sqlite ?? null,
+  return runtimeVerdict({
+    node: process.versions.node,
     sqliteVersion,
     sqliteSourceId,
-    sqliteWalResetSafe: sqliteSafe,
-    accepted: reasons.length === 0,
-    reasons,
-  }
-  return fingerprint
+    processSqlite: process.versions.sqlite ?? null,
+  })
 }
 
 const invokedDirectly = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)

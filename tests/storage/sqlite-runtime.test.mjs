@@ -7,7 +7,8 @@
  * numerically (3.9 sorts before 3.10), and treats an unparseable string as
  * unsafe. The live reader reports the SQLite the runtime actually links, and
  * the build-free CI gate in `scripts/check-runtime.mjs` gives the same answers
- * as the package predicate.
+ * as the package predicate. The gate also enforces the Node line on its own:
+ * a safe SQLite does not rescue a Node outside 24 or below the pin.
  */
 
 import assert from 'node:assert/strict'
@@ -44,7 +45,38 @@ const CASES = [
 ]
 
 /** Strings that are not SQLite versions. */
-const GARBAGE = ['', ' ', 'latest', '3.51', '3', '3.51.x', 'v3.51.3', '3.51.3-beta', '3..3', '-3.51.3', '3.51.3.']
+const GARBAGE = [
+  '',
+  ' ',
+  'latest',
+  '3.51',
+  '3',
+  '3.51.x',
+  'v3.51.3',
+  '3.51.3-beta',
+  '3..3',
+  '-3.51.3',
+  '3.51.3.',
+  '99999999999999999999.0.0', // digits, but not an exact integer
+]
+
+/** Reason patterns the gate prints, one per rule. */
+const NODE_LINE = /not on the supported production line/
+const BELOW_PIN = /older than the pinned production runtime/
+const SQLITE_UNSAFE = /predates the WAL-reset fix/
+
+/**
+ * Node policy matrix: [node, sqlite, accepted, pinned, reason patterns]. Every
+ * expected reason must be present and no other reason may appear.
+ */
+const POLICY = [
+  ['22.19.0', '3.50.4', false, false, [NODE_LINE, SQLITE_UNSAFE]], // the historical runtime
+  ['24.22.0', '3.53.4', false, false, [BELOW_PIN]],
+  ['24.22.1', '3.53.4', true, true, []], // the pin
+  ['24.23.0', '3.53.4', true, false, []], // above the pin: accepted, not claimed as tested
+  ['25.0.0', '3.53.4', false, false, [NODE_LINE]],
+  ['24.22.1', '3.50.4', false, true, [SQLITE_UNSAFE]],
+]
 
 test('the WAL-reset predicate accepts the fix and its documented backports only', () => {
   for (const [version, code] of CASES) {
@@ -99,8 +131,11 @@ test('the live reader reports the SQLite this runtime links', () => {
   assert.equal(runtime.node, process.versions.node)
   assert.equal(runtime.processSqlite, process.versions.sqlite)
   assert.equal(runtime.sqliteVersion, process.versions.sqlite)
-  assert.equal(typeof runtime.sqliteSourceId, 'string')
-  assert.match(runtime.sqliteSourceId, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [0-9a-f]+/)
+  // The source id is optional by design; when the library answers, it has SQLite's shape.
+  assert.ok(runtime.sqliteSourceId === undefined || typeof runtime.sqliteSourceId === 'string')
+  if (typeof runtime.sqliteSourceId === 'string') {
+    assert.match(runtime.sqliteSourceId, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [0-9a-f]+/)
+  }
   assert.deepEqual(runtime.walReset, storage.sqliteWalResetVerdict(runtime.sqliteVersion))
 })
 
@@ -122,4 +157,25 @@ test('the CI gate measures the same runtime', () => {
   assert.equal(fingerprint.sqliteWalResetSafe, storage.readSqliteRuntime().walReset.safe)
   assert.equal(fingerprint.accepted, fingerprint.reasons.length === 0)
   if (!fingerprint.sqliteWalResetSafe) assert.equal(fingerprint.accepted, false)
+  // On the pinned runtime the gate must accept, and say it is the pin.
+  if (process.versions.node === gate.PINNED_NODE) {
+    assert.ok(fingerprint.accepted === true && fingerprint.pinned === true, JSON.stringify(fingerprint))
+  }
+})
+
+test('the gate applies the Node policy as well as the SQLite rule', () => {
+  for (const [node, sqliteVersion, accepted, pinned, expected] of POLICY) {
+    const label = `${node}/${sqliteVersion}`
+    const verdict = gate.runtimeVerdict({ node, sqliteVersion })
+    assert.equal(verdict.accepted, accepted, `${label}: ${JSON.stringify(verdict.reasons)}`)
+    assert.equal(verdict.pinned, pinned, label)
+    assert.equal(verdict.node, node, label)
+    assert.equal(verdict.pinnedNode, gate.PINNED_NODE, label)
+    assert.equal(verdict.sqliteVersion, sqliteVersion, label)
+    assert.equal(verdict.sqliteWalResetSafe, storage.sqliteWalResetVerdict(sqliteVersion).safe, label)
+    assert.equal(verdict.reasons.length, expected.length, `${label}: ${JSON.stringify(verdict.reasons)}`)
+    for (const pattern of expected) {
+      assert.ok(verdict.reasons.some(reason => pattern.test(reason)), `${label}: missing ${pattern}`)
+    }
+  }
 })

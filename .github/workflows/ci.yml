@@ -107,10 +107,17 @@ jobs:
           if ($code -eq 0) {
             throw 'check-runtime accepted Node 22.19.0; the production policy refuses it (S5-03)'
           }
-          # Refused for the right reason: the measured SQLite, not only the Node line.
+          # Refused for both reasons the job name promises: the Node line and
+          # the measured SQLite. Either rule alone would still exit 1.
           $fingerprint = ($json -join "`n") | ConvertFrom-Json
+          if ($fingerprint.sqliteVersion -ne '3.50.4') {
+            throw "expected SQLite 3.50.4 on Node 22.19.0, measured $($fingerprint.sqliteVersion)"
+          }
           if ($fingerprint.sqliteWalResetSafe -ne $false) {
             throw "expected an unsafe SQLite on Node 22.19.0, measured $($fingerprint.sqliteVersion)"
+          }
+          if (-not ($fingerprint.reasons | Where-Object { $_ -like '*not on the supported production line*' })) {
+            throw "expected a Node-line refusal reason, got: $($fingerprint.reasons -join '; ')"
           }
           Write-Output "check-runtime refused Node 22.19.0 / SQLite $($fingerprint.sqliteVersion) as expected (exit $code)"
           exit 0
