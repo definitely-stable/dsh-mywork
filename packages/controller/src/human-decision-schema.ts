@@ -13,7 +13,6 @@
  * @module
  */
 
-import { HUMAN_DECISION_STATES, HUMAN_GATES } from '@dsh-mywork/contracts'
 import type { Migration, MigrationContext } from '@dsh-mywork/storage'
 
 /** Journal name of the migration that creates the decision table. */
@@ -25,10 +24,18 @@ export const HUMAN_DECISION_ALLOCATION_KEY = 'human-decision'
 /** Table holding one decision per row. */
 export const HUMAN_DECISION_TABLE = 'human_decision'
 
-/** A closed list as a SQL `IN` operand, derived from the contract. */
-function sqlList(values: readonly string[]): string {
-  return `(${values.map(value => `'${value}'`).join(', ')})`
-}
+/**
+ * The gates and the states this migration's CHECKs admit, frozen as the
+ * literals it first shipped with. They equal `HUMAN_GATES` and
+ * `HUMAN_DECISION_STATES` today, but are not derived from them: a list that
+ * grows must not change the table an already numbered migration creates. A new
+ * gate or state needs its own migration (`tests/human-decision.test.mjs` fails
+ * until it has one).
+ */
+export const HUMAN_GATE_CHECK = "('dependency-upgrade', 'schema-migration', 'security-change', 'release', 'production-access')"
+
+/** See {@link HUMAN_GATE_CHECK}. */
+export const HUMAN_DECISION_STATE_CHECK = "('pending', 'answered', 'expired', 'cancelled')"
 
 const HUMAN_DECISION_DDL = `
 CREATE TABLE ${HUMAN_DECISION_TABLE} (
@@ -36,8 +43,8 @@ CREATE TABLE ${HUMAN_DECISION_TABLE} (
   workspace_id         TEXT    NOT NULL,
   task_id              TEXT    NOT NULL,
   attempt_id           TEXT,
-  gate                 TEXT    NOT NULL CHECK (gate IN ${sqlList(HUMAN_GATES)}),
-  state                TEXT    NOT NULL CHECK (state IN ${sqlList(HUMAN_DECISION_STATES)}),
+  gate                 TEXT    NOT NULL CHECK (gate IN ${HUMAN_GATE_CHECK}),
+  state                TEXT    NOT NULL CHECK (state IN ${HUMAN_DECISION_STATE_CHECK}),
   revision             INTEGER NOT NULL CHECK (revision >= 1),
   deadline_at          INTEGER NOT NULL,
   created_at           INTEGER NOT NULL,

@@ -28,7 +28,6 @@
  * @module
  */
 
-import { HARNESS_POLICIES } from '@dsh-mywork/contracts'
 import type { Migration, MigrationContext } from '@dsh-mywork/storage'
 
 /** Journal name of the migration that creates the team-state tables. */
@@ -78,11 +77,14 @@ export const TEAM_AGENT_FIELDS: readonly string[] = Object.freeze([
 ])
 
 /**
- * Harness policies as a SQL list, derived from the contract rather than typed
- * out: a policy this build does not know cannot reach a row, and a policy the
- * CHECK refuses cannot be read as an unstated one (§31).
+ * Harness policies as a SQL list: a policy this build does not know cannot
+ * reach a row, and a policy the CHECK refuses cannot be read as an unstated one
+ * (§31). Frozen as the literal the migration first shipped with, equal to
+ * `HARNESS_POLICIES` today: a list that grows must not change the table an
+ * already numbered migration creates, so a new policy needs its own migration
+ * (`tests/team-state.test.mjs` fails until it has one).
  */
-const HARNESS_POLICY_CHECK = `(${HARNESS_POLICIES.map(policy => `'${policy}'`).join(', ')})`
+export const HARNESS_POLICY_CHECK = "('read-only', 'workspace-write', 'danger-full-access')"
 
 /**
  * The team-state DDL.

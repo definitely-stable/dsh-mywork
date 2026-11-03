@@ -29,7 +29,7 @@ import {
 } from '@dsh-mywork/contracts'
 
 import { MyWorkError, fail, ok } from './errors.ts'
-import { assertControllerEpoch, assertRevision } from './guards.ts'
+import { assertControllerEpoch, assertRevision, isCounter } from './guards.ts'
 
 /** Allowed transitions: out of `pending` only (ADR-034 table). */
 export const HUMAN_DECISION_TRANSITIONS: Readonly<Record<HumanDecisionState, readonly HumanDecisionState[]>> =
@@ -160,9 +160,12 @@ export function closedDecisionRefusal<T>(decision: HumanDecision, meta: Operatio
 
 /** What an answer is checked against besides the decision itself. */
 export interface HumanDecisionAnswerContext {
-  /** Epoch of the controller that holds the lease now. */
-  readonly currentEpoch: ControllerEpoch
-  /** Head of the work the decision is bound to, as it stands now; omit when it cannot be read. */
+  /** Epoch of the controller that holds the lease now; `undefined` when none does. */
+  readonly currentEpoch: ControllerEpoch | undefined
+  /**
+   * Head of the work the decision is bound to, as it stands now. A decision bound
+   * to a head is not answered without it: an approval is about that head.
+   */
   readonly currentHeadSha?: string
 }
 
@@ -211,10 +214,20 @@ export function answerHumanDecision(
   if (decision.state !== 'pending') return closedDecisionRefusal(decision, meta)
   const revision = assertRevision(command.expectedRevision, decision.revision, meta)
   if (!revision.ok) return fail(revision.error, meta)
+  if (context.currentEpoch === undefined) {
+    return refuse('LEASE_LOST', 'no controller holds the lease, so no answer is taken', { decisionId: decision.decisionId }, meta)
+  }
   const epoch = assertControllerEpoch(command.controllerEpoch, context.currentEpoch, meta)
   if (!epoch.ok) return fail(epoch.error, meta)
   const bound = decision.bindings.headSha
-  if (bound !== undefined && context.currentHeadSha !== undefined && context.currentHeadSha !== bound) {
+  if (bound !== undefined && context.currentHeadSha === undefined) {
+    return refuse('ADAPTER_UNAVAILABLE', `decision "${decision.decisionId}" is about ${bound}, and the head of the work cannot be read now`, {
+      decisionId: decision.decisionId,
+      expected: bound,
+      reason: 'head-unread',
+    }, meta)
+  }
+  if (bound !== undefined && context.currentHeadSha !== bound) {
     return refuse('STALE_APPROVAL', `decision "${decision.decisionId}" was asked about ${bound}, and the work is at ${context.currentHeadSha} now`, {
       decisionId: decision.decisionId,
       expected: bound,
@@ -372,6 +385,11 @@ function commandShapeRefusal<T>(command: HumanDecisionCommand, meta: OperationMe
   }
   if (answer === null || typeof answer !== 'object' || typeof (answer as HumanDecisionAnswer).choice !== 'string') {
     return refuse('CONTRACT_MISMATCH', 'an answer needs a choice', { field: 'answer.choice' }, meta)
+  }
+  // The revision and the epoch are the answer's compare-and-set: a body without
+  // them would pass the checks Q-14 puts them under, so it is not an answer.
+  for (const field of ['expectedRevision', 'controllerEpoch'] as const) {
+    if (!isCounter(command[field])) return refuse('CONTRACT_MISMATCH', `an answer needs its ${field}`, { field }, meta)
   }
   return undefined
 }

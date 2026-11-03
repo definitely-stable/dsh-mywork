@@ -47,7 +47,7 @@ import {
   openHumanDecision,
   type HumanDecisionWithdrawal,
 } from '@dsh-mywork/core'
-import { appendAuditEntry, evidenceIdentifier, putArtifact } from '@dsh-mywork/evidence'
+import { appendAuditEntry, evidenceIdentifier, findArtifact, putArtifact } from '@dsh-mywork/evidence'
 import type { MyWorkStore, MyWorkTransaction, SqlReader, SqlRow } from '@dsh-mywork/storage'
 
 import { HUMAN_DECISION_TABLE } from './human-decision-schema.ts'
@@ -155,6 +155,23 @@ function decisionOf(row: SqlRow | undefined): HumanDecision | undefined {
   return Object.freeze(decision)
 }
 
+/** Prefix of the operation ids the expiry sweep writes; refused from any caller. */
+const EXPIRY_OPERATION_PREFIX = 'expire:'
+
+/** A caller's operation id in the sweep's namespace, which would collide with an expiry. */
+function reservedOperationRefusal<T>(meta: OperationMeta): Result<T> | undefined {
+  if (typeof meta?.operationId !== 'string' || !meta.operationId.startsWith(EXPIRY_OPERATION_PREFIX)) return undefined
+  return refusal('CONTRACT_MISMATCH', `operation ids starting "${EXPIRY_OPERATION_PREFIX}" belong to the expiry sweep`, {
+    operationId: meta.operationId,
+    reason: 'reserved-operation-id',
+  }, meta)
+}
+
+/** The artifact id of one revision of a decision. */
+function revisionArtifactId(decisionId: string, revision: number): string {
+  return evidenceIdentifier(`human-decision-${decisionId}-r${revision}`)
+}
+
 /** The row of one decision. */
 function rowOf(reader: SqlReader, decisionId: string): SqlRow | undefined {
   return reader.get(`SELECT * FROM ${HUMAN_DECISION_TABLE} WHERE decision_id = ?`, decisionId)
@@ -175,7 +192,7 @@ function operationRow(reader: SqlReader, operationId: string): { readonly row: S
  */
 function recordRevision(tx: MyWorkTransaction, decision: HumanDecision, meta: OperationMeta, at: number): void {
   const type = decision.state === 'pending' ? 'gate.asked' : 'gate.decided'
-  const artifactId = evidenceIdentifier(`human-decision-${decision.decisionId}-r${decision.revision}`)
+  const artifactId = revisionArtifactId(decision.decisionId, decision.revision)
   putArtifact(tx, {
     artifactId,
     kind: 'gate-decision',
@@ -282,21 +299,41 @@ export function createHumanDecisionStore(options: HumanDecisionStoreOptions): Hu
         decisionId: String(found.row.decision_id),
       }, meta)
     }
-    const decision = decisionOf(found.row)
+    const current = decisionOf(found.row)
+    // A retry answers the revision its own operation produced, even when later
+    // operations moved the record on: what this caller is owed is its outcome.
+    // A close is the last revision, so the row holds it; an opening is the
+    // first, and once the decision moved on only its artifact still does.
+    const decision = found.as === 'close' || current?.revision === 1 ? current : openingOf(tx, String(found.row.decision_id))
     if (decision === undefined) {
       return refusal('ADAPTER_UNAVAILABLE', `decision "${String(found.row.decision_id)}" is stored in a shape this build cannot read`, {
         decisionId: String(found.row.decision_id),
         reason: 'decision-unreadable',
       }, meta)
     }
-    // A retry answers the revision its own operation produced, even when later
-    // operations moved the record on: what this caller is owed is its outcome.
     return ok(decision, meta)
+  }
+
+  /** The decision as its opening wrote it, read back from that revision's artifact. */
+  const openingOf = (tx: MyWorkTransaction, decisionId: string): HumanDecision | undefined => {
+    const artifact = findArtifact(tx, revisionArtifactId(decisionId, 1))
+    if (artifact === undefined) return undefined
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(artifact.bytes))
+    } catch {
+      return undefined
+    }
+    const opening = parsed as HumanDecision
+    if (parsed === null || typeof parsed !== 'object' || opening.decisionId !== decisionId || opening.revision !== 1 || opening.state !== 'pending') {
+      return undefined
+    }
+    return Object.freeze(opening)
   }
 
   /** Persist the expiry of a pending decision that is due, inside the caller's transaction. */
   const expireIn = (tx: MyWorkTransaction, decision: HumanDecision, at: number, correlationId: string): HumanDecision | undefined => {
-    const meta: OperationMeta = { operationId: `expire:${decision.decisionId}`, correlationId }
+    const meta: OperationMeta = { operationId: `${EXPIRY_OPERATION_PREFIX}${decision.decisionId}`, correlationId }
     const expired = expireHumanDecision(decision, at, meta)
     if (!expired.ok) return undefined
     writeTransition(tx, decision, expired.value, digestOf('expire', { decisionId: decision.decisionId }), meta, at)
@@ -307,6 +344,8 @@ export function createHumanDecisionStore(options: HumanDecisionStoreOptions): Hu
     requestDecision(request: HumanDecisionRequest, meta: OperationMeta): Result<HumanDecision> {
       const at = clock.now()
       const digest = digestOf('request', request)
+      const reserved = reservedOperationRefusal<HumanDecision>(meta)
+      if (reserved !== undefined) return reserved
       return inTransaction(meta, tx => {
         const replayed = replay(tx, 'request', digest, meta)
         if (replayed !== undefined) return replayed
@@ -346,6 +385,8 @@ export function createHumanDecisionStore(options: HumanDecisionStoreOptions): Hu
       // The actor is part of what was decided: the same body from another
       // principal is a different request, never a retry of this one.
       const digest = digestOf('answer', { command, actor })
+      const reserved = reservedOperationRefusal<HumanDecision>(meta)
+      if (reserved !== undefined) return reserved
       return inTransaction(meta, tx => {
         const read = readForWrite(tx, String(command?.decisionId), meta)
         if (!read.ok) return read
@@ -358,12 +399,9 @@ export function createHumanDecisionStore(options: HumanDecisionStoreOptions): Hu
         }
         const replayed = replay(tx, 'close', digest, meta)
         if (replayed !== undefined) return replayed
-        const epoch = currentEpoch()
-        if (epoch === undefined) {
-          return refusal('LEASE_LOST', 'no controller holds the lease, so no answer is taken', { decisionId: decision.decisionId }, meta)
-        }
+        // "No leader" is refused at the epoch step, after state and revision (Q-14).
         const answered = answerHumanDecision(decision, command, actor, at, {
-          currentEpoch: epoch,
+          currentEpoch: currentEpoch(),
           ...(site.currentHeadSha === undefined ? {} : { currentHeadSha: site.currentHeadSha }),
         }, meta)
         if (!answered.ok) {
@@ -380,6 +418,8 @@ export function createHumanDecisionStore(options: HumanDecisionStoreOptions): Hu
     cancelDecision(decisionId: string, withdrawal: HumanDecisionWithdrawal, meta: OperationMeta): Result<HumanDecision> {
       const at = clock.now()
       const digest = digestOf('cancel', { decisionId, withdrawal })
+      const reserved = reservedOperationRefusal<HumanDecision>(meta)
+      if (reserved !== undefined) return reserved
       return inTransaction(meta, tx => {
         const read = readForWrite(tx, decisionId, meta)
         if (!read.ok) return read

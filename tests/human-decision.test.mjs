@@ -13,6 +13,7 @@ import { contracts, core, evidence } from './lib/fixtures.mjs'
 import { controller, manualClock, openState, tempDir } from './lib/board-state.mjs'
 
 const OWNER = Object.freeze({ kind: 'owner', id: 'owner-1' })
+const HEAD = 'a'.repeat(40)
 
 /** Operation identity of one call. */
 function meta(operationId, correlationId = 'corr-decision') {
@@ -29,7 +30,7 @@ function request(overrides = {}) {
     choices: ['approve', 'reject'],
     reasonRequired: ['reject'],
     deadlineAt: 20_000,
-    bindings: { taskId: 'T-1', attemptId: 'A-1', requestedBy: 'agent-1', headSha: 'a'.repeat(40) },
+    bindings: { taskId: 'T-1', attemptId: 'A-1', requestedBy: 'agent-1', headSha: HEAD },
     ...overrides,
   }
 }
@@ -51,10 +52,16 @@ async function harness(dir = tempDir()) {
   const state = await openState(dir)
   const clock = manualClock(10_000)
   let epoch = 3
-  const decisions = controller.createHumanDecisionStore({ store: state.store, clock, currentEpoch: () => epoch })
+  const store = controller.createHumanDecisionStore({ store: state.store, clock, currentEpoch: () => epoch })
+  // The work is at the head the fixture decision is bound to, unless a test says otherwise.
+  const decisions = Object.freeze({
+    ...store,
+    decideDecision: (command, actor, operation, site = { currentHeadSha: HEAD }) => store.decideDecision(command, actor, operation, site),
+  })
   return {
     state,
     clock,
+    store,
     decisions,
     setEpoch(value) {
       epoch = value
@@ -322,6 +329,97 @@ test('T07: retention cannot delete a decision\'s evidence while its audit entry 
       assert.equal(pruned.deleted, 0)
     })
     assert.ok(h.state.store.read(reader => reader.get('SELECT 1 AS present FROM artifacts WHERE artifact_id = ?', entry.artifactId)))
+  } finally {
+    h.close()
+  }
+})
+
+test('the gate and state CHECKs are the literals the migration shipped with, and still the contract lists', async () => {
+  // A gate or a state added to the contract needs a migration of its own.
+  const list = values => `(${values.map(value => `'${value}'`).join(', ')})`
+  assert.equal(controller.HUMAN_GATE_CHECK, list(contracts.HUMAN_GATES), 'HUMAN_GATES changed: widen the CHECK in a new migration')
+  assert.equal(controller.HUMAN_DECISION_STATE_CHECK, list(contracts.HUMAN_DECISION_STATES), 'HUMAN_DECISION_STATES changed: widen the CHECK in a new migration')
+  const h = await harness()
+  try {
+    const sql = h.state.store.read(reader => reader.get('SELECT sql FROM sqlite_master WHERE name = ?', controller.HUMAN_DECISION_TABLE)).sql
+    assert.ok(sql.includes(`gate IN ${controller.HUMAN_GATE_CHECK}`), sql)
+    assert.ok(sql.includes(`state IN ${controller.HUMAN_DECISION_STATE_CHECK}`), sql)
+  } finally {
+    h.close()
+  }
+})
+
+test('T07 (Q-13): an answer without its revision or its epoch is not an answer', async () => {
+  const h = await harness()
+  try {
+    value(h.decisions.requestDecision(request(), meta('op-ask')))
+    for (const field of ['expectedRevision', 'controllerEpoch']) {
+      const { [field]: _omitted, ...body } = command()
+      const error = refused(h.decisions.decideDecision(body, OWNER, meta(`op-no-${field}`)), 'CONTRACT_MISMATCH')
+      assert.equal(error.details.field, field)
+      refused(h.decisions.decideDecision(command({ [field]: '1' }), OWNER, meta(`op-text-${field}`)), 'CONTRACT_MISMATCH')
+    }
+    assert.equal(h.decisions.getDecision('D-1').state, 'pending')
+  } finally {
+    h.close()
+  }
+})
+
+test('T07 (Q-13): a decision about a head is not answered while the head cannot be read', async () => {
+  const h = await harness()
+  try {
+    value(h.decisions.requestDecision(request(), meta('op-ask')))
+    const error = refused(h.store.decideDecision(command(), OWNER, meta('op-blind')), 'ADAPTER_UNAVAILABLE')
+    assert.equal(error.details.reason, 'head-unread')
+    assert.equal(h.decisions.getDecision('D-1').state, 'pending')
+    // A decision bound to no head needs none.
+    value(h.decisions.requestDecision(request({ decisionId: 'D-2', bindings: { taskId: 'T-1' } }), meta('op-ask-2')))
+    assert.equal(value(h.store.decideDecision(command({ decisionId: 'D-2' }), OWNER, meta('op-answer-2'))).state, 'answered')
+  } finally {
+    h.close()
+  }
+})
+
+test('T07 (Q-14): with no leader, a closed decision still names its winner and a stale revision is still stale', async () => {
+  const h = await harness()
+  try {
+    value(h.decisions.requestDecision(request(), meta('op-ask')))
+    value(h.decisions.requestDecision(request({ decisionId: 'D-2' }), meta('op-ask-2')))
+    value(h.decisions.decideDecision(command(), OWNER, meta('op-answer')))
+    h.setEpoch(undefined)
+    refused(h.decisions.decideDecision(command({ expectedRevision: 2 }), OWNER, meta('op-late')), 'GATE_ALREADY_ANSWERED')
+    refused(h.decisions.decideDecision(command({ decisionId: 'D-2', expectedRevision: 7 }), OWNER, meta('op-stale')), 'STALE_REVISION')
+    refused(h.decisions.decideDecision(command({ decisionId: 'D-2' }), OWNER, meta('op-leaderless')), 'LEASE_LOST')
+  } finally {
+    h.close()
+  }
+})
+
+test('T07 (Q-14): a retried opening replays what it opened, even after the decision was answered', async () => {
+  const h = await harness()
+  try {
+    const opened = value(h.decisions.requestDecision(request(), meta('op-ask')))
+    value(h.decisions.decideDecision(command(), OWNER, meta('op-answer')))
+    const replayed = value(h.decisions.requestDecision(request(), meta('op-ask')))
+    assert.deepEqual(replayed, opened)
+    assert.equal(replayed.state, 'pending')
+    assert.equal(h.decisions.getDecision('D-1').state, 'answered', 'the replay changed nothing')
+  } finally {
+    h.close()
+  }
+})
+
+test('T07: the expiry sweep owns its operation ids, so no caller can take one from it', async () => {
+  const h = await harness()
+  try {
+    value(h.decisions.requestDecision(request(), meta('op-ask')))
+    value(h.decisions.requestDecision(request({ decisionId: 'D-2', deadlineAt: 30_000 }), meta('op-ask-2')))
+    const error = refused(h.decisions.decideDecision(command({ decisionId: 'D-2' }), OWNER, meta('expire:D-1')), 'CONTRACT_MISMATCH')
+    assert.equal(error.details.reason, 'reserved-operation-id')
+    refused(h.decisions.requestDecision(request({ decisionId: 'D-3' }), meta('expire:D-3')), 'CONTRACT_MISMATCH')
+    refused(h.decisions.cancelDecision('D-2', { workspaceId: 'W-1', reason: 'not needed' }, meta('expire:D-2')), 'CONTRACT_MISMATCH')
+    h.clock.advance(10_000)
+    assert.deepEqual(h.decisions.expireDueDecisions('corr-sweep').map(decision => decision.decisionId), ['D-1'])
   } finally {
     h.close()
   }

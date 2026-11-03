@@ -32,6 +32,7 @@ import { pathToFileURL } from 'node:url'
 
 import {
   blueprintFixture,
+  contracts,
   evidence,
   execution,
   identityFixture,
@@ -191,6 +192,20 @@ function agentRow(overrides = {}) {
     ...overrides,
   }
 }
+
+test('the harness-policy CHECK is the literal the migration shipped with, and still the contract list', async () => {
+  // A policy added to the contract needs a migration of its own: the shipped one
+  // must create the same table on a fresh database as it did on the first.
+  assert.equal(
+    controller.HARNESS_POLICY_CHECK,
+    `(${contracts.HARNESS_POLICIES.map(policy => `'${policy}'`).join(', ')})`,
+    'HARNESS_POLICIES changed: add a migration that widens the CHECK instead of editing this one',
+  )
+  await withState('frozen-check', ({ store }) => {
+    const sql = store.read(reader => reader.get('SELECT sql FROM sqlite_master WHERE name = ?', controller.TEAM_WORKSPACE_TABLE)).sql
+    assert.ok(sql.includes(`harness_policy IN ${controller.HARNESS_POLICY_CHECK}`), sql)
+  })
+})
 
 test('an empty table is an empty declaration, and it is a frozen snapshot', async () => {
   await withState('empty', ({ store }) => {

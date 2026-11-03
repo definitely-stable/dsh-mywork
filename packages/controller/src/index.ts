@@ -132,6 +132,7 @@ export {
 /** The allocated migration that creates the team-state tables (F-63). */
 export {
   TEAM_STATE_ALLOCATION_KEY,
+  HARNESS_POLICY_CHECK,
   TEAM_STATE_SCHEMA_NAME,
   TEAM_AGENT_FIELDS,
   TEAM_AGENT_TABLE,
@@ -493,7 +494,9 @@ export {
 export {
   HUMAN_DECISION_ALLOCATION_KEY,
   HUMAN_DECISION_SCHEMA_NAME,
+  HUMAN_DECISION_STATE_CHECK,
   HUMAN_DECISION_TABLE,
+  HUMAN_GATE_CHECK,
   createHumanDecisionMigration,
 } from './human-decision-schema.ts'
 export {
