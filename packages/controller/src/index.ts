@@ -57,6 +57,7 @@ import {
   resolveDshAgentLiveness,
 } from './dsh-session.ts'
 import { createProductionIsolation, readAttemptIsolationConfig } from './attempt-isolation.ts'
+import { createAttemptContextPort } from './attempt-context.ts'
 import { createAttemptRunCheckpointStore, createAttemptRunPort, type AttemptRunCheckpointStore } from './attempt-run.ts'
 import { createMyWorkApplication } from './app.ts'
 import { createBoardCommandService, type BoardCommandService } from './board-commands.ts'
@@ -545,6 +546,12 @@ export {
   type WorkspaceConfigSource,
 } from './config-layers.ts'
 export {
+  createAttemptContextResolver,
+  type AttemptContextResolution,
+  type AttemptContextResolver,
+  type AttemptContextResolverDeps,
+} from './attempt-context-resolver.ts'
+export {
   createHumanDecisionStore,
   type HumanDecisionAnswerSite,
   type HumanDecisionStore,
@@ -623,10 +630,11 @@ export interface Config {
    * attempts by accident, and the reviewed risk of a live worker without a budget
    * producer is closed by the switch rather than by a convention.
    *
-   * `'live'` builds the attempt runtime over the platform's `agent-runtime` port.
-   * It is deliberately **not enough to run an attempt**: the isolation and the
-   * context fabric are the deployment's own seams, and
-   * `MyWorkApplication.attempts.missing` names the ones it did not provide.
+   * `'live'` builds the attempt runtime over the platform's `agent-runtime` port,
+   * and the context port that resolves each attempt's route and configuration on
+   * the call (T05-A C2). It is deliberately **not enough to run an attempt**: the
+   * isolation is the deployment's own seam ({@link Config.isolation}), and
+   * `MyWorkApplication.attempts.missing` names it when it was not provided.
    */
   attemptRuntime?: 'off' | 'live'
   /**
@@ -775,6 +783,12 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   const liveRun = attemptRuntimeEnabled(config)
     ? liveAttemptRuntime(adapters, clock, createAttemptRunCheckpointStore(() => app.store, clock))
     : undefined
+  // §21.7 (T05-A C2): the context of a live attempt is measured against its own
+  // workspace's declared layers and the route of the blueprint it froze, both
+  // resolved on the call through the application this row builds below.
+  const liveContext = liveRun === undefined
+    ? undefined
+    : createAttemptContextPort({ clock, resolve: (request, meta) => app.attemptContextResolver.resolve(request, meta) })
   // Step 7 / `R-68`: the gate sets this deployment declared. The reader is the
   // runner's own, so a malformed declaration is refused with the same vocabulary
   // the port refuses a malformed request with — and a profile typo fails the
@@ -791,6 +805,7 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     layout,
     diagnostics: resolved.diagnostics,
     ...(liveRun === undefined ? {} : { attemptRun: liveRun }),
+    ...(liveContext === undefined ? {} : { attemptContext: liveContext }),
     ...(isolation === undefined ? {} : { attemptIsolation: isolation.isolation, gateHeadReader: isolation.readHead }),
     ...(declaredGates === undefined ? {} : { gatePolicies: declaredGates.value }),
     // This row *is* the embedded deployment: it lives inside the DSH host

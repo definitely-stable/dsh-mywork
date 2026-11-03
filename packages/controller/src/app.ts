@@ -44,6 +44,7 @@ import {
   type ModelCatalogPort,
   type OperationMeta,
   type Result,
+  type SchedulerAgent,
   type TaskGraphPort,
   type WorktreePort,
 } from '@dsh-mywork/contracts'
@@ -208,6 +209,7 @@ import {
   CONFIG_LAYER_SCHEMA_NAME,
   createConfigLayerMigration,
 } from './config-layer-schema.ts'
+import { createAttemptContextResolver, type AttemptContextResolver } from './attempt-context-resolver.ts'
 import {
   TEAM_STATE_ALLOCATION_KEY,
   TEAM_STATE_SCHEMA_NAME,
@@ -864,6 +866,13 @@ export interface MyWorkApplication {
    * `ADAPTER_UNAVAILABLE`, never answered with an empty configuration.
    */
   readonly workspaceConfig: WorkspaceConfigSource
+  /**
+   * The route and configuration of one attempt, resolved per request (T05-A C2):
+   * the workspace's declared layers, and the model policy of the blueprint the
+   * attempt froze walked against the live catalog. A row that composes the context
+   * port resolves through it; this root composes no port itself.
+   */
+  readonly attemptContextResolver: AttemptContextResolver
   /** Last-observed model catalog; refresh performs I/O, read is snapshot-only. */
   readonly catalog: CatalogObservation
   /**
@@ -1304,6 +1313,25 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   })
 
   /**
+   * The declared identities an attempt is launched and routed under.
+   *
+   * The source the scheduler itself read the decision from wins: a preset
+   * resolved elsewhere could compose a session the admission never named. A
+   * source that refuses to answer is "no identity", not a guess.
+   */
+  const declaredAgents = async (): Promise<readonly SchedulerAgent[] | undefined> => {
+    const source = options.schedulerStateSources?.agents
+    if (source !== undefined) {
+      try {
+        return await source.read()
+      } catch {
+        return undefined
+      }
+    }
+    return teamState?.agents()
+  }
+
+  /**
    * The step-6 launch of one attempt, or nothing when this deployment has no
    * runtime to run one.
    *
@@ -1316,21 +1344,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
         worker: () => worker,
         store: () => controller,
         graph,
-        agents: async () => {
-          const source = options.schedulerStateSources?.agents
-          if (source !== undefined) {
-            // The source the scheduler itself read the decision from wins: a
-            // preset resolved elsewhere could compose a session the admission
-            // never named. A source that refuses to answer is "no identity", not
-            // a guess.
-            try {
-              return await source.read()
-            } catch {
-              return undefined
-            }
-          }
-          return teamState?.agents()
-        },
+        agents: declaredAgents,
         // §19: the checkout the saga cuts every worktree from. The precheck
         // claims a decision only for a workspace rooted in it.
         ...(options.attemptIsolation === undefined ? {} : { repository: options.attemptIsolation.repository }),
@@ -1389,6 +1403,19 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   // The effective configuration reads the layer documents from the controller
   // store of this leadership, resolved per call like the sources above.
   const workspaceConfig = createWorkspaceConfigSource(() => controller)
+  const attemptContextResolver = createAttemptContextResolver({
+    workspaceConfig: () => workspaceConfig,
+    // The attempt's own agent, as the saga recorded it: a read, never a transaction.
+    attemptAgent: attemptId => {
+      const row = controller?.read(reader => reader.get('SELECT agent_id FROM attempt WHERE attempt_id = ?', attemptId))
+      return typeof row?.agent_id === 'string' ? row.agent_id : undefined
+    },
+    agents: declaredAgents,
+    catalog: () => {
+      const resolved = adapters?.resolve<ModelCatalogPort>('model-catalog')
+      return resolved?.ok === true ? resolved.adapter : undefined
+    },
+  })
   const composedInstanceSource: InstanceSchedulerSource | undefined = options.agentLiveness === undefined
     ? undefined
     : createInstanceSchedulerSource({
@@ -1984,6 +2011,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
       return configLayers
     },
     workspaceConfig,
+    attemptContextResolver,
     catalog,
     get budgetMeter() {
       return budgetMeter

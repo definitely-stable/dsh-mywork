@@ -99,6 +99,16 @@ export interface AttemptContextOptions {
   /** §29 provenance of the route the deployment selected. Absent: every call refuses. */
   readonly route?: ModelRouteProvenance
   /**
+   * The route and the workspace configuration, resolved for the attempt that asks
+   * (plan 24 T05-A C2). Exclusive with `route` and `workspaceConfig`: a port that
+   * resolved per request and also held a captured value would have two answers.
+   * A refusal of the resolver is the attempt's refusal.
+   */
+  readonly resolve?: (
+    request: AttemptContextRequest,
+    meta: OperationMeta,
+  ) => Promise<Result<{ readonly route: ModelRouteProvenance; readonly workspaceConfig: ResolvedWorkspaceConfig }>>
+  /**
    * Configuration resolved for the workspace the attempt runs in (§6.3).
    *
    * The attempt's `workflow` revision is read from the applied `workflow` layer of
@@ -146,8 +156,15 @@ interface PinnedDecision {
  *   composition mistake must fail at the composition root, not as a snapshot.
  */
 export function createAttemptContextPort(options: AttemptContextOptions = {}): AttemptContextPort {
-  const route = optionalRecord(options?.route, 'a model route')
-  const workspaceConfig = optionalRecord(options?.workspaceConfig, 'a resolved workspace configuration')
+  const capturedRoute = optionalRecord(options?.route, 'a model route')
+  const capturedConfig = optionalRecord(options?.workspaceConfig, 'a resolved workspace configuration')
+  const resolve = options?.resolve
+  if (resolve !== undefined && typeof resolve !== 'function') {
+    throw new TypeError('dsh-mywork: a context port needs resolve as a function')
+  }
+  if (resolve !== undefined && (capturedRoute !== undefined || capturedConfig !== undefined)) {
+    throw new TypeError('dsh-mywork: a context port resolves its route and configuration per request or holds them, not both')
+  }
   const namedDiscovery = optionalRecord(options?.discovery, 'a discovery result')
   const providers = optionalArray(options?.providers, 'providers')
   const toolSurface = optionalArray(options?.toolSurface, 'toolSurface')
@@ -231,6 +248,26 @@ export function createAttemptContextPort(options: AttemptContextOptions = {}): A
       const taskId = request.taskId
       const workspaceId = request.workspaceId
       const frozen: FrozenRevisions = request.frozen
+
+      let route = capturedRoute
+      let workspaceConfig = capturedConfig
+      if (resolve !== undefined) {
+        let resolved: Awaited<ReturnType<typeof resolve>>
+        try {
+          resolved = await resolve(request, meta)
+        } catch (error) {
+          return refuse(
+            'ADAPTER_UNAVAILABLE',
+            `dsh-mywork: the route and configuration of attempt "${attemptId}" could not be resolved: `
+              + (error instanceof Error ? error.message : String(error)),
+            { attemptId },
+            meta,
+          )
+        }
+        if (!resolved.ok) return fail(resolved.error, meta)
+        route = resolved.value.route
+        workspaceConfig = resolved.value.workspaceConfig
+      }
 
       // The route is the deployment's, and there is no default: §21.6 derives the
       // whole budget from the window the selected route published (§29).
