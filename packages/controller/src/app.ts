@@ -40,6 +40,7 @@ import {
   type AttemptGatePort,
   type AttemptRunPort,
   type ClockPort,
+  type ControllerEpoch,
   type GatePolicy,
   type ModelCatalogPort,
   type OperationMeta,
@@ -2352,13 +2353,18 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
               // rebuilt on every open and dropped again in `clearComposition`,
               // because a closed database must never read as "no instances run".
               instanceBindings = createInstanceBindingStore(controller, { clock })
+              // A writer's epoch is this leadership's only while it still admits:
+              // a heartbeat that lost the lease closes admission without clearing
+              // the remembered epoch, and a declaration must not commit then.
+              const leadingEpoch = (): ControllerEpoch | undefined =>
+                runtime?.admitting === true ? runtime.info().epoch : undefined
               // The declarations are written through the same handle, under the
               // epoch of this leadership, and the models a role names are checked
               // against the catalog the deployment mounted, resolved per call.
               declarations = createTeamDeclarationWriter({
                 store: controller,
                 clock,
-                currentEpoch: () => runtime?.info().epoch,
+                currentEpoch: leadingEpoch,
                 catalog: () => {
                   const resolved = adapters?.resolve<ModelCatalogPort>('model-catalog')
                   return resolved?.ok === true ? resolved.adapter : undefined
@@ -2367,7 +2373,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
               configLayers = createConfigLayerWriter({
                 store: controller,
                 clock,
-                currentEpoch: () => runtime?.info().epoch,
+                currentEpoch: leadingEpoch,
               })
               up.set('evidence', subsystem('evidence', () => undefined))
               return controller

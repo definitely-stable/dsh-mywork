@@ -161,6 +161,12 @@ test('T05-A: a retry replays its revision, and another body under the same opera
     h.setEpoch(6)
     const again = value(await h.writer.declareLayer(command, OWNER, meta('op-r')))
     assert.equal(again.revision, first.revision, 'the replay answers the recorded revision even after the epoch moved')
+    // The retry a failover produces carries the new epoch, and one that re-read
+    // the document carries the new revision: neither is another body.
+    const failover = value(await h.writer.declareLayer({ ...command, controllerEpoch: 6 }, OWNER, meta('op-r')))
+    assert.equal(failover.revision, first.revision)
+    const reread = value(await h.writer.declareLayer({ ...command, expectedRevision: 1, controllerEpoch: 6 }, OWNER, meta('op-r')))
+    assert.equal(reread.revision, first.revision)
     refused(await h.writer.declareLayer({ ...command, declaration: { ...command.declaration, values: {} } }, OWNER, meta('op-r')), 'OPERATION_ID_REUSED')
     assert.equal(h.rows().length, 1)
   } finally {
@@ -261,6 +267,49 @@ test('T05-A: the composition root writes through the leader epoch and resolves o
       'store-unavailable',
       'a closed database is refused, never an empty configuration',
     )
+  } finally {
+    await app.stop()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('T05-A: a value that is not plain data, a __proto__ key and an unauditable workspace id are refused before any write', async () => {
+  const h = await harness()
+  try {
+    class Values {}
+    for (const values of [new Date(0), new Map(), new Values(), Object.create({ teamId: 'core' })]) {
+      refused(await h.declare({ layer: 'global', values }), 'CONTRACT_MISMATCH')
+    }
+    refused(await h.declare(Object.create({ layer: 'global', values: {} })), 'CONTRACT_MISMATCH')
+    const proto = refused(await h.declare({ layer: 'workflow', scopeId: 'ship', values: { blueprints: JSON.parse('{"__proto__": 1}') } }), 'CONTRACT_MISMATCH')
+    assert.match(proto.message, /values\.blueprints\.__proto__/)
+    refused(await h.declare({ layer: 'workspace', scopeId: 'team/a', values: {} }), 'CONTRACT_MISMATCH')
+    refused(await h.declare({ layer: 'workspace', scopeId: 'W 1', values: {} }), 'CONTRACT_MISMATCH')
+    refused(await h.declare({ layer: 'team', scopeId: '', values: {} }), 'CONTRACT_MISMATCH')
+    assert.deepEqual(h.rows(), [])
+    assert.deepEqual(h.audits(), [])
+    assert.deepEqual(h.events(), [], 'a refused write publishes nothing either')
+  } finally {
+    h.close()
+  }
+})
+
+test('T05-A: a controller that lost its lease writes no layer under the epoch it remembers', async () => {
+  const LEASE_MS = 3_000
+  const home = mkdtempSync(join(tmpdir(), 'dsh-mywork-config-lease-'))
+  const clock = new adapterTesting.FakeClock(1_000)
+  const app = controller.createMyWorkApplication({ dshHome: home, clock, leaseMs: LEASE_MS })
+  try {
+    await app.start()
+    const epoch = app.lease.info().epoch
+    // One jump past the whole window: the renewal finds the row expired.
+    await clock.advance(LEASE_MS * 4)
+    for (let round = 0; round < 32; round += 1) await Promise.resolve()
+    assert.equal(app.admitting, false, 'the heartbeat recorded the loss')
+    assert.equal(app.lease.info().epoch, epoch, 'the runtime still remembers the epoch it held')
+    const declaration = { layer: 'global', values: { teamId: 'core' } }
+    refused(await app.configLayers.declareLayer({ declaration, expectedRevision: 0, controllerEpoch: epoch }, OWNER, meta('op-lost')), 'LEASE_LOST')
+    assert.equal(app.configLayers.revisionOf('global'), 0, 'nothing was written')
   } finally {
     await app.stop()
     rmSync(home, { recursive: true, force: true })

@@ -213,6 +213,12 @@ test('T05-A: a retry replays the recorded revision, and another body under the s
     h.setEpoch(4)
     const replayed = value(await h.writer.declareWorkspace({ declaration: workspace(), expectedRevision: 0, controllerEpoch: 3 }, OWNER, meta('op-w1')))
     assert.equal(replayed.revision, first.revision, 'the outcome of that operation, across a new epoch')
+    // The retry a failover produces carries the new epoch and a re-read revision:
+    // the preconditions moved, the body did not.
+    const retried = value(await h.writer.declareWorkspace({ declaration: workspace(), expectedRevision: 2, controllerEpoch: 4 }, OWNER, meta('op-w1')))
+    assert.equal(retried.revision, first.revision)
+    // An id the audit cannot record is refused before the transaction, as a contract error.
+    refused(await h.writer.declareWorkspace({ declaration: workspace({ workspaceId: 'team/a' }), expectedRevision: 0, controllerEpoch: 4 }, OWNER, meta('op-w3')), 'CONTRACT_MISMATCH')
     refused(await h.writer.declareWorkspace({ declaration: workspace({ enabled: false }), expectedRevision: 0, controllerEpoch: 3 }, OWNER, meta('op-w1')), 'OPERATION_ID_REUSED')
     assert.equal(h.writer.revisionOf('workspace', 'W-1'), 2)
   } finally {

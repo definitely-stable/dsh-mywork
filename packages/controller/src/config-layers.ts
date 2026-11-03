@@ -55,7 +55,7 @@ import {
   validateConfigLayerDeclaration,
   validateDeclarationCommand,
 } from '@dsh-mywork/core'
-import { appendAuditEntry, evidenceIdentifier } from '@dsh-mywork/evidence'
+import { EVIDENCE_ID_SHAPE, appendAuditEntry, evidenceIdentifier } from '@dsh-mywork/evidence'
 import type { MyWorkStore, SqlReader, SqlRow } from '@dsh-mywork/storage'
 
 import { CONFIG_LAYER_TABLE } from './config-layer-schema.ts'
@@ -134,20 +134,38 @@ function recordOf(row: SqlRow): ConfigLayerRecord {
   })
 }
 
-/** The current document of one (layer, scope), or `undefined` when none was declared. */
-function currentDocument(reader: SqlReader, layer: DeclaredConfigLayer, scopeId: string): ConfigLayerDocument | undefined {
-  const row = reader.get(
-    `SELECT revision, layer_values FROM ${CONFIG_LAYER_TABLE}
-      WHERE layer = ? AND scope_id = ? ORDER BY revision DESC LIMIT 1`,
-    layer,
-    scopeId,
+/**
+ * The current documents a workspace's chain can select, read in **one** statement.
+ *
+ * A multi-statement read may observe a write committed between its statements
+ * (`storage/src/store.ts`), and a chain read document by document could combine an
+ * old workspace layer with a new team layer — a configuration that never existed.
+ * One statement is one snapshot: the unscoped layers, the workspace's own layer,
+ * and every team and workflow document, the chain choosing among them in memory.
+ */
+function currentDocuments(reader: SqlReader, workspaceId: string): ReadonlyMap<string, ConfigLayerDocument> {
+  const rows = reader.all(
+    `SELECT layer, scope_id, revision, layer_values FROM ${CONFIG_LAYER_TABLE} AS document
+      WHERE (layer IN ('platform-default', 'global', 'team', 'workflow') OR (layer = 'workspace' AND scope_id = ?))
+        AND revision = (SELECT MAX(revision) FROM ${CONFIG_LAYER_TABLE} AS newer
+                         WHERE newer.layer = document.layer AND newer.scope_id = document.scope_id)`,
+    workspaceId,
   )
-  if (row === undefined) return undefined
-  return Object.freeze({
-    layer,
-    revision: Number(row.revision),
-    values: JSON.parse(String(row.layer_values)) as ConfigLayerValues,
-  })
+  const documents = new Map<string, ConfigLayerDocument>()
+  for (const row of rows) {
+    const layer = String(row.layer) as DeclaredConfigLayer
+    documents.set(documentKey(layer, String(row.scope_id)), Object.freeze({
+      layer,
+      revision: Number(row.revision),
+      values: JSON.parse(String(row.layer_values)) as ConfigLayerValues,
+    }))
+  }
+  return documents
+}
+
+/** The key of one (layer, scope) document in {@link currentDocuments}. */
+function documentKey(layer: DeclaredConfigLayer, scopeId: string): string {
+  return `${layer}/${scopeId}`
 }
 
 /** The effective value of one scalar domain over a chain, the highest layer winning. */
@@ -191,7 +209,16 @@ export function createConfigLayerWriter(options: ConfigLayerWriterOptions): Conf
       if (!valid.ok) return fail(valid.error, meta)
       const { layer, values } = valid.value
       const scopeId = valid.value.scopeId ?? ''
-      const digest = createHash('sha256').update(canonicalForm({ command, actor })).digest('hex')
+      // A workspace layer is audited under its workspace, and the audit accepts
+      // only an evidence-shaped id: refused here, before the transaction, rather
+      // than failing inside it as an unavailable store.
+      if (layer === 'workspace' && !EVIDENCE_ID_SHAPE.test(scopeId)) {
+        return refusal('CONTRACT_MISMATCH', `"${scopeId}" is not a workspace id the audit can record`, { field: 'scopeId', layer, scopeId }, meta)
+      }
+      // The body is what was declared and by whom. The revision and the epoch are
+      // preconditions of the write, not part of it: a retry after a failover, or one
+      // that re-read the revision, is still the same operation.
+      const digest = createHash('sha256').update(canonicalForm({ declaration: command.declaration, actor })).digest('hex')
       const at = clock.now()
       try {
         return store.transaction(tx => {
@@ -284,18 +311,36 @@ export function createWorkspaceConfigSource(store: () => MyWorkStore | undefined
       let teamId: string | undefined
       let workflowId: string | undefined
       try {
-        ;({ chain, teamId, workflowId } = handle.read(reader => {
-          const platform = currentDocument(reader, 'platform-default', '')
-          const global = currentDocument(reader, 'global', '')
-          const workspace = currentDocument(reader, 'workspace', workspaceId)
-          const teamChoice = effective([platform, global, workspace], 'teamId')
-          const team = teamChoice === undefined ? undefined : currentDocument(reader, 'team', teamChoice)
-          const workflowChoice = effective([platform, global, team, workspace], 'workflowId')
-          const workflow = workflowChoice === undefined ? undefined : currentDocument(reader, 'workflow', workflowChoice)
-          return { chain: [platform, global, team, workflow, workspace], teamId: teamChoice, workflowId: workflowChoice }
-        }))
+        const documents = handle.read(reader => currentDocuments(reader, workspaceId))
+        const at = (layer: DeclaredConfigLayer, scopeId: string | undefined): ConfigLayerDocument | undefined =>
+          scopeId === undefined ? undefined : documents.get(documentKey(layer, scopeId))
+        const platform = at('platform-default', '')
+        const global = at('global', '')
+        const workspace = at('workspace', workspaceId)
+        teamId = effective([platform, global, workspace], 'teamId')
+        const team = at('team', teamId)
+        workflowId = effective([platform, global, team, workspace], 'workflowId')
+        chain = [platform, global, team, at('workflow', workflowId), workspace]
       } catch (error) {
-        return refusal('ADAPTER_UNAVAILABLE', `the configuration layers could not be read: ${describe(error)}`, { workspaceId }, meta)
+        return refusal('ADAPTER_UNAVAILABLE', `the configuration layers could not be read: ${describe(error)}`, {
+          workspaceId,
+          reason: 'store-unavailable',
+        }, meta)
+      }
+      // The team and the workflow were chosen before their own layers applied; a
+      // layer that then names another one would leave the chain answering two
+      // ways, so the resolution is refused rather than silently re-pointed — and
+      // refused before the resolver mints a revision for a state that is not used.
+      for (const [domain, chosen] of [['teamId', teamId], ['workflowId', workflowId]] as const) {
+        const answered = effective(chain, domain)
+        if (answered !== chosen) {
+          return refusal('CONTRACT_MISMATCH', `the chain of workspace "${workspaceId}" selected ${domain} "${String(chosen)}", and a later layer names "${String(answered)}"`, {
+            workspaceId,
+            domain,
+            selected: chosen,
+            resolved: answered,
+          }, meta)
+        }
       }
       const layers = chain.filter((document): document is ConfigLayerDocument => document !== undefined)
       let resolved: Result<ResolvedWorkspaceConfig>
@@ -303,20 +348,6 @@ export function createWorkspaceConfigSource(store: () => MyWorkStore | undefined
         resolved = resolveWorkspaceConfig({ workspaceId, layers, revisions }, meta)
       } catch (error) {
         return refusal('CONTRACT_MISMATCH', describe(error).replace(/^dsh-mywork: /, ''), { workspaceId }, meta)
-      }
-      if (!resolved.ok) return resolved
-      // The team and the workflow were chosen before their own layers applied; a
-      // layer that then names another one would leave the chain answering two
-      // ways, so the resolution is refused rather than silently re-pointed.
-      for (const [domain, chosen] of [['teamId', teamId], ['workflowId', workflowId]] as const) {
-        if (resolved.value[domain] !== chosen) {
-          return refusal('CONTRACT_MISMATCH', `the chain of workspace "${workspaceId}" selected ${domain} "${String(chosen)}", and a later layer names "${String(resolved.value[domain])}"`, {
-            workspaceId,
-            domain,
-            selected: chosen,
-            resolved: resolved.value[domain],
-          }, meta)
-        }
       }
       return resolved
     },

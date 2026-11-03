@@ -585,9 +585,43 @@ function canonicalize(value: unknown): unknown {
   return sorted
 }
 
-/** Whether a value is a plain object. */
+/**
+ * Whether a value is a plain object: a literal or a parsed JSON document.
+ *
+ * Judged by prototype, not only by `typeof`: a class instance, a `Date`, a `Map`
+ * or an object whose fields are inherited passes a closed-shape check over its
+ * own keys while carrying something else, and would be stored as a different
+ * document than the one that was validated.
+ */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const prototype: unknown = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+}
+
+/**
+ * The path of the first own `__proto__` key in a document, or `undefined`.
+ *
+ * `JSON.parse` creates one as an ordinary own key; a merge that assigns it with
+ * `=` re-points the merged object's prototype or drops it, and the canonical form
+ * drops it too, so a value declared under that name would be validated, stored
+ * and then lost.
+ */
+function protoKeyPath(value: unknown, path: string): string | undefined {
+  if (Array.isArray(value)) {
+    for (const [index, entry] of value.entries()) {
+      const found = protoKeyPath(entry, `${path}[${index}]`)
+      if (found !== undefined) return found
+    }
+    return undefined
+  }
+  if (typeof value !== 'object' || value === null) return undefined
+  for (const key of Object.keys(value)) {
+    if (key === '__proto__') return `${path}.__proto__`
+    const found = protoKeyPath((value as Record<string, unknown>)[key], `${path}.${key}`)
+    if (found !== undefined) return found
+  }
+  return undefined
 }
 
 /**
@@ -678,6 +712,8 @@ export function validateConfigLayerDeclaration(
   } else if (typeof scopeId !== 'string' || scopeId === '' || scopeId.trim() !== scopeId || scopeId.length > 256) {
     return refuse(`the "${layer}" layer needs the id of the ${layer} it belongs to`, 'scopeId')
   }
+  const proto = protoKeyPath(record.values, 'values')
+  if (proto !== undefined) return refuse(`${proto} is not a key a configuration document may carry`, 'values')
   try {
     readValues(record.values, layer as ConfigLayer)
   } catch (error) {

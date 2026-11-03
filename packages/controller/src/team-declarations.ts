@@ -60,7 +60,7 @@ import {
   validateDeclarationCommand,
   validateWorkspaceDeclaration,
 } from '@dsh-mywork/core'
-import { appendAuditEntry, evidenceIdentifier } from '@dsh-mywork/evidence'
+import { EVIDENCE_ID_SHAPE, appendAuditEntry, evidenceIdentifier } from '@dsh-mywork/evidence'
 import type { MyWorkStore, MyWorkTransaction, SqlReader, SqlRow } from '@dsh-mywork/storage'
 
 import { TEAM_DECLARATION_TABLE } from './team-declaration-schema.ts'
@@ -265,7 +265,15 @@ export function createTeamDeclarationWriter(options: TeamDeclarationWriterOption
     write: (tx: MyWorkTransaction) => Result<undefined>,
     precheck?: () => Promise<Result<undefined>>,
   ): Promise<Result<TeamDeclarationRecord>> {
-    const digest = createHash('sha256').update(`${kind}\n${canonicalForm({ command, actor })}`).digest('hex')
+    // The audit records the workspace or the agent by its id, and accepts only an
+    // evidence-shaped one: refused here rather than failing inside the transaction.
+    if (!EVIDENCE_ID_SHAPE.test(subjectId)) {
+      return refusal('CONTRACT_MISMATCH', `"${subjectId}" is not a ${kind} id the audit can record`, { field: `${kind}Id`, subjectId }, meta)
+    }
+    // The body is what was declared and by whom. The revision and the epoch are
+    // preconditions of the write: a retry after a failover, or one that re-read the
+    // revision, is still the same operation and replays what it recorded.
+    const digest = createHash('sha256').update(`${kind}\n${canonicalForm({ declaration: command.declaration, actor })}`).digest('hex')
     const replayed = store.read(reader => replay(reader, kind, digest, meta))
     if (replayed !== undefined) return replayed
     if (precheck !== undefined) {
