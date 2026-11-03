@@ -132,3 +132,4 @@ export {
   type MyWorkTransaction,
   type OpenStoreOptions,
 } from './store.ts'
+export { rebuildTable, replaceOnce, type TableRebuild } from './rebuild.ts'

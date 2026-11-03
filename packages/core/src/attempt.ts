@@ -49,6 +49,10 @@ import { assertFence, assertRevision, isCounter } from './guards.ts'
  * - Main line: `created → leased → starting → running → settling → completed`.
  * - Every active state may fail, time out, be cancelled, be revoked, or become
  *   stale; the terminal states have no outgoing edge.
+ * - `running ⇄ waiting-human`: the agent yielded its turn to a person and the
+ *   answer resumes it (ADR-034). While it waits it may time out (the decision
+ *   expired), be cancelled, revoked or superseded — but it cannot settle, since
+ *   no work ran to settle.
  * - `stale` is the state of an attempt whose fence was superseded by a newer
  *   attempt on the same task (§17).
  */
@@ -56,7 +60,9 @@ export const ATTEMPT_TRANSITIONS: Readonly<Record<AttemptState, readonly Attempt
   created: ['leased', 'cancelled', 'revoked'],
   leased: ['starting', 'failed', 'timed-out', 'cancelled', 'revoked', 'stale'],
   starting: ['running', 'failed', 'timed-out', 'cancelled', 'revoked', 'stale'],
-  running: ['settling', 'failed', 'timed-out', 'cancelled', 'revoked', 'stale'],
+  running: ['settling', 'waiting-human', 'failed', 'timed-out', 'cancelled', 'revoked', 'stale'],
+  // The answer continues the same attempt; an expired decision times it out.
+  'waiting-human': ['running', 'timed-out', 'cancelled', 'revoked', 'stale'],
   settling: ['completed', 'failed', 'timed-out', 'cancelled', 'revoked', 'stale'],
   completed: [],
   failed: [],

@@ -49,6 +49,15 @@ export const DEFAULT_STALL_AFTER_MS = 30 * 60 * 1000
 const ACTIVE_ATTEMPT_STATES: ReadonlySet<string> = new Set<string>(ATTEMPT_ACTIVE_STATES)
 
 /**
+ * A live state whose silence is not a stall: an attempt waiting for a person
+ * runs no model and is expected to be quiet for as long as the decision is
+ * open. Its deadline belongs to the decision, which expires it (ADR-034,
+ * plan 24 §7.4) — this detector escalating it would turn an open question into
+ * `attempt-stalled`.
+ */
+const SILENT_BY_DESIGN: ReadonlySet<string> = new Set<string>(['waiting-human'])
+
+/**
  * State one stalled task is escalated to.
  *
  * A constant rather than a parameter, because both escalations of §49/§50 end
@@ -185,7 +194,7 @@ export function detectStalls(input: StallInput): readonly StallFinding[] {
   const newest = newestActivityByAttempt(input.activity)
   const findings: StallFinding[] = []
   for (const attempt of input.attempts) {
-    if (!ACTIVE_ATTEMPT_STATES.has(attempt.state)) continue
+    if (!ACTIVE_ATTEMPT_STATES.has(attempt.state) || SILENT_BY_DESIGN.has(attempt.state)) continue
     const lastActivityAt = newest.get(attempt.attemptId) ?? attempt.createdAt
     const silentForMs = input.now - lastActivityAt
     if (!(silentForMs > stallAfterMs)) continue

@@ -203,6 +203,12 @@ import {
   createBoardProjectionMigration,
 } from './board-schema.ts'
 import {
+  ATTEMPT_WAIT_SCHEMA_NAME,
+  RUNTIME_BINDING_WAIT_SCHEMA_NAME,
+  createAttemptWaitMigration,
+  createRuntimeBindingWaitMigration,
+} from './human-wait-schema.ts'
+import {
   HUMAN_DECISION_ALLOCATION_KEY,
   HUMAN_DECISION_SCHEMA_NAME,
   createHumanDecisionMigration,
@@ -330,6 +336,18 @@ const ALLOCATED_MIGRATIONS: readonly {
     key: MEMORY_ALLOCATION_KEY,
     journalName: MEMORY_SCHEMA_NAME,
     create: (version: number) => createMemoryRecordMigration(version),
+  }),
+  // An attempt and the instance that ran it may wait for a person (ADR-034,
+  // T07-B): both tables are rebuilt with the widened CHECK. Newest, so last.
+  Object.freeze({
+    key: ATTEMPT_WAIT_SCHEMA_NAME,
+    journalName: ATTEMPT_WAIT_SCHEMA_NAME,
+    create: (version: number) => createAttemptWaitMigration(version),
+  }),
+  Object.freeze({
+    key: RUNTIME_BINDING_WAIT_SCHEMA_NAME,
+    journalName: RUNTIME_BINDING_WAIT_SCHEMA_NAME,
+    create: (version: number) => createRuntimeBindingWaitMigration(version),
   }),
 ])
 

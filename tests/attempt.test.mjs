@@ -208,7 +208,7 @@ test('a malformed lease is a programming error', () => {
 test('attempt activity classification matches the architecture', () => {
   assert.deepEqual(
     contracts.ATTEMPT_STATES.filter(state => core.isAttemptActive(state)),
-    ['created', 'leased', 'starting', 'running', 'settling'],
+    ['created', 'leased', 'starting', 'running', 'waiting-human', 'settling'],
   )
   assert.deepEqual([...contracts.ATTEMPT_TERMINAL_STATES], [
     'completed',

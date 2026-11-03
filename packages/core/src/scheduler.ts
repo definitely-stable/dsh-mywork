@@ -235,8 +235,10 @@ export function countSchedulerOccupancy(
     const charge = RESOURCE_STATE_CHARGES[requireResourceState(instance.resource)]
     if (charge.llmSlot) llmCalls += 1
     if (charge.heavyToolSlot) heavyTools += 1
-    if (!charge.poolSlot) continue
+    // An attempt can be active without holding a pool slot — one waiting for a
+    // person (plan 24 §7.4) — so the attempt count does not wait for the slot.
     if (charge.activeAttempt) activeAttempts += 1
+    if (!charge.poolSlot) continue
     chargeCapacity(instance)
   }
   for (const reservation of reservations) {

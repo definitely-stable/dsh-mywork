@@ -285,6 +285,7 @@ test('§15 resource states charge exactly the counters the architecture states',
     'model-active',
     'tool-active',
     'waiting-external',
+    'waiting-human',
     'waiting-dependency',
     'review-waiting',
     'idle',
@@ -311,6 +312,14 @@ test('§15 resource states charge exactly the counters the architecture states',
       heavyToolSlot: false,
     }, `${state} holds its attempt but neither a model call nor a heavy tool`)
   }
+  // Plan 24 §7.4: an attempt waiting for a person keeps its task — it still
+  // counts as an active attempt — but holds no pool slot, model or tool.
+  assert.deepEqual(charges['waiting-human'], {
+    poolSlot: false,
+    activeAttempt: true,
+    llmSlot: false,
+    heavyToolSlot: false,
+  })
   for (const state of ['idle', 'sleeping']) {
     assert.deepEqual(charges[state], {
       poolSlot: false,
@@ -327,8 +336,9 @@ test('§15 resource states charge exactly the counters the architecture states',
     instance({ instanceId: 'I-4', resource: 'review-waiting', pool: 'reviewers', roleId: 'code-reviewer' }),
     instance({ instanceId: 'I-5', resource: 'idle' }),
     instance({ instanceId: 'I-6', resource: 'sleeping' }),
+    instance({ instanceId: 'I-7', resource: 'waiting-human', agentId: 'Neo-3' }),
   ], core.resolveSchedulerPolicy())
-  assert.equal(counted.activeAttempts, 4)
+  assert.equal(counted.activeAttempts, 5, 'the waiting attempt still counts')
   assert.equal(counted.llmCalls, 1)
   assert.equal(counted.heavyTools, 1)
   assert.deepEqual(counted.pools, { workers: 3, reviewers: 1 })

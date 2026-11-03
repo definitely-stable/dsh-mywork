@@ -497,6 +497,12 @@ export {
   createHumanDecisionMigration,
 } from './human-decision-schema.ts'
 export {
+  ATTEMPT_WAIT_SCHEMA_NAME,
+  RUNTIME_BINDING_WAIT_SCHEMA_NAME,
+  createAttemptWaitMigration,
+  createRuntimeBindingWaitMigration,
+} from './human-wait-schema.ts'
+export {
   createHumanDecisionStore,
   type HumanDecisionAnswerSite,
   type HumanDecisionStore,

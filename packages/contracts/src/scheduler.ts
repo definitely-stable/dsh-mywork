@@ -47,6 +47,8 @@ export type ResourceState =
   | 'tool-active'
   /** Waiting for something outside MyWork. */
   | 'waiting-external'
+  /** Waiting for a person's decision (ADR-034); holds the task, not the pool. */
+  | 'waiting-human'
   /** Waiting for a dependency of its task. */
   | 'waiting-dependency'
   /** Waiting for a reviewer. */
@@ -61,6 +63,7 @@ export const RESOURCE_STATES: readonly ResourceState[] = Object.freeze([
   'model-active',
   'tool-active',
   'waiting-external',
+  'waiting-human',
   'waiting-dependency',
   'review-waiting',
   'idle',
@@ -103,6 +106,10 @@ export const RESOURCE_STATE_CHARGES: Readonly<Record<ResourceState, ResourceChar
   'model-active': Object.freeze({ poolSlot: true, activeAttempt: true, llmSlot: true, heavyToolSlot: false }),
   'tool-active': Object.freeze({ poolSlot: true, activeAttempt: true, llmSlot: false, heavyToolSlot: true }),
   'waiting-external': Object.freeze({ poolSlot: true, activeAttempt: true, llmSlot: false, heavyToolSlot: false }),
+  // A decision may stay open for days (plan 24 §7.4): the attempt still owns its
+  // task, so a second attempt is never admitted, but the pool slot is released —
+  // an open question must not block the workers other tasks need.
+  'waiting-human': Object.freeze({ poolSlot: false, activeAttempt: true, llmSlot: false, heavyToolSlot: false }),
   'waiting-dependency': Object.freeze({ poolSlot: true, activeAttempt: true, llmSlot: false, heavyToolSlot: false }),
   'review-waiting': Object.freeze({ poolSlot: true, activeAttempt: true, llmSlot: false, heavyToolSlot: false }),
   idle: CHARGES_NOTHING,

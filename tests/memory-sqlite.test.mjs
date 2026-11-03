@@ -51,12 +51,12 @@ async function retain(fabric, overrides = {}, operationId = 'op-memory') {
 test('T06-B: the memory tables come from the allocator, after every schema already numbered', async () => {
   const state = await openState(tempDir())
   try {
-    const journal = state.store.migrations.map(entry => entry.name)
-    assert.equal(journal.at(-1), memoryNative.MEMORY_SCHEMA_NAME)
-    assert.equal(
-      state.store.migrations.at(-1).version,
-      state.allocator.allocate({ key: memoryNative.MEMORY_ALLOCATION_KEY }),
-    )
+    // Later allocations may follow it; what matters is that its number is the allocator's.
+    const entry = state.store.migrations.find(migration => migration.name === memoryNative.MEMORY_SCHEMA_NAME)
+    assert.ok(entry, 'the memory schema is in the journal')
+    assert.equal(entry.version, state.allocator.allocate({ key: memoryNative.MEMORY_ALLOCATION_KEY }))
+    const numbered = state.store.migrations.filter(migration => migration.version < entry.version)
+    assert.ok(numbered.some(migration => migration.name === 'team-state'), 'it comes after the fixed schemas')
     for (const table of [memoryNative.MEMORY_RECORD_TABLE, memoryNative.MEMORY_SEQUENCE_TABLE, memoryNative.MEMORY_REVISION_TABLE]) {
       assert.ok(state.store.read(reader => reader.get("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?", table)), table)
     }

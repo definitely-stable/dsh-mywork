@@ -102,9 +102,9 @@ const completedAttemptHasContext: MyWorkInvariant = Object.freeze({
 
 /**
  * An attempt is in a state of the lifecycle, and `settled_at` is written by the
- * statement that moves it to a terminal state (`execution/src/store.ts`). The
- * lifecycle has no state that waits for a person: a human gate lives in its own
- * record, so an attempt never holds its slot while one is open.
+ * statement that moves it to a terminal state (`execution/src/store.ts`). An
+ * attempt waiting for a person (`waiting-human`, plan 24 §7.4) is live and
+ * unsettled: it keeps its task while the decision is open.
  */
 const attemptLifecycleConsistent: MyWorkInvariant = Object.freeze({
   id: 'attempt.lifecycle-consistent',

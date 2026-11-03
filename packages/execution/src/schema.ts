@@ -159,3 +159,12 @@ export const CLAIM_SAGA_MIGRATIONS: readonly Migration[] = Object.freeze([
     },
   }),
 ])
+
+/**
+ * Attempt states the table accepts once the lifecycle can wait for a person
+ * (ADR-034, plan 24 §7.4). Frozen like {@link ATTEMPT_STATE_CHECK}: the
+ * migration that widens the table to it (`attempt-waiting-human`, composed by
+ * the controller) must keep meaning this list when the contract grows again.
+ */
+export const ATTEMPT_WAIT_STATE_CHECK =
+  "('created','leased','starting','running','waiting-human','settling','completed','failed','timed-out','cancelled','revoked','stale')"

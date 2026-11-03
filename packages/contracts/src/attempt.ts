@@ -27,6 +27,13 @@ export type AttemptState =
   | 'starting'
   /** The agent is working. */
   | 'running'
+  /**
+   * The agent asked a person and yielded its turn (ADR-034, plan 24 §7.4). The
+   * attempt keeps its task and its lease — it is not settled — but holds no
+   * model, tool or pool capacity while the decision is open; the answer
+   * continues the same attempt.
+   */
+  | 'waiting-human'
   /** The agent stopped working; its result is being collected. */
   | 'settling'
   /** Terminal success: the attempt produced a result. */
@@ -48,6 +55,7 @@ export const ATTEMPT_STATES: readonly AttemptState[] = Object.freeze([
   'leased',
   'starting',
   'running',
+  'waiting-human',
   'settling',
   'completed',
   'failed',
@@ -63,6 +71,7 @@ export const ATTEMPT_ACTIVE_STATES: readonly AttemptState[] = Object.freeze([
   'leased',
   'starting',
   'running',
+  'waiting-human',
   'settling',
 ])
 

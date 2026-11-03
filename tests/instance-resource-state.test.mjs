@@ -6,8 +6,8 @@
  * which limits an instance charges, and only the boundary that created the state
  * may declare it. These tests pin three facts about the durable half of that:
  *
- * - every one of the seven states is reachable through exactly the producer the
- *   contract declares for it — the sweep covers the whole 7×5 grid of states and
+ * - every one of the eight states is reachable through exactly the producer the
+ *   contract declares for it — the sweep covers the whole 8×6 grid of states and
  *   producer names, so a state that changes owner, and a producer name that gains
  *   a state it does not own, both fail here;
  * - a write the store refuses leaves the durable row exactly where it was: the
@@ -57,7 +57,8 @@ const baseMigrations = storage.canonicalMigrations([
 ])
 
 /**
- * The seven §15 states and the single producer the interface assigns to each.
+ * The eight resource states — §15's seven plus `waiting-human` (ADR-034) — and
+ * the single producer the interface assigns to each.
  *
  * Transcribed from the frozen contract rather than read from the module under
  * test: a state that quietly changes owner must fail here, not agree with
@@ -67,13 +68,14 @@ const EXPECTED_PRODUCERS = Object.freeze({
   'model-active': 'attempt-run',
   'tool-active': 'attempt-run',
   'waiting-external': 'hold-path',
+  'waiting-human': 'human-decision',
   'waiting-dependency': 'task-graph',
   'review-waiting': 'review-queue',
   idle: 'instance-lifecycle',
   sleeping: 'instance-lifecycle',
 })
 
-/** The closed producer vocabulary: the five boundaries that create a state. */
+/** The closed producer vocabulary: the six boundaries that create a state. */
 const PRODUCERS = Object.freeze([...new Set(Object.values(EXPECTED_PRODUCERS))])
 
 /** What each state charges (§14, §15), transcribed from the architecture. */
@@ -81,6 +83,8 @@ const EXPECTED_CHARGES = Object.freeze({
   'model-active': Object.freeze({ poolSlot: true, activeAttempt: true, llmSlot: true, heavyToolSlot: false }),
   'tool-active': Object.freeze({ poolSlot: true, activeAttempt: true, llmSlot: false, heavyToolSlot: true }),
   'waiting-external': Object.freeze({ poolSlot: true, activeAttempt: true, llmSlot: false, heavyToolSlot: false }),
+  // Plan 24 §7.4: an open decision keeps the task, releases the pool.
+  'waiting-human': Object.freeze({ poolSlot: false, activeAttempt: true, llmSlot: false, heavyToolSlot: false }),
   'waiting-dependency': Object.freeze({ poolSlot: true, activeAttempt: true, llmSlot: false, heavyToolSlot: false }),
   'review-waiting': Object.freeze({ poolSlot: true, activeAttempt: true, llmSlot: false, heavyToolSlot: false }),
   idle: Object.freeze({ poolSlot: false, activeAttempt: false, llmSlot: false, heavyToolSlot: false }),
@@ -111,11 +115,17 @@ async function openScenario(name) {
   const allocator = controller.createMigrationAllocator(book)
   const teamVersion = allocator.allocate({ key: controller.TEAM_STATE_ALLOCATION_KEY })
   const bindingVersion = allocator.allocate({ key: controller.INSTANCE_BINDING_ALLOCATION_KEY })
+  // The rebuild that admits `waiting-human` (T07-B) is numbered after the binding.
+  const waitVersion = allocator.allocate({ key: controller.RUNTIME_BINDING_WAIT_SCHEMA_NAME })
   const store = await storage.openStore({
     path: join(dir, 'controller.sqlite'),
     migrations: storage.canonicalMigrations([
       baseMigrations,
-      [controller.createTeamStateMigration(teamVersion), controller.createInstanceBindingMigration(bindingVersion)],
+      [
+        controller.createTeamStateMigration(teamVersion),
+        controller.createInstanceBindingMigration(bindingVersion),
+        controller.createRuntimeBindingWaitMigration(waitVersion),
+      ],
     ]),
   })
   return { dir, book, store, teamVersion, bindingVersion }
@@ -261,19 +271,19 @@ function insertForeignRow(store, values, { ignoreStateCheck = false } = {}) {
   })
 }
 
-test('the producer vocabulary covers exactly the seven §15 states, each with its own producer', () => {
+test('the producer vocabulary covers exactly the eight resource states, each with its own producer', () => {
   const declared = controller.RESOURCE_STATE_PRODUCERS
   assert.equal(typeof declared, 'object', 'the producer dictionary is exported')
   assert.notEqual(declared, null)
 
-  // The sweep below is only meaningful if the state list is the seven §15 states
+  // The sweep below is only meaningful if the state list is the eight states
   // and the expected table is not empty; both are asserted before it runs.
   const states = [...contracts.RESOURCE_STATES]
-  assert.equal(states.length, 7, `expected the seven §15 states, received ${states.length}`)
-  assert.equal(new Set(states).size, 7, 'no state is listed twice')
+  assert.equal(states.length, 8, `expected the eight resource states, received ${states.length}`)
+  assert.equal(new Set(states).size, 8, 'no state is listed twice')
   assert.deepEqual([...states].sort(), Object.keys(EXPECTED_PRODUCERS).sort())
-  assert.equal(Object.keys(EXPECTED_PRODUCERS).length, 7)
-  assert.equal(PRODUCERS.length, 5, 'the vocabulary is the five declared boundaries')
+  assert.equal(Object.keys(EXPECTED_PRODUCERS).length, 8)
+  assert.equal(PRODUCERS.length, 6, 'the vocabulary is the six declared boundaries')
 
   assert.deepEqual(
     Object.keys(declared).sort(),
@@ -327,9 +337,9 @@ test('every state is reachable through its declared producer, by bind and by tra
       })
       bound += 1
     }
-    assert.equal(bound, 7, 'all seven states were reached through `bind`')
+    assert.equal(bound, 8, 'all eight states were reached through `bind`')
 
-    // The same seven states, reached in place on one open binding: a transition
+    // The same eight states, reached in place on one open binding: a transition
     // is a second boundary that must be gated by the same dictionary.
     const walker = 'S-walk'
     app.live.add(walker)
@@ -344,7 +354,7 @@ test('every state is reachable through its declared producer, by bind and by tra
       assert.equal(observationOf(app.source, app.bindings, walker).resource, state)
       walked += 1
     }
-    assert.equal(walked, 7, 'all seven states were reached through `transition`')
+    assert.equal(walked, 8, 'all eight states were reached through `transition`')
   })
 })
 
@@ -364,12 +374,13 @@ test('each state charges exactly what §15 says, on its own observation', async 
       assert.deepEqual(occupancy, expectedOccupancy(state), `${state} must charge exactly its §15 counters`)
       checked += 1
     }
-    assert.equal(checked, 7, 'every state was charged and compared')
+    assert.equal(checked, 8, 'every state was charged and compared')
 
-    // With all seven alive at once the counters are the sum of the table, which is
-    // the reading a tick actually takes: two states hold nothing, five hold a slot.
+    // With all eight alive at once the counters are the sum of the table, which is
+    // the reading a tick actually takes: two states hold nothing, five hold a
+    // slot, and `waiting-human` holds its attempt without a slot.
     assert.deepEqual(occupancyOf(app.source), {
-      activeAttempts: 5,
+      activeAttempts: 6,
       llmCalls: 1,
       heavyTools: 1,
       pools: { workers: 5 },
@@ -390,13 +401,13 @@ test('a producer that does not own the state is refused, and nothing it named mo
 
     const charged = occupancyOf(app.source)
     assert.deepEqual(charged, {
-      activeAttempts: 5,
+      activeAttempts: 6,
       llmCalls: 1,
       heavyTools: 1,
       pools: { workers: 5 },
       roles: { 'backend-developer': 5 },
       workspaces: { 'W-1': { workers: 5, reviewers: 0 } },
-    }, 'the grid starts from seven open rows, five of them charging')
+    }, 'the grid starts from eight open rows, five of them holding a slot')
 
     let refused = 0
     for (const [state, owner] of Object.entries(EXPECTED_PRODUCERS)) {
@@ -436,11 +447,11 @@ test('a producer that does not own the state is refused, and nothing it named mo
         refused += 1
       }
     }
-    assert.equal(refused, 28, 'seven states × the four producers that do not own them')
+    assert.equal(refused, 40, 'eight states × the five producers that do not own them')
 
     // No refusal freed capacity or took any: the projection still charges exactly
     // what it charged before the grid ran.
-    assert.deepEqual(occupancyOf(app.source), charged, '28 refusals changed no §15 counter')
+    assert.deepEqual(occupancyOf(app.source), charged, '40 refusals changed no §15 counter')
   })
 })
 
@@ -537,7 +548,7 @@ test('a state this build does not know is refused, and a row holding one is neve
       )
       refused += 2
     }
-    assert.equal(refused, 10, 'five producer names × two write paths')
+    assert.equal(refused, 12, 'six producer names × two write paths')
 
     const row = app.bindings.bindingOf(held)
     assert.equal(row.resource, 'model-active', 'the refused writes left the row alone')

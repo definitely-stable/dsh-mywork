@@ -122,8 +122,10 @@ test('Q-36 (в): an attempt is settled exactly when its state is terminal — no
     assert.deepEqual(found.violations.map(entry => entry.subject), ['A-held', 'A-freed'])
     assert.match(found.violations[0].detail, /holds its task's slot/)
     assert.match(found.violations[1].detail, /slot was freed/)
-    // The lifecycle has no state that waits for a person: the gate is a record of its own.
-    assert.equal(contracts.ATTEMPT_STATES.some(name => /human|approval|wait/.test(name)), false)
+    // An attempt waiting for a person (plan 24 §7.4) is live: it keeps its task and
+    // is not settled, so the rule holds for it while the decision is open.
+    attempt(state.store, { id: 'A-waiting', task: 'T-4', state: 'waiting-human', at: 1_003 })
+    assert.deepEqual(finding(state.store, 'attempt.lifecycle-consistent').violations.map(entry => entry.subject), ['A-held', 'A-freed'])
   } finally {
     state.close()
   }

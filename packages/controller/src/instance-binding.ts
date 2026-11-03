@@ -121,6 +121,8 @@ export type ResourceStateProducer =
   | 'task-graph'
   /** The admission-hold path: `waiting-external`. */
   | 'hold-path'
+  /** The human-decision record: `waiting-human` (ADR-034). */
+  | 'human-decision'
   /** The instance lifecycle itself: `idle`, `sleeping`. */
   | 'instance-lifecycle'
 
@@ -137,6 +139,7 @@ export const RESOURCE_STATE_PRODUCERS: Readonly<Record<ResourceState, ResourceSt
   'review-waiting': 'review-queue',
   'waiting-dependency': 'task-graph',
   'waiting-external': 'hold-path',
+  'waiting-human': 'human-decision',
   idle: 'instance-lifecycle',
   sleeping: 'instance-lifecycle',
 })

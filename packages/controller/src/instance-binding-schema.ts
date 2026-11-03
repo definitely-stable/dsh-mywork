@@ -21,7 +21,7 @@
  * is "the binding is still open". Reading either back as an empty string or as
  * the epoch would claim the row states something it does not.
  *
- * `resource_state` carries a CHECK derived from `RESOURCE_STATES`, so a state
+ * `resource_state` carries a CHECK of the §15 resource states, so a state
  * this build does not know cannot reach a row, and a row that holds one cannot be
  * read as a state the deployment never entered (§15 refuses to reduce an instance
  * to "running or idle"). `resource_producer` deliberately has **no** CHECK: the
@@ -38,7 +38,6 @@
  * @module
  */
 
-import { RESOURCE_STATES } from '@dsh-mywork/contracts'
 import type { Migration, MigrationContext } from '@dsh-mywork/storage'
 
 /** Journal name of the migration that creates the runtime-binding table. */
@@ -75,11 +74,20 @@ export const INSTANCE_BINDING_FIELDS: readonly string[] = Object.freeze([
 ])
 
 /**
- * Resource states as a SQL list, derived from the contract rather than typed out:
- * a state this build does not know cannot reach a row, and a row that holds one
- * cannot be read as a state the deployment never entered (§15).
+ * Resource states as a SQL list: a state this build does not know cannot reach a
+ * row, and a row that holds one cannot be read as a state the deployment never
+ * entered (§15).
+ *
+ * Frozen as text. It was derived from `RESOURCE_STATES` when this migration was
+ * written, and it has to stay the list *this* migration created: a migration
+ * whose schema followed a growing contract list would build one table on a new
+ * database and another under the same version on an old one. A later state
+ * arrives by its own migration (`runtime-binding-waiting-human`).
  */
-const RESOURCE_STATE_CHECK = `(${RESOURCE_STATES.map(state => `'${state}'`).join(', ')})`
+export const RESOURCE_STATE_CHECK = "('model-active', 'tool-active', 'waiting-external', 'waiting-dependency', 'review-waiting', 'idle', 'sleeping')"
+
+/** Resource states the table accepts once an instance can wait for a person (ADR-034). */
+export const RESOURCE_WAIT_STATE_CHECK = "('model-active', 'tool-active', 'waiting-external', 'waiting-human', 'waiting-dependency', 'review-waiting', 'idle', 'sleeping')"
 
 /**
  * The instance-binding DDL.
