@@ -368,6 +368,7 @@ export {
 export {
   REVIEW_DIFF_CONTENT_TYPE,
   createProductionReviewEvidence,
+  reviewDiffArtifactId,
   type ProductionReviewEvidenceDeps,
 } from './review-evidence.ts'
 /** The production attempt runtime: one `AttemptRunPort` over the platform's agent runtime. */

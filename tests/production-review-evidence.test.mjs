@@ -53,7 +53,7 @@ const meta = core.defineOperationMeta({ operationId: 'op-evidence', correlationI
  * A started application, a repository, and one attempt's checkout with a commit in
  * it, plus the artifacts the run left in the store.
  */
-async function harness() {
+async function harness(attemptId = 'A-1') {
   const checkout = tempDir()
   git(['init', '-q', '-b', 'main'], checkout)
   git(['config', 'user.email', 'mywork-tests@example.invalid'], checkout)
@@ -67,14 +67,14 @@ async function harness() {
   apps.push(app)
   await app.start()
   const isolation = controller.createProductionIsolation({ config: { repository: checkout }, myworkRoot: tempDir(), store: () => app.store })
-  const prepared = await isolation.isolation.worktrees.prepare({ workspaceId: 'W-1', taskId: 'T-1', attemptId: 'A-1', baseSha: base }, meta)
+  const prepared = await isolation.isolation.worktrees.prepare({ workspaceId: 'W-1', taskId: 'T-1', attemptId, baseSha: base }, meta)
   assert.equal(prepared.ok, true, prepared.ok ? '' : prepared.error.message)
   const path = prepared.value.path
   writeFileSync(join(path, 'feature.txt'), 'the attempt\'s change\n')
   git(['add', '--', 'feature.txt'], path)
   git(['commit', '-q', '-m', 'attempt: add feature'], path)
 
-  const put = (artifactId, kind, attemptId = 'A-1') => app.evidence.artifacts.put({
+  const put = (artifactId, kind, owner = attemptId) => app.evidence.artifacts.put({
     artifactId,
     kind,
     workspaceId: 'W-1',
@@ -82,7 +82,7 @@ async function harness() {
     contentType: 'application/json',
     bytes: Buffer.from(JSON.stringify({ artifactId })),
     taskId: 'T-1',
-    attemptId,
+    ...(owner === null ? {} : { attemptId: owner }),
   }).ref
   const refs = {
     report: put('A-1.report', 'worker-report'),
@@ -94,8 +94,8 @@ async function harness() {
     readHead: isolation.readHead,
     artifacts: () => app.evidence?.artifacts,
   })
-  const request = (artifactRefs = [refs.report, refs.snapshot, refs.gate], attemptId = 'A-1') =>
-    ({ taskId: 'T-1', attemptId, workspaceId: 'W-1', meta, artifactRefs })
+  const request = (artifactRefs = [refs.report, refs.snapshot, refs.gate], asked = attemptId, operation = meta) =>
+    ({ taskId: 'T-1', attemptId: asked, workspaceId: 'W-1', meta: operation, artifactRefs })
   return { app, isolation, path, base, put, refs, evidence, request }
 }
 
@@ -132,9 +132,14 @@ test('the package is the run\'s own references and the diff of the attempt\'s ch
   assert.match(bytes.toString('utf8'), /\+the attempt's change/)
   assert.equal(createHash('sha256').update(bytes).digest('hex'), pkg.reviewed.diffHash)
 
-  // The same change assembled twice is one artifact.
+  // The same change assembled twice is one artifact, under another operation too.
   const again = await h.evidence.assemble(h.request())
   assert.deepEqual(again.value.diff, pkg.diff)
+  const other = core.defineOperationMeta({ operationId: 'op-evidence-2', correlationId: 'another-run' })
+  const elsewhere = await h.evidence.assemble(h.request(undefined, 'A-1', other))
+  assert.equal(elsewhere.ok, true, elsewhere.ok ? '' : elsewhere.error.message)
+  assert.deepEqual(elsewhere.value.diff, pkg.diff)
+  assert.equal(pkg.diff.artifactId, controller.reviewDiffArtifactId('A-1', pkg.reviewed.diffHash))
 
   // A checkpoint, when the run took one, rides along.
   const checkpoint = h.put('A-1.checkpoint', 'checkpoint')
@@ -150,6 +155,8 @@ test('a package with a hole, a foreign or altered reference, or no store is refu
 
   const foreign = h.put('A-2.context', 'context-snapshot', 'A-2')
   assert.equal(refused(await h.evidence.assemble(h.request([h.refs.report, foreign])), 'CONTRACT_MISMATCH').details.reason, 'artifact-foreign')
+  const unowned = h.put('loose.context', 'context-snapshot', null)
+  assert.equal(refused(await h.evidence.assemble(h.request([h.refs.report, unowned])), 'CONTRACT_MISMATCH').details.reason, 'artifact-foreign')
   const altered = { ...h.refs.report, hash: '0'.repeat(64) }
   assert.equal(refused(await h.evidence.assemble(h.request([altered, h.refs.snapshot])), 'CONTRACT_MISMATCH').details.reason, 'artifact-hash-mismatch')
   const ghost = { artifactId: 'A-1.ghost', hash: '0'.repeat(64) }
@@ -162,6 +169,48 @@ test('a package with a hole, a foreign or altered reference, or no store is refu
 
   const closed = controller.createProductionReviewEvidence({ isolation: h.isolation.isolation, readHead: h.isolation.readHead, artifacts: () => undefined })
   assert.equal(refused(await closed.assemble(h.request()), 'ADAPTER_UNAVAILABLE').details.reason, 'store-unavailable')
+})
+
+test('a long attempt id still names its diff inside the evidence key budget', async () => {
+  for (const attemptId of [`A-${'x'.repeat(43)}`, `A-${'y'.repeat(62)}`]) {
+    const h = await harness(attemptId)
+    const assembled = await h.evidence.assemble(h.request())
+    assert.equal(assembled.ok, true, assembled.ok ? '' : assembled.error.message)
+    assert.ok(assembled.value.diff.artifactId.length <= 64, assembled.value.diff.artifactId)
+    assert.equal(h.app.evidence.artifacts.get(assembled.value.diff).metadata.attemptId, attemptId)
+  }
+})
+
+test('a port that throws is a typed refusal, never a rejected promise', async () => {
+  const h = await harness()
+  const iso = h.isolation.isolation
+  const broken = {
+    resolve: { ...iso, worktrees: { ...iso.worktrees, resolve: async () => { throw new Error('registry broke') } } },
+    diffHash: { ...iso, git: { ...iso.git, diffHash: async () => { throw new Error('git broke') } } },
+  }
+  for (const [name, isolation] of Object.entries(broken)) {
+    const port = controller.createProductionReviewEvidence({ isolation, readHead: h.isolation.readHead, artifacts: () => h.app.evidence?.artifacts })
+    assert.match(refused(await port.assemble(h.request()), 'ADAPTER_UNAVAILABLE').message, /broke/, name)
+  }
+  const resolver = controller.createProductionReviewEvidence({
+    isolation: iso,
+    readHead: h.isolation.readHead,
+    artifacts: () => { throw new Error('store resolver broke') },
+  })
+  assert.equal(refused(await resolver.assemble(h.request()), 'ADAPTER_UNAVAILABLE').details.reason, 'store-unavailable')
+})
+
+test('a head that moves while the diff is read is refused, not stored', async () => {
+  const h = await harness()
+  let reads = 0
+  const moving = controller.createProductionReviewEvidence({
+    isolation: h.isolation.isolation,
+    readHead: async cwd => (++reads === 1 ? h.isolation.readHead(cwd) : 'e'.repeat(40)),
+    artifacts: () => h.app.evidence?.artifacts,
+  })
+  assert.equal(refused(await moving.assemble(h.request()), 'TASK_CONFLICT').details.reason, 'worktree-moved')
+  assert.equal(reads, 2, 'the head is read again after the patch')
+  assert.deepEqual(h.app.store.read(reader => reader.all("SELECT artifact_id FROM artifacts WHERE kind = 'diff'")), [])
 })
 
 test('a checkout whose diff does not hash to the reviewed value is refused, not stored', async () => {
