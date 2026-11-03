@@ -21,10 +21,11 @@
  * @module
  */
 
-import { isAbsolute, join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 
 import type { AttemptId, WorkspaceId, WorktreeRegistration } from '@dsh-mywork/contracts'
-import { defineOperationMeta } from '@dsh-mywork/core'
+import { defineOperationMeta, isWithinRoot } from '@dsh-mywork/core'
 import { ATTEMPT_WORKTREE_TABLE } from '@dsh-mywork/execution'
 import type { HeadReader } from '@dsh-mywork/gate-runner'
 import type { MyWorkStore } from '@dsh-mywork/storage'
@@ -87,6 +88,23 @@ export interface ProductionIsolation {
  *   relative or blank path, an unknown key, or a retention that is not a
  *   non-negative integer. A typo must fail the mount, never read as "no isolation".
  */
+/**
+ * Whether a declared path is fully qualified on POSIX or Windows, and one the
+ * containment check can read.
+ *
+ * Stricter than `node:path.isAbsolute`, which on Windows accepts `\repo` (rooted
+ * on whatever drive the process runs from) and an incomplete UNC prefix. The
+ * second half asks the containment check itself: a path it cannot canonicalize
+ * (a trailing `.` segment, a bare `\\server`) would refuse every workspace later
+ * instead of failing the mount now.
+ * @param path - the declared path.
+ */
+export function isDeclaredAbsolutePath(path: unknown): path is string {
+  return typeof path === 'string'
+    && (/^\//.test(path) || /^[A-Za-z]:[\\/]/.test(path) || /^\\\\[^\\]+\\[^\\]+/.test(path))
+    && isWithinRoot(path, path)
+}
+
 export function readAttemptIsolationConfig(value: unknown): AttemptIsolationConfig | undefined {
   if (value === undefined) return undefined
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -98,7 +116,7 @@ export function readAttemptIsolationConfig(value: unknown): AttemptIsolationConf
   const absolute = (field: string): string | undefined => {
     const path = record[field]
     if (path === undefined && field !== 'repository') return undefined
-    if (typeof path !== 'string' || path.trim() !== path || path === '' || !isAbsolute(path)) {
+    if (typeof path !== 'string' || path.trim() !== path || !isDeclaredAbsolutePath(path)) {
       throw new TypeError(`dsh-mywork: isolation.${field} must be an absolute path, received ${JSON.stringify(path)}`)
     }
     return path
@@ -153,8 +171,9 @@ const BINDING_SELECT = `SELECT worktree.attempt_id, attempt.workspace_id, attemp
  * a registry would be a second writer of one fact. A removal is remembered in
  * memory, because the row outlives the directory — it is the attempt's history —
  * and a registry that read it back right after `cleanup` would name a checkout
- * that no longer exists. After a restart the same row is found again, and the
- * adapter's own `not-a-repository` branch answers `removed` for it.
+ * that no longer exists. Across a restart that memory is gone, so a durable row
+ * is answered only while its directory exists: a checkout an earlier process
+ * removed is not registered again, and the adapter answers `removed` for it.
  * @param store - the open controller store, resolved per call.
  */
 export function createDurableWorktreeRegistry(store: () => MyWorkStore | undefined): WorktreeRegistry {
@@ -165,8 +184,17 @@ export function createDurableWorktreeRegistry(store: () => MyWorkStore | undefin
   function durable(clause: string, value: string): readonly WorktreeRegistration[] {
     const handle = store()
     if (handle === undefined) return []
-    return handle.read(reader => reader.all(`${BINDING_SELECT} WHERE ${clause} ORDER BY worktree.created_at, worktree.attempt_id`, value))
-      .map(row => registrationOf(row as unknown as BindingRow))
+    let rows: readonly unknown[]
+    try {
+      rows = handle.read(reader => reader.all(`${BINDING_SELECT} WHERE ${clause} ORDER BY worktree.created_at, worktree.attempt_id`, value))
+    } catch {
+      // A store that closed under the caller, or a schema it cannot read, has
+      // nothing on file for this registry; the memory still answers.
+      return []
+    }
+    return rows
+      .map(row => registrationOf(row as BindingRow))
+      .filter(registration => existsSync(registration.path))
   }
 
   return Object.freeze({
@@ -200,6 +228,14 @@ export function createDurableWorktreeRegistry(store: () => MyWorkStore | undefin
 export function createProductionIsolation(deps: ProductionIsolationDeps): ProductionIsolation {
   const { config } = deps
   const worktreeRoot = config.worktreeRoot ?? join(deps.myworkRoot, ATTEMPT_WORKTREES_DIR_NAME)
+  // §19: the shared checkout is never written. A worktree root inside it — named
+  // directly, or by default when the MyWork root lies in the checkout — would cut
+  // every attempt into the repository it isolates from.
+  if (isWithinRoot(config.repository, worktreeRoot)) {
+    throw new TypeError(
+      `dsh-mywork: the worktree root "${worktreeRoot}" lies inside the repository "${config.repository}"; attempts must be cut outside the shared checkout`,
+    )
+  }
   const git = createGitPort()
   const worktrees = createWorktreePort({
     policy: {
@@ -213,6 +249,9 @@ export function createProductionIsolation(deps: ProductionIsolationDeps): Produc
     registry: createDurableWorktreeRegistry(deps.store),
   })
   const readHead: HeadReader = async cwd => {
+    // A missing directory would reach git as a failed spawn and read as "git is
+    // not installed"; the cause is the worktree, and it is named.
+    if (!existsSync(cwd)) throw new Error(`dsh-mywork: the worktree "${cwd}" no longer exists, so its head cannot be read`)
     const head = await git.resolveHead(cwd, HEAD_READ_META)
     if (!head.ok) throw new Error(head.error.message)
     return head.value

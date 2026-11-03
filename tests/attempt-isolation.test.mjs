@@ -18,7 +18,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test, { after } from 'node:test'
@@ -119,6 +119,11 @@ test('the isolation declaration is read strictly: a typo fails the mount', () =>
     [{ repository: absolute, retentionMs: -1 }, /retentionMs/],
     [{ repository: absolute, retentionMs: 1.5 }, /retentionMs/],
     [{ repository: absolute, branchPrefix: 'x/' }, /does not take "branchPrefix"/],
+    // Rooted on whatever drive the process runs from, drive-relative, an
+    // incomplete UNC prefix: `isAbsolute` accepts some of them, the guard cannot use any.
+    [{ repository: '\\repo' }, /repository must be an absolute path/],
+    [{ repository: 'C:repo' }, /repository must be an absolute path/],
+    [{ repository: '\\\\server' }, /repository must be an absolute path/],
   ]) {
     assert.throws(() => controller.readAttemptIsolationConfig(value), pattern, JSON.stringify(value))
   }
@@ -127,6 +132,7 @@ test('the isolation declaration is read strictly: a typo fails the mount', () =>
 test('the registry answers from the durable binding, and a removal is not resurrected', async () => {
   const app = await startedApp()
   const path = join(tempDir(), 'mywork-T-1-A-1')
+  mkdirSync(path)
   recordBinding(app, { attemptId: 'A-1', path, branch: 'mywork/T-1-A-1', baseSha: SHA })
 
   const registry = controller.createDurableWorktreeRegistry(() => app.store)
@@ -152,10 +158,20 @@ test('the registry answers from the durable binding, and a removal is not resurr
   assert.equal(restarted.get('A-1')?.path, path)
   assert.equal(restarted.get('A-2'), undefined, 'memory does not survive the restart; only the durable row does')
 
-  // No store open — before activation, after a lost lease — is "nothing on file".
+  // No store open — before activation, after a lost lease — is "nothing on file",
+  // and so is a store that closed under the caller or cannot be read.
   const closed = controller.createDurableWorktreeRegistry(() => undefined)
   assert.equal(closed.get('A-1'), undefined)
   assert.deepEqual(closed.entries('W-1'), [])
+  const broken = controller.createDurableWorktreeRegistry(() => ({ read() { throw new Error('store-closed') } }))
+  assert.equal(broken.get('A-1'), undefined)
+  assert.deepEqual(broken.entries('W-1'), [])
+
+  // A checkout an earlier process removed is not registered again by the next one.
+  rmSync(path, { recursive: true, force: true })
+  const later = controller.createDurableWorktreeRegistry(() => app.store)
+  assert.equal(later.get('A-1'), undefined, 'the row is history; the directory is gone')
+  assert.deepEqual(later.entries('W-1'), [])
 })
 
 test('the composed isolation cuts a real worktree, reads its head, and finds it after a restart', async () => {
@@ -185,6 +201,7 @@ test('the composed isolation cuts a real worktree, reads its head, and finds it 
   assert.ok(existsSync(join(prepared.value.path, 'README.md')))
   assert.equal(await composed.readHead(prepared.value.path), base, 'the head reader reads the attempt\'s own checkout')
   await assert.rejects(composed.readHead(tempDir()), 'a directory that is no checkout has no head to pin')
+  await assert.rejects(composed.readHead(join(myworkRoot, 'gone')), /no longer exists/, 'a deleted worktree is named, not read as a missing git')
 
   // The saga writes the binding in the same cycle; a restarted deployment reads it.
   recordBinding(app, { attemptId: 'A-1', path: prepared.value.path, branch: prepared.value.branch, baseSha: base })
@@ -198,10 +215,28 @@ test('the composed isolation cuts a real worktree, reads its head, and finds it 
   assert.equal(cleaned.value, 'removed')
   assert.equal(existsSync(prepared.value.path), false, 'the restarted deployment could remove what it did not create in memory')
   assert.equal((await restarted.isolation.worktrees.resolve('A-1', meta)).ok, false, 'and it is not resurrected afterwards')
+
+  // Nor by the next process: its registry reads the row, finds no directory, and a
+  // repeated cleanup is the idempotent "removed" rather than a git failure.
+  const third = controller.createProductionIsolation({ config: { repository: checkout }, myworkRoot, store: () => app.store })
+  assert.equal((await third.isolation.worktrees.resolve('A-1', meta)).ok, false)
+  const again = await third.isolation.worktrees.cleanup('A-1', meta)
+  assert.equal(again.ok, true, again.ok ? '' : again.error.message)
+  assert.equal(again.value, 'removed')
+
+  // §19: worktrees are never cut inside the shared checkout, named or by default.
+  assert.throws(
+    () => controller.createProductionIsolation({ config: { repository: checkout, worktreeRoot: join(checkout, 'wt') }, myworkRoot, store: () => app.store }),
+    /lies inside the repository/,
+  )
+  assert.throws(
+    () => controller.createProductionIsolation({ config: { repository: checkout }, myworkRoot: join(checkout, '.mywork'), store: () => app.store }),
+    /lies inside the repository/,
+  )
 })
 
 /** A launch double with a declared workspace, as the precheck reads it. */
-function launchFor(repository, root) {
+function launchFor(repository, root, workspaces) {
   return controller.createAttemptLaunch({
     worker: () => undefined,
     store: () => undefined,
@@ -212,7 +247,7 @@ function launchFor(repository, root) {
       blueprint: { id: 'BP-1', revision: 1, preset: 'mywork-worker', roleId: 'worker' },
     }],
     ...(repository === undefined ? {} : { repository }),
-    workspaces: async () => (root === undefined ? [] : [{ workspaceId: 'W-1', root }]),
+    workspaces: workspaces ?? (async () => (root === undefined ? [] : [{ workspaceId: 'W-1', root }])),
     admitting: () => true,
     bindings: () => undefined,
     leaseMs: 60_000,
@@ -252,6 +287,11 @@ test('the launch claims nothing for a workspace rooted outside the repository', 
   const unknown = await launchFor(repo, undefined).precheck(decision)
   assert.equal(unknown.code, 'WORKSPACE_OUTSIDE_REPOSITORY', 'an unreadable root cannot be confirmed, so it is not claimed')
   assert.match(unknown.reason, /could not be read/)
+
+  const relative = await launchFor(repo, 'packages').precheck(decision)
+  assert.equal(relative.code, 'WORKSPACE_OUTSIDE_REPOSITORY', 'a relative root would resolve against the repository and always pass')
+  const throwing = await launchFor(repo, undefined, async () => { throw new Error('team state closed') }).precheck(decision)
+  assert.equal(throwing.code, 'WORKSPACE_OUTSIDE_REPOSITORY', 'a source that throws is an unreadable root')
 
   assert.deepEqual(
     await launchFor(undefined, sibling).precheck(decision),

@@ -88,6 +88,7 @@ import {
 } from '@dsh-mywork/execution'
 import type { MyWorkStore } from '@dsh-mywork/storage'
 
+import { isDeclaredAbsolutePath } from './attempt-isolation.ts'
 import type { InstanceBindingStore } from './instance-binding.ts'
 
 /**
@@ -608,7 +609,8 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
           declared = undefined
         }
         const workspace = declared?.find(entry => entry.workspaceId === admission.workspaceId)
-        if (workspace === undefined || !isWithinRoot(repository, workspace.root)) {
+        // A relative root would be resolved against the repository and always pass.
+        if (workspace === undefined || !isDeclaredAbsolutePath(workspace.root) || !isWithinRoot(repository, workspace.root)) {
           const code = 'WORKSPACE_OUTSIDE_REPOSITORY'
           const reason = workspace === undefined
             ? `the root of workspace "${admission.workspaceId}" could not be read, so it cannot be checked against the repository "${repository}"; the decision is not claimed`
