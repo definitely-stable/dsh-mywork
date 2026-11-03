@@ -48,6 +48,7 @@ const DOMAIN_PRODUCED_EVENT_TYPES = [
 const DECLARED_BUT_NOT_YET_PRODUCED = [
   'workflow.revised',
   'gate.decided',
+  'gate.asked',
   'plan.mutation.applied',
   'plan.mutation.recovered',
   'plan.mutation.staged',
@@ -178,7 +179,8 @@ test('the error vocabulary is exactly the one the architecture lists', () => {
   // answers with `STALE_REVISION` while the member is absent, so the addition is
   // additive rather than a rename (MW-025). The board's drop refusals (B-07)
   // follow it: admission-only edges, an ambiguous target, and a missing reason.
-  // `INVARIANT_VIOLATED` (MW-074) is the code of MyWork's own runtime checks.
+  // `INVARIANT_VIOLATED` (MW-074) is the code of MyWork's own runtime checks;
+  // the four `GATE_*`/`OPERATION_ID_REUSED` codes are the human decision's (ADR-034).
   // Keeping them in one pinned list is what makes an accidental removal or
   // rename fail loudly.
   assert.deepEqual([...contracts.MYWORK_ERROR_CODES], [
@@ -207,5 +209,9 @@ test('the error vocabulary is exactly the one the architecture lists', () => {
     'TARGET_STATE_REQUIRED',
     'REASON_REQUIRED',
     'INVARIANT_VIOLATED',
+    'GATE_EXPIRED',
+    'GATE_CANCELLED',
+    'GATE_ALREADY_ANSWERED',
+    'OPERATION_ID_REUSED',
   ])
 })

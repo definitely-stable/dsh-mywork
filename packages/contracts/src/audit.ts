@@ -52,6 +52,8 @@ export type AuditEventType =
   | 'controller.failover'
   /** A typed gate was decided by a human or an admitted policy (ADR028 §5.18). */
   | 'gate.decided'
+  /** A human decision was opened; its answer, expiry or withdrawal is the matching `gate.decided` (ADR-034). */
+  | 'gate.asked'
   /** A staged plan mutation was applied and verified (ADR024). */
   | 'plan.mutation.applied'
   /** A staged plan mutation failed verification and needs an operator (ADR024). */
@@ -75,6 +77,7 @@ export const AUDIT_EVENT_TYPES: readonly AuditEventType[] = Object.freeze([
   'human.override',
   'controller.failover',
   'gate.decided',
+  'gate.asked',
   'plan.mutation.applied',
   'plan.mutation.recovered',
   'claim.recorded',

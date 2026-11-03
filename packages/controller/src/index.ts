@@ -491,6 +491,18 @@ export {
   type BoardViewRecord,
 } from './board-store.ts'
 export {
+  HUMAN_DECISION_ALLOCATION_KEY,
+  HUMAN_DECISION_SCHEMA_NAME,
+  HUMAN_DECISION_TABLE,
+  createHumanDecisionMigration,
+} from './human-decision-schema.ts'
+export {
+  createHumanDecisionStore,
+  type HumanDecisionAnswerSite,
+  type HumanDecisionStore,
+  type HumanDecisionStoreOptions,
+} from './human-decision-store.ts'
+export {
   INVARIANT_SAMPLE_LIMIT,
   MYWORK_INVARIANTS,
   assertInvariants,

@@ -202,6 +202,11 @@ import {
   createBoardProjectionMigration,
 } from './board-schema.ts'
 import {
+  HUMAN_DECISION_ALLOCATION_KEY,
+  HUMAN_DECISION_SCHEMA_NAME,
+  createHumanDecisionMigration,
+} from './human-decision-schema.ts'
+import {
   createControllerRuntime,
   type ControllerRuntime,
   type ControllerStartupEntry,
@@ -309,6 +314,13 @@ const ALLOCATED_MIGRATIONS: readonly {
     key: BOARD_PROJECTION_ALLOCATION_KEY,
     journalName: BOARD_PROJECTION_SCHEMA_NAME,
     create: (version: number) => createBoardProjectionMigration(version),
+  }),
+  // Durable human decisions (ADR-034, T07). Newest, so last: databases this
+  // build already numbered keep their versions and gain this one on open.
+  Object.freeze({
+    key: HUMAN_DECISION_ALLOCATION_KEY,
+    journalName: HUMAN_DECISION_SCHEMA_NAME,
+    create: (version: number) => createHumanDecisionMigration(version),
   }),
 ])
 

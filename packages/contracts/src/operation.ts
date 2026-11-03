@@ -99,6 +99,14 @@ export type MyWorkErrorCode =
    * outside MyWork. The message names the package that owns the rule.
    */
   | 'INVARIANT_VIOLATED'
+  /** The decision's deadline passed; an answer after it is refused, never applied late (ADR-034). */
+  | 'GATE_EXPIRED'
+  /** The decision was withdrawn or replaced; `details.replacedBy` names its successor (ADR-034). */
+  | 'GATE_CANCELLED'
+  /** Another operation already answered the decision; `details` names the winner (ADR-034, Q-14). */
+  | 'GATE_ALREADY_ANSWERED'
+  /** An operation id was reused for a different request; the first one stands (Q-14). */
+  | 'OPERATION_ID_REUSED'
 
 /** Every error code, in the order the architecture lists them. */
 export const MYWORK_ERROR_CODES: readonly MyWorkErrorCode[] = Object.freeze([
@@ -127,6 +135,10 @@ export const MYWORK_ERROR_CODES: readonly MyWorkErrorCode[] = Object.freeze([
   'TARGET_STATE_REQUIRED',
   'REASON_REQUIRED',
   'INVARIANT_VIOLATED',
+  'GATE_EXPIRED',
+  'GATE_CANCELLED',
+  'GATE_ALREADY_ANSWERED',
+  'OPERATION_ID_REUSED',
 ])
 
 /**

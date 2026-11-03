@@ -28,6 +28,8 @@ export type MyWorkEventType =
   | 'workflow.revised'
   /** A typed gate was decided by a human or an admitted policy (§5.18). */
   | 'gate.decided'
+  /** A human decision was opened and waits for a person (ADR-034). */
+  | 'gate.asked'
   /** A staged plan mutation was applied (ADR024). */
   | 'plan.mutation.applied'
   /** A staged plan mutation was rolled back or recovered (ADR024). */
@@ -67,6 +69,7 @@ export const MYWORK_EVENT_TYPES: readonly MyWorkEventType[] = Object.freeze([
   'agent.instance.state.changed',
   'workflow.revised',
   'gate.decided',
+  'gate.asked',
   'plan.mutation.applied',
   'plan.mutation.recovered',
   'plan.mutation.staged',

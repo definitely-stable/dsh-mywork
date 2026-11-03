@@ -303,6 +303,18 @@ export {
   openBlockerGates,
 } from './blocker.ts'
 export {
+  HUMAN_DECISION_TRANSITIONS,
+  answerHumanDecision,
+  cancelHumanDecision,
+  closedDecisionRefusal,
+  expireHumanDecision,
+  isAllowedHumanDecisionTransition,
+  openHumanDecision,
+  pendingHumanDecisions,
+  type HumanDecisionAnswerContext,
+  type HumanDecisionWithdrawal,
+} from './human-decision.ts'
+export {
   assigneeOf,
   reconcileClaim,
   type ClaimReconciliationInput,
