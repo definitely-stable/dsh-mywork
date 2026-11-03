@@ -80,6 +80,7 @@ export const ATTEMPT_TRANSITIONS: Readonly<Record<AttemptState, readonly Attempt
 export const ATTEMPT_FENCE_CHECKED_STATES: readonly AttemptState[] = Object.freeze([
   'starting',
   'running',
+  'waiting-human',
   'settling',
   'completed',
   'failed',
@@ -195,7 +196,10 @@ export function transitionAttempt(
     revisions: attempt.revisions,
     ...(lease === undefined ? {} : { lease }),
     ...(attempt.worktree === undefined ? {} : { worktree: attempt.worktree }),
-    ...(command.to === 'running' ? { startedAt: command.at } : attempt.startedAt === undefined ? {} : { startedAt: attempt.startedAt }),
+    // An answer resumes the run that started before the wait: it keeps its start.
+    ...(command.to === 'running' && attempt.state !== 'waiting-human'
+      ? { startedAt: command.at }
+      : attempt.startedAt === undefined ? {} : { startedAt: attempt.startedAt }),
     ...(isAttemptTerminal(command.to) ? { settledAt: command.at } : attempt.settledAt === undefined ? {} : { settledAt: attempt.settledAt }),
   }
   const next = Object.freeze(built)

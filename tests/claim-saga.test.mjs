@@ -31,6 +31,7 @@ import test, { after } from 'node:test'
 
 import { adapterTesting, contracts, core, evidence, execution, lease, repoRoot, storage } from './lib/fixtures.mjs'
 import { runCaptured } from '../scripts/lib/process.mjs'
+import { controller } from './lib/board-state.mjs'
 
 /** Temporary directories created by this suite, removed at the end. */
 const tempDirs = []
@@ -64,15 +65,17 @@ function meta(overrides = {}) {
 }
 
 /** Open a temporary controller database carrying every schema the saga writes through. */
-async function openSagaDatabase(clock) {
+async function openSagaDatabase(clock, extra = []) {
+  const migrations = [
+    ...storage.MYWORK_MIGRATIONS,
+    ...evidence.EVIDENCE_MIGRATIONS,
+    ...lease.LEASE_MIGRATIONS,
+    ...execution.CLAIM_SAGA_MIGRATIONS,
+  ]
+  const next = Math.max(...migrations.map(migration => migration.version)) + 1
   return storage.openStore({
     path: join(tempDir(), 'controller.sqlite'),
-    migrations: [
-      ...storage.MYWORK_MIGRATIONS,
-      ...evidence.EVIDENCE_MIGRATIONS,
-      ...lease.LEASE_MIGRATIONS,
-      ...execution.CLAIM_SAGA_MIGRATIONS,
-    ],
+    migrations: [...migrations, ...extra.map((create, index) => create(next + index))],
     clock: { now: () => clock.now() },
   })
 }
@@ -154,7 +157,7 @@ function fakeGraph(options = {}) {
 /** A saga over a fresh store and a fresh fake graph. */
 async function sagaFixture(options = {}) {
   const clock = new adapterTesting.FakeClock(options.start ?? 1_000)
-  const store = await openSagaDatabase(clock)
+  const store = await openSagaDatabase(clock, options.migrations)
   const graph = fakeGraph(options)
   graph.addTask('T-1', options.taskState ?? 'ready', options.taskExtra ?? {})
   const saga = execution.createClaimSaga({ store, graph: graph.port, clock })
@@ -446,6 +449,33 @@ test('a settlement from a superseded controller epoch is LEASE_LOST', async () =
     })
     assert.equal(lost.ok, false)
     assert.equal(lost.error.code, 'LEASE_LOST')
+  } finally {
+    store.close()
+  }
+})
+
+test('T07-B: an attempt waiting for a person times out or is withdrawn, but is never settled as done or failed', async () => {
+  const { store, saga, clock } = await sagaFixture({ migrations: [controller.createAttemptWaitMigration] })
+  try {
+    const claimed = unwrap(await saga.claim(claimCommand()))
+    // The yield itself is T08's; the row is put in the state it will write.
+    store.transaction(tx => tx.run("UPDATE attempt SET state = 'waiting-human', settled_at = NULL WHERE attempt_id = ?", claimed.attemptId))
+    clock.advance(2_000)
+    const settle = (to, operationId) => saga.settle({
+      authority: { attemptId: claimed.attemptId, expectedRevision: 1, controllerEpoch: 3, expectedFence: claimed.fence, at: 2_000 },
+      to,
+      meta: meta({ operationId }),
+    })
+    for (const to of ['completed', 'failed']) {
+      const refused = await settle(to, `op-wait-${to}`)
+      assert.equal(refused.ok, false, to)
+      assert.equal(refused.error.code, 'TASK_CONFLICT')
+      assert.equal(refused.error.details.reason, 'attempt-waiting-human')
+      assert.equal(liveCount(store, 'T-1'), 1, `a refused ${to} keeps the task's slot`)
+    }
+    unwrap(await settle('timed-out', 'op-wait-timeout'))
+    assert.equal(store.read(reader => reader.get('SELECT state FROM attempt WHERE attempt_id = ?', claimed.attemptId)).state, 'timed-out')
+    assert.equal(liveCount(store, 'T-1'), 0)
   } finally {
     store.close()
   }

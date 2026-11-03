@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { contracts, core, execution, storage } from './lib/fixtures.mjs'
+import { contracts, core, execution, leasedAttemptFixture, storage } from './lib/fixtures.mjs'
 import { controller, tempDir } from './lib/board-state.mjs'
 
 test('T07-B: an attempt yields to a person and resumes, and while it waits it can only end, never settle', () => {
@@ -26,6 +26,21 @@ test('T07-B: an attempt yields to a person and resumes, and while it waits it ca
   for (const from of ['created', 'leased', 'starting', 'settling']) {
     assert.equal(core.canTransitionAttempt(from, 'waiting-human'), false, `only a running attempt yields, not ${from}`)
   }
+})
+
+test('T07-B: entering the wait is fenced, and the answer resumes the run with its original start', () => {
+  const M = core.defineOperationMeta({ operationId: 'op-wait', correlationId: 'corr-wait', controllerEpoch: 3 })
+  const running = { ...leasedAttemptFixture({ state: 'running', revision: 5 }), startedAt: 400 }
+  assert.throws(() => core.transitionAttempt(running, { to: 'waiting-human', at: 500 }, M), TypeError, 'the wait asserts ownership')
+  const stale = core.transitionAttempt(running, { to: 'waiting-human', at: 500, expectedFence: running.lease.fence + 1 }, M)
+  assert.equal(stale.ok, false)
+  assert.equal(stale.error.code, 'STALE_FENCE')
+  const waiting = core.transitionAttempt(running, { to: 'waiting-human', at: 500, expectedFence: running.lease.fence }, M)
+  assert.equal(waiting.ok, true, waiting.ok ? '' : waiting.error.message)
+  const resumed = core.transitionAttempt(waiting.value.attempt, { to: 'running', at: 900, expectedFence: running.lease.fence }, M)
+  assert.equal(resumed.ok, true, resumed.ok ? '' : resumed.error.message)
+  assert.equal(resumed.value.attempt.startedAt, 400, 'the run started before the wait')
+  assert.equal(resumed.value.attempt.settledAt, undefined)
 })
 
 test('T07-B: a wait keeps the attempt counted but frees the pool, the model and the tools', () => {
@@ -111,7 +126,9 @@ test('T07-B: a deployed database is rebuilt in place — rows, children, indexes
   db = await open(dir, full => full)
   try {
     const journal = db.store.migrations.map(entry => entry.name)
-    assert.deepEqual(journal.slice(-2), ['attempt-waiting-human', 'runtime-binding-waiting-human'])
+    // Later allocations may follow; the two rebuilds come in this order.
+    const position = name => journal.indexOf(name)
+    assert.ok(position('attempt-waiting-human') > 0 && position('runtime-binding-waiting-human') === position('attempt-waiting-human') + 1, journal.join(','))
     assert.deepEqual(rows(db.store, 'attempt', 'attempt_id'), before.attempt, 'every attempt row survived unchanged')
     assert.deepEqual(rows(db.store, 'attempt_worktree', 'attempt_id'), before.worktree, 'and the child rows')
     assert.deepEqual(rows(db.store, 'runtime_binding', 'session_id'), before.binding, 'and the bindings')

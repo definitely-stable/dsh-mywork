@@ -66,6 +66,7 @@ import {
   assertControllerEpoch,
   assertFence,
   assertRevision,
+  canTransitionAttempt,
   fail,
   MyWorkError,
   ok,
@@ -1376,6 +1377,16 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
       // attempt is still open, is exactly the caller the check exists for.
       const revision = assertRevision(expectedRevision, attempt.revision, meta)
       if (!revision.ok) return fail(revision.error, meta)
+      // An attempt waiting for a person ran nothing to completion: it can time out
+      // or be withdrawn, never be settled as done or failed (plan 24 §7.4).
+      if (attempt.state === 'waiting-human' && !canTransitionAttempt('waiting-human', to)) {
+        return fail(
+          new MyWorkError('TASK_CONFLICT', `dsh-mywork: attempt "${attemptId}" is waiting for a person and cannot settle as "${to}"`, {
+            details: { attemptId, state: attempt.state, requested: to, reason: 'attempt-waiting-human' },
+          }),
+          meta,
+        )
+      }
 
       const moved = store.transaction(tx => {
         const settled = settleAttempt(

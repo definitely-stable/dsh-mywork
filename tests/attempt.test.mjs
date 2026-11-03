@@ -147,7 +147,7 @@ test('a fence-checked transition without a fence token is a programming error', 
   assert.throws(() => core.transitionAttempt(running, { to: 'failed', at: 500 }, M), TypeError)
   assert.deepEqual(
     [...core.ATTEMPT_FENCE_CHECKED_STATES],
-    ['starting', 'running', 'settling', 'completed', 'failed', 'timed-out', 'cancelled'],
+    ['starting', 'running', 'waiting-human', 'settling', 'completed', 'failed', 'timed-out', 'cancelled'],
   )
 })
 
