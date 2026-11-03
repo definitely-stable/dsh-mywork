@@ -168,6 +168,8 @@ test('T05-A: a retry replays its revision, and another body under the same opera
     const reread = value(await h.writer.declareLayer({ ...command, expectedRevision: 1, controllerEpoch: 6 }, OWNER, meta('op-r')))
     assert.equal(reread.revision, first.revision)
     refused(await h.writer.declareLayer({ ...command, declaration: { ...command.declaration, values: {} } }, OWNER, meta('op-r')), 'OPERATION_ID_REUSED')
+    // The actor is part of what was asked: another one under the same id is not a retry.
+    refused(await h.writer.declareLayer(command, { kind: 'owner', id: 'owner-2' }, meta('op-r')), 'OPERATION_ID_REUSED')
     assert.equal(h.rows().length, 1)
   } finally {
     h.close()
@@ -284,11 +286,39 @@ test('T05-A: a value that is not plain data, a __proto__ key and an unauditable 
     const proto = refused(await h.declare({ layer: 'workflow', scopeId: 'ship', values: { blueprints: JSON.parse('{"__proto__": 1}') } }), 'CONTRACT_MISMATCH')
     assert.match(proto.message, /values\.blueprints\.__proto__/)
     refused(await h.declare({ layer: 'workspace', scopeId: 'team/a', values: {} }), 'CONTRACT_MISMATCH')
+    // Shaped like an id, and still not one the audit may carry.
+    refused(await h.declare({ layer: 'workspace', scopeId: 'sk_live_abcdefghijklmnop', values: {} }), 'CONTRACT_MISMATCH')
+    // Keys that `Object.keys` cannot see would be dropped from the stored document.
+    refused(await h.declare({ layer: 'global', values: { teamId: 'core', [Symbol('hidden')]: 1 } }), 'CONTRACT_MISMATCH')
+    refused(await h.declare({ layer: 'global', values: Object.defineProperty({ teamId: 'core' }, 'workflowId', { value: 'ship', enumerable: false }) }), 'CONTRACT_MISMATCH')
     refused(await h.declare({ layer: 'workspace', scopeId: 'W 1', values: {} }), 'CONTRACT_MISMATCH')
     refused(await h.declare({ layer: 'team', scopeId: '', values: {} }), 'CONTRACT_MISMATCH')
     assert.deepEqual(h.rows(), [])
     assert.deepEqual(h.audits(), [])
     assert.deepEqual(h.events(), [], 'a refused write publishes nothing either')
+  } finally {
+    h.close()
+  }
+})
+
+test('T05-A: a stored document no writer produced refuses only the chains that select it', async () => {
+  const h = await harness()
+  try {
+    value(await h.declare({ layer: 'workspace', scopeId: 'W-1', values: { teamId: 'core' } }))
+    value(await h.declare({ layer: 'team', scopeId: 'core', values: { workflowId: 'ship' } }))
+    value(await h.declare({ layer: 'workflow', scopeId: 'ship', values: { memoryRoutes: ['m/ship'] } }))
+    const insert = (scopeId, values) => h.state.store.transaction(tx => tx.run(
+      `INSERT INTO config_layer (layer, scope_id, revision, layer_values, operation_id, digest, declared_by, declared_at)
+       VALUES ('workflow', ?, (SELECT COALESCE(MAX(revision), 0) + 1 FROM config_layer WHERE layer = 'workflow' AND scope_id = ?), ?, ?, 'raw', 'raw', 1)`,
+      scopeId, scopeId, values, `op-raw-${scopeId}-${values.length}`,
+    ))
+    // A corrupt row of a workflow nobody selects does not break this workspace.
+    insert('other', '{not json')
+    assert.equal(value(h.source.resolve('W-1', meta('read-1'))).workflowId, 'ship')
+    // The selected one, broken, is a named refusal rather than a thrown error.
+    insert('ship', 'null')
+    const broken = refused(h.source.resolve('W-1', meta('read-2')), 'CONTRACT_MISMATCH')
+    assert.deepEqual([broken.details.reason, broken.details.layer, broken.details.scopeId], ['document-unreadable', 'workflow', 'ship'])
   } finally {
     h.close()
   }
@@ -302,6 +332,12 @@ test('T05-A: a controller that lost its lease writes no layer under the epoch it
   try {
     await app.start()
     const epoch = app.lease.info().epoch
+    // The lease expires before any heartbeat has run: the durable row, not the
+    // heartbeat's memory, is what refuses the write.
+    const advancing = clock.advance(LEASE_MS * 4)
+    assert.equal(app.admitting, true, 'the heartbeat has not observed the expiry yet')
+    refused(await app.configLayers.declareLayer({ declaration: { layer: 'global', values: { teamId: 'early' } }, expectedRevision: 0, controllerEpoch: epoch }, OWNER, meta('op-early')), 'LEASE_LOST')
+    await advancing
     // One jump past the whole window: the renewal finds the row expired.
     await clock.advance(LEASE_MS * 4)
     for (let round = 0; round < 32; round += 1) await Promise.resolve()

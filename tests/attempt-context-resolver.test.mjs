@@ -201,6 +201,13 @@ test('T05-A C2: a port that resolves per request freezes the layer revision curr
     const again = value(await port.materialize(request(), meta('mat-1b')))
     assert.equal(again.revisions.workflow, 1)
     assert.equal(again.revision, first.revision)
+    // A catalog that moved does not move the route of an attempt already decided.
+    const catalogPort = h.port
+    h.port = catalog({ models: { 'opencode-go': [], glm: [{ id: 'air', name: 'GLM Air', contextWindow: 32_768 }] } })
+    const moved = value(await port.materialize(request(), meta('mat-1d')))
+    assert.equal(moved.modelRoute.model, 'deepseek-v4.1-flash')
+    assert.equal(moved.revision, first.revision)
+    h.port = catalogPort
     h.attempts.delete('attempt-1')
     assert.equal(value(await port.materialize(request(), meta('mat-1c'))).revision, first.revision)
 
@@ -223,6 +230,39 @@ test('T05-A C2: a port that resolves per request freezes the layer revision curr
         /per request or holds them, not both/,
       )
     }
+  } finally {
+    h.close()
+  }
+})
+
+test('T05-A C2: two first calls of one attempt that race end on one decision', async () => {
+  const h = await harness()
+  try {
+    let calls = 0
+    let firstResolved
+    const resolvedFirst = new Promise(resolve => { firstResolved = resolve })
+    const fallback = catalog({ models: { 'opencode-go': [], glm: [{ id: 'air', name: 'GLM Air', contextWindow: 32_768 }] } })
+    const port = controller.createAttemptContextPort({
+      // The first call resolves the preferred route and answers late; the second
+      // resolves the fallback only after that and answers first, so it decides.
+      resolve: async (attempt, operation) => {
+        calls += 1
+        if (calls === 1) {
+          const answer = await h.resolver.resolve(attempt, operation)
+          firstResolved()
+          await new Promise(resolve => setTimeout(resolve, 25))
+          return answer
+        }
+        await resolvedFirst
+        h.port = fallback
+        return h.resolver.resolve(attempt, operation)
+      },
+      clock: { now: () => 60_000 },
+    })
+    const [slow, fast] = await Promise.all([port.materialize(request(), meta('race-1')), port.materialize(request(), meta('race-2'))])
+    assert.equal(value(fast).modelRoute.model, 'air')
+    assert.equal(value(slow).modelRoute.model, 'air', 'the late resolution is dropped for the decision already taken')
+    assert.equal(value(slow).revision, value(fast).revision)
   } finally {
     h.close()
   }

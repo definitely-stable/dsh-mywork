@@ -60,7 +60,7 @@ import {
   validateDeclarationCommand,
   validateWorkspaceDeclaration,
 } from '@dsh-mywork/core'
-import { EVIDENCE_ID_SHAPE, appendAuditEntry, evidenceIdentifier } from '@dsh-mywork/evidence'
+import { appendAuditEntry, evidenceIdentifier, isAuditableReference } from '@dsh-mywork/evidence'
 import type { MyWorkStore, MyWorkTransaction, SqlReader, SqlRow } from '@dsh-mywork/storage'
 
 import { TEAM_DECLARATION_TABLE } from './team-declaration-schema.ts'
@@ -267,7 +267,7 @@ export function createTeamDeclarationWriter(options: TeamDeclarationWriterOption
   ): Promise<Result<TeamDeclarationRecord>> {
     // The audit records the workspace or the agent by its id, and accepts only an
     // evidence-shaped one: refused here rather than failing inside the transaction.
-    if (!EVIDENCE_ID_SHAPE.test(subjectId)) {
+    if (!isAuditableReference(subjectId)) {
       return refusal('CONTRACT_MISMATCH', `"${subjectId}" is not a ${kind} id the audit can record`, { field: `${kind}Id`, subjectId }, meta)
     }
     // The body is what was declared and by whom. The revision and the epoch are

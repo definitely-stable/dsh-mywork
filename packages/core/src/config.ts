@@ -596,7 +596,10 @@ function canonicalize(value: unknown): unknown {
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const prototype: unknown = Object.getPrototypeOf(value)
-  return prototype === Object.prototype || prototype === null
+  if (prototype !== Object.prototype && prototype !== null) return false
+  // A symbol or non-enumerable key is invisible to `Object.keys`, so validation,
+  // the digest and the stored JSON would each drop it without a word.
+  return Reflect.ownKeys(value).every(key => typeof key === 'string' && Object.prototype.propertyIsEnumerable.call(value, key))
 }
 
 /**

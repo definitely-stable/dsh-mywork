@@ -288,6 +288,13 @@ export function createAttemptContextPort(options: AttemptContextOptions = {}): A
         }
         route = value.route
         workspaceConfig = value.workspaceConfig
+        // A concurrent first call of the same attempt may have decided while this one
+        // waited: its decision is the attempt's, and this resolution is dropped.
+        const raced = pinned.get(attemptId)
+        if (raced !== undefined) {
+          route = raced.route
+          workspaceConfig = raced.workspaceConfig
+        }
       }
 
       // The route is the deployment's, and there is no default: §21.6 derives the
@@ -355,7 +362,11 @@ export function createAttemptContextPort(options: AttemptContextOptions = {}): A
       // fingerprint survives a clock that moved (§21.7 — a snapshot is frozen and
       // compared, never recomputed).
       let decision = pinned.get(attemptId)
-      if (decision === undefined) {
+      if (decision !== undefined) {
+        // Least recently used is dropped first: an attempt asked about again stays.
+        pinned.delete(attemptId)
+        pinned.set(attemptId, decision)
+      } else {
         const at = clock.now()
         if (!isCounter(at)) {
           return refuse(

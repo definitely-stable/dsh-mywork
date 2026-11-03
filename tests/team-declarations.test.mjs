@@ -219,6 +219,8 @@ test('T05-A: a retry replays the recorded revision, and another body under the s
     assert.equal(retried.revision, first.revision)
     // An id the audit cannot record is refused before the transaction, as a contract error.
     refused(await h.writer.declareWorkspace({ declaration: workspace({ workspaceId: 'team/a' }), expectedRevision: 0, controllerEpoch: 4 }, OWNER, meta('op-w3')), 'CONTRACT_MISMATCH')
+    refused(await h.writer.declareWorkspace({ declaration: workspace({ workspaceId: 'sk_live_abcdefghijklmnop' }), expectedRevision: 0, controllerEpoch: 4 }, OWNER, meta('op-w4')), 'CONTRACT_MISMATCH')
+    refused(await h.writer.declareWorkspace({ declaration: workspace(), expectedRevision: 0, controllerEpoch: 4 }, { kind: 'owner', id: 'owner-2' }, meta('op-w1')), 'OPERATION_ID_REUSED')
     refused(await h.writer.declareWorkspace({ declaration: workspace({ enabled: false }), expectedRevision: 0, controllerEpoch: 3 }, OWNER, meta('op-w1')), 'OPERATION_ID_REUSED')
     assert.equal(h.writer.revisionOf('workspace', 'W-1'), 2)
   } finally {

@@ -98,6 +98,23 @@ export function readClosedRecord(value: unknown, declaredFields: readonly string
 }
 
 /**
+ * Whether a domain reference can be carried by an audit entry: identifier-shaped
+ * and free of anything that looks like secret material, as {@link readId} reads it.
+ * A writer asks before it opens its transaction, so the refusal names the input
+ * instead of surfacing as a failed append.
+ * @param value - the reference.
+ */
+export function isAuditableReference(value: string): boolean {
+  if (typeof value !== 'string' || !EVIDENCE_ID_SHAPE.test(value)) return false
+  try {
+    assertNoSecretMaterial(value, 'reference')
+  } catch {
+    return false
+  }
+  return true
+}
+
+/**
  * Read a required identifier-shaped string.
  * @param record - closed record to read from.
  * @param field - field name.

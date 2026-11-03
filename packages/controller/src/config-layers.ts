@@ -55,7 +55,7 @@ import {
   validateConfigLayerDeclaration,
   validateDeclarationCommand,
 } from '@dsh-mywork/core'
-import { EVIDENCE_ID_SHAPE, appendAuditEntry, evidenceIdentifier } from '@dsh-mywork/evidence'
+import { appendAuditEntry, evidenceIdentifier, isAuditableReference } from '@dsh-mywork/evidence'
 import type { MyWorkStore, SqlReader, SqlRow } from '@dsh-mywork/storage'
 
 import { CONFIG_LAYER_TABLE } from './config-layer-schema.ts'
@@ -143,7 +143,7 @@ function recordOf(row: SqlRow): ConfigLayerRecord {
  * One statement is one snapshot: the unscoped layers, the workspace's own layer,
  * and every team and workflow document, the chain choosing among them in memory.
  */
-function currentDocuments(reader: SqlReader, workspaceId: string): ReadonlyMap<string, ConfigLayerDocument> {
+function currentDocuments(reader: SqlReader, workspaceId: string): ReadonlyMap<string, StoredDocument> {
   const rows = reader.all(
     `SELECT layer, scope_id, revision, layer_values FROM ${CONFIG_LAYER_TABLE} AS document
       WHERE (layer IN ('platform-default', 'global', 'team', 'workflow') OR (layer = 'workspace' AND scope_id = ?))
@@ -151,16 +151,54 @@ function currentDocuments(reader: SqlReader, workspaceId: string): ReadonlyMap<s
                          WHERE newer.layer = document.layer AND newer.scope_id = document.scope_id)`,
     workspaceId,
   )
-  const documents = new Map<string, ConfigLayerDocument>()
+  const documents = new Map<string, StoredDocument>()
   for (const row of rows) {
     const layer = String(row.layer) as DeclaredConfigLayer
-    documents.set(documentKey(layer, String(row.scope_id)), Object.freeze({
+    const scopeId = String(row.scope_id)
+    documents.set(documentKey(layer, scopeId), Object.freeze({
       layer,
+      scopeId,
       revision: Number(row.revision),
-      values: JSON.parse(String(row.layer_values)) as ConfigLayerValues,
+      values: String(row.layer_values),
     }))
   }
   return documents
+}
+
+/** A current document as stored: its values are parsed only when the chain selects it. */
+interface StoredDocument {
+  readonly layer: DeclaredConfigLayer
+  readonly scopeId: string
+  readonly revision: number
+  /** The stored JSON text of the values. */
+  readonly values: string
+}
+
+/** A selected document whose stored values are not a values object. */
+class UnreadableDocument extends Error {
+  constructor(readonly layer: DeclaredConfigLayer, readonly scopeId: string, detail: string) {
+    super(`the ${layer} document "${scopeId}" cannot be read: ${detail}`)
+  }
+}
+
+/**
+ * Parse one selected document.
+ *
+ * Parsed on selection, not on read, so a row no writer produced — the DDL does not
+ * check the JSON — refuses only the chains that select it, not every workspace.
+ * @throws {UnreadableDocument} when the text is not JSON or not a values object.
+ */
+function parseDocument(stored: StoredDocument): ConfigLayerDocument {
+  let values: unknown
+  try {
+    values = JSON.parse(stored.values)
+  } catch (error) {
+    throw new UnreadableDocument(stored.layer, stored.scopeId, describe(error))
+  }
+  if (values === null || typeof values !== 'object' || Array.isArray(values)) {
+    throw new UnreadableDocument(stored.layer, stored.scopeId, 'the stored values are not an object')
+  }
+  return Object.freeze({ layer: stored.layer, revision: stored.revision, values: values as ConfigLayerValues })
 }
 
 /** The key of one (layer, scope) document in {@link currentDocuments}. */
@@ -212,7 +250,7 @@ export function createConfigLayerWriter(options: ConfigLayerWriterOptions): Conf
       // A workspace layer is audited under its workspace, and the audit accepts
       // only an evidence-shaped id: refused here, before the transaction, rather
       // than failing inside it as an unavailable store.
-      if (layer === 'workspace' && !EVIDENCE_ID_SHAPE.test(scopeId)) {
+      if (layer === 'workspace' && !isAuditableReference(scopeId)) {
         return refusal('CONTRACT_MISMATCH', `"${scopeId}" is not a workspace id the audit can record`, { field: 'scopeId', layer, scopeId }, meta)
       }
       // The body is what was declared and by whom. The revision and the epoch are
@@ -312,8 +350,10 @@ export function createWorkspaceConfigSource(store: () => MyWorkStore | undefined
       let workflowId: string | undefined
       try {
         const documents = handle.read(reader => currentDocuments(reader, workspaceId))
-        const at = (layer: DeclaredConfigLayer, scopeId: string | undefined): ConfigLayerDocument | undefined =>
-          scopeId === undefined ? undefined : documents.get(documentKey(layer, scopeId))
+        const at = (layer: DeclaredConfigLayer, scopeId: string | undefined): ConfigLayerDocument | undefined => {
+          const stored = scopeId === undefined ? undefined : documents.get(documentKey(layer, scopeId))
+          return stored === undefined ? undefined : parseDocument(stored)
+        }
         const platform = at('platform-default', '')
         const global = at('global', '')
         const workspace = at('workspace', workspaceId)
@@ -322,6 +362,14 @@ export function createWorkspaceConfigSource(store: () => MyWorkStore | undefined
         workflowId = effective([platform, global, team, workspace], 'workflowId')
         chain = [platform, global, team, at('workflow', workflowId), workspace]
       } catch (error) {
+        if (error instanceof UnreadableDocument) {
+          return refusal('CONTRACT_MISMATCH', error.message, {
+            workspaceId,
+            layer: error.layer,
+            scopeId: error.scopeId,
+            reason: 'document-unreadable',
+          }, meta)
+        }
         return refusal('ADAPTER_UNAVAILABLE', `the configuration layers could not be read: ${describe(error)}`, {
           workspaceId,
           reason: 'store-unavailable',
