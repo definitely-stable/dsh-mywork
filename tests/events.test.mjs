@@ -178,6 +178,7 @@ test('the error vocabulary is exactly the one the architecture lists', () => {
   // answers with `STALE_REVISION` while the member is absent, so the addition is
   // additive rather than a rename (MW-025). The board's drop refusals (B-07)
   // follow it: admission-only edges, an ambiguous target, and a missing reason.
+  // `INVARIANT_VIOLATED` (MW-074) is the code of MyWork's own runtime checks.
   // Keeping them in one pinned list is what makes an accidental removal or
   // rename fail loudly.
   assert.deepEqual([...contracts.MYWORK_ERROR_CODES], [
@@ -205,5 +206,6 @@ test('the error vocabulary is exactly the one the architecture lists', () => {
     'ADMISSION_REQUIRED',
     'TARGET_STATE_REQUIRED',
     'REASON_REQUIRED',
+    'INVARIANT_VIOLATED',
   ])
 })

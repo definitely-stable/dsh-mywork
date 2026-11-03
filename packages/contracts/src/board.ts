@@ -546,3 +546,21 @@ export const NEEDS_ATTENTION_REASONS: readonly NeedsAttentionReason[] = Object.f
   'claim-recovery-refused',
   'attempt-recovery-refused',
 ])
+
+/**
+ * The board as a port (§36 `TaskBoardPort`): read the view's snapshot, apply
+ * one drop. A move that is refused rejects with a typed refusal carrying a §42
+ * code; it never resolves to a partial answer.
+ */
+export interface TaskBoardPort {
+  /** The current snapshot of the adapter's view. */
+  snapshot(): Promise<BoardSnapshot>
+  /**
+   * Apply one drop.
+   * @param intent - the drop, decided against the snapshot the caller holds.
+   */
+  move(intent: DropIntent): Promise<BoardMoveResult>
+}
+
+/** Capability flag of each {@link TaskBoardPort} method, as an adapter manifest declares it. */
+export const TASK_BOARD_CAPABILITIES: readonly (keyof TaskBoardPort)[] = Object.freeze(['snapshot', 'move'])

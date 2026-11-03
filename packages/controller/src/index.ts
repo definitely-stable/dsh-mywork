@@ -49,7 +49,7 @@ import {
   type ControllerState,
 } from '@dsh-mywork/core'
 import { readGatePolicies } from '@dsh-mywork/gate-runner'
-import { readSqliteRuntime } from '@dsh-mywork/storage'
+import { readSqliteRuntime, type MyWorkStore } from '@dsh-mywork/storage'
 import { mountModelCatalog } from './model-catalog.ts'
 import {
   DSH_AGENT_RUNTIME_KIND,
@@ -61,6 +61,7 @@ import { createMyWorkApplication } from './app.ts'
 import { createBoardCommandService, type BoardCommandService } from './board-commands.ts'
 import { BOARD_FRESH_MS, BOARD_READ_TIMEOUT_MS, BOARD_TIMER_MAX_MS, createBoardReadService, isTimerBudget } from './board-read.ts'
 import { createBoardPersistence, type BoardPersistence, type BoardStoreBackend } from './board-store.ts'
+import { checkInvariants, invariantError, type InvariantReport } from './invariant.ts'
 import { createBoardRouteSet, type BoardRouteConnection, type BoardWebRoute } from './web-routes.ts'
 
 /** The composition root and the database schema it owns, as this package's surface. */
@@ -484,10 +485,27 @@ export {
   type BoardStaleRow,
   type BoardPlacementRow,
   type BoardStoreBackend,
+  type BoardTransaction,
   type BoardUnresolvedOperation,
   type BoardUnresolvedPage,
   type BoardViewRecord,
 } from './board-store.ts'
+export {
+  INVARIANT_SAMPLE_LIMIT,
+  MYWORK_INVARIANTS,
+  assertInvariants,
+  checkInvariants,
+  invariantError,
+  type InvariantFinding,
+  type InvariantReport,
+  type InvariantViolation,
+  type MyWorkInvariant,
+} from './invariant.ts'
+export {
+  NULL_TASK_BOARD_ADAPTER_ID,
+  NULL_TASK_BOARD_CAPABILITIES,
+  nullTaskBoardRegistration,
+} from './board-adapters.ts'
 export {
   BOARD_COMMAND_TIMEOUT_MS,
   BOARD_GRAPH_TIMEOUT_MS,
@@ -758,6 +776,7 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   // failing the row.
   mountModelCatalog(ctx, adapters)
   await app.start()
+  reportInvariants(ctx, app.store)
   // §22/§39: the DSH session controller becomes the session and agent-runtime
   // ports, so one attempt runs in one real, scoped DSH session. Same rule as
   // above: an absent platform surface is reported, not repaired.
@@ -767,6 +786,29 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   // availability must not depend on provider latency beyond that one observation.
   // A later catalog/config change re-observes at the next activation; the signal
   // that exists today is a row reload, not an event the row subscribes to.
+}
+
+/**
+ * Check MyWork's own invariants (MW-074) over the store the application just
+ * opened, and log what they found. A violation is reported, never repaired, and
+ * does not fail the mount: the rows it names are the evidence an operator needs,
+ * and a controller that refused to start could not be asked about them.
+ * @param ctx - the plugin's host context, for its logger.
+ * @param store - the opened store; absent when the application has none.
+ */
+function reportInvariants(ctx: Context, store: MyWorkStore | undefined): void {
+  if (store === undefined) return
+  let report: InvariantReport
+  try {
+    report = store.read(reader => checkInvariants(reader))
+  } catch (error) {
+    ctx.logger?.warn?.(`dsh-mywork: the invariants could not be checked: ${error instanceof Error ? error.message : String(error)}`)
+    return
+  }
+  for (const finding of report.findings) {
+    if (finding.status === 'violated') ctx.logger?.error?.(invariantError(finding).message)
+    if (finding.status === 'unchecked') ctx.logger?.warn?.(`dsh-mywork: invariant "${finding.id}" could not be checked: ${finding.reason ?? 'no reason given'}`)
+  }
 }
 
 /**

@@ -347,3 +347,133 @@ test('review m8: a memo that failed to save is saved on the next read', async ()
     state.close()
   }
 })
+
+/** Every key of a value, recursively, so a payload can be checked for what it must never carry. */
+function keysOf(value, found = new Set()) {
+  if (value === null || typeof value !== 'object') return found
+  for (const [key, inner] of Object.entries(value)) {
+    found.add(key)
+    keysOf(inner, found)
+  }
+  return found
+}
+
+/** The events the outbox holds, oldest first. */
+function queued(h) {
+  return h.state.store.outbox.pending().map(record => record.envelope)
+}
+
+test('B-14 (е/ж): a reorder queues one board.placement.changed in its workspace, with zones and order only', async () => {
+  const h = await harness([task('T-1'), task('T-2')])
+  try {
+    const seen = await h.board.fresh()
+    const moved = await h.commands.move(dropOf(seen, 'T-2', { beforeTaskId: 'T-1', operationId: 'op-event' }))
+    assert.equal(moved.ok, true, moved.ok ? '' : moved.error.message)
+    const events = queued(h)
+    assert.deepEqual(events.map(event => event.type), ['board.placement.changed'], 'one event, and no board.view.revised: a move does not revise the view')
+    const [event] = events
+    assert.equal(event.eventId, 'board.placement:op-event', 'the event is findable by the move\'s key')
+    assert.equal(event.workspaceId, 'ws')
+    assert.equal(event.correlationId, `board:${seen.viewId}`)
+    assert.deepEqual(event.payload, {
+      viewId: seen.viewId,
+      operationId: 'op-event',
+      command: 'board.reorder',
+      taskId: 'T-2',
+      fromZone: 'ready',
+      toZone: 'ready',
+      order: moved.value.order,
+    })
+    const keys = keysOf(event.payload)
+    for (const forbidden of ['exactState', 'fromState', 'toState', 'title', 'description', 'reason', 'tasks', 'cards']) {
+      assert.equal(keys.has(forbidden), false, `the payload must not carry "${forbidden}"`)
+    }
+  } finally {
+    h.close()
+  }
+})
+
+test('B-14 (е/ж): a rezone names both zones, and its replay queues nothing more', async () => {
+  const h = await harness([task('T-1'), task('T-2')])
+  try {
+    const seen = await h.board.fresh()
+    const drop = dropOf(seen, 'T-1', { toZone: 'blocked', reason: 'waiting on the API key', operationId: 'op-rezone' })
+    const moved = await h.commands.move(drop)
+    assert.equal(moved.ok, true, moved.ok ? '' : moved.error.message)
+    const again = await h.commands.move(drop)
+    assert.equal(again.ok, true)
+    assert.equal(again.value.replayed, true)
+    const events = queued(h)
+    assert.equal(events.length, 1, 'a replay answers the record and announces nothing')
+    assert.equal(events[0].payload.command, 'board.rezone')
+    assert.equal(events[0].payload.fromZone, 'ready')
+    assert.equal(events[0].payload.toZone, 'blocked')
+    assert.equal(JSON.stringify(events[0].payload).includes('API key'), false, 'the reason stays in MyWork\'s record, not in the event')
+  } finally {
+    h.close()
+  }
+})
+
+test('B-14 (е): the event and the rows commit together — a failed append leaves neither', async () => {
+  const h = await harness([task('T-1'), task('T-2')])
+  try {
+    const seen = await h.board.fresh()
+    const before = h.placementRows()
+    // An event already queued under the id this move would use, with other
+    // content: the outbox refuses the append, and the transaction with it.
+    h.state.store.transaction(tx => tx.outbox.append({
+      event: { type: 'board.placement.changed', payload: { taken: true } },
+      workspaceId: 'ws',
+      correlationId: 'elsewhere',
+      eventId: 'board.placement:op-collide',
+    }))
+    const moved = await h.commands.move(dropOf(seen, 'T-2', { beforeTaskId: 'T-1', operationId: 'op-collide' }))
+    assert.equal(moved.ok, false)
+    assert.equal(moved.error.code, 'ADAPTER_UNAVAILABLE')
+    assert.equal(moved.error.details.stateChanged, false)
+    assert.deepEqual(h.placementRows(), before, 'no placement row landed without its event')
+    assert.equal(h.persistence.operation('op-collide'), undefined, 'and no record claims the move finished')
+    assert.equal(queued(h).length, 1, 'only the earlier event is queued')
+  } finally {
+    h.close()
+  }
+})
+
+test('B-14 (е): on a board of several workspaces the event joins the moved task\'s own stream', async () => {
+  const h = await harness([task('T-1'), task('T-2', 'ready', { workspaceId: 'other' })])
+  try {
+    const seen = await h.board.fresh()
+    assert.equal(seen.workspaceId, undefined, 'the snapshot names no common workspace')
+    const moved = await h.commands.move(dropOf(seen, 'T-2', { beforeTaskId: 'T-1' }))
+    assert.equal(moved.ok, true, moved.ok ? '' : moved.error.message)
+    assert.deepEqual(queued(h).map(event => event.workspaceId), ['other'])
+  } finally {
+    h.close()
+  }
+})
+
+test('B-14 (е): a rezone finished by its retry is announced once, by the write that finished it', async () => {
+  const h = await harness([task('T-1'), task('T-2')])
+  try {
+    const seen = await h.board.fresh()
+    const drop = dropOf(seen, 'T-1', { toZone: 'blocked', reason: 'x', operationId: 'op-finish-later' })
+    const failing = { ...h.persistence, writePlacements() { throw new Error('disk full') } }
+    const first = await controller.createBoardCommandService({
+      board: h.board,
+      resolveGraph: () => h.graph,
+      persistence: () => failing,
+      clock: manualClock(),
+    }).move(drop)
+    assert.equal(first.ok, false)
+    assert.equal(first.error.details.stateChanged, true)
+    assert.equal(queued(h).length, 0, 'the state changed, but no place landed, so nothing is announced yet')
+    const retry = await h.commands.move(drop)
+    assert.equal(retry.ok, true, retry.ok ? '' : retry.error.message)
+    const events = queued(h)
+    assert.equal(events.length, 1)
+    assert.equal(events[0].eventId, 'board.placement:op-finish-later')
+    assert.deepEqual([events[0].payload.fromZone, events[0].payload.toZone], ['ready', 'blocked'])
+  } finally {
+    h.close()
+  }
+})

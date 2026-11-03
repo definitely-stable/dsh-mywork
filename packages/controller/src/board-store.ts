@@ -28,7 +28,16 @@ import {
   type TaskState,
 } from '@dsh-mywork/contracts'
 import type { BoardProjectionState, BoardStoredPlacement, BoardZoneMemo } from '@dsh-mywork/core'
-import type { SqlExecutor, SqlReader, SqlRow } from '@dsh-mywork/storage'
+import type { OutboxAppendInput, OutboxWriter, SqlExecutor, SqlReader, SqlRow } from '@dsh-mywork/storage'
+
+/**
+ * A write transaction of the board's store: statements plus the outbox (§48),
+ * so a move's rows and the event announcing them commit together or not at all.
+ */
+export interface BoardTransaction extends SqlExecutor {
+  /** Outbox writes of this transaction. */
+  readonly outbox: Pick<OutboxWriter, 'append'>
+}
 
 /** A store the board can work inside; `MyWorkStore` satisfies it. */
 export interface BoardStoreBackend {
@@ -36,7 +45,7 @@ export interface BoardStoreBackend {
    * Run one write transaction.
    * @param body - synchronous body; its return value is returned after the commit.
    */
-  transaction<T>(body: (tx: SqlExecutor) => T): T
+  transaction<T>(body: (tx: BoardTransaction) => T): T
   /**
    * Read without a transaction and without the write lock.
    * @param body - synchronous body over a read-only statement surface.
@@ -178,11 +187,16 @@ export interface BoardPersistence {
    * Write placement rows in one transaction, together with the record of the
    * move that wrote them when one is given: a move whose rows landed is always
    * replayable, and a record never names rows that did not land.
+   *
+   * The event, when given, joins the outbox in the same transaction — and only
+   * when this write is the one that finished the record, so a move is announced
+   * once however many times its rows are written.
    * @param viewId - the view.
    * @param rows - rows to upsert.
    * @param record - the accepted move, if the write is one.
+   * @param event - the event announcing the move; ignored without a record.
    */
-  writePlacements(viewId: string, rows: readonly BoardPlacementRow[], record?: BoardOperationRecord): void
+  writePlacements(viewId: string, rows: readonly BoardPlacementRow[], record?: BoardOperationRecord, event?: OutboxAppendInput): void
   /**
    * Record a started rezone before the graph is asked to move the task. An
    * existing record under the key — pending or finished — is left as it is.
@@ -333,11 +347,12 @@ function recordJson(record: BoardOperationRecord): string {
  * finished outcome stays the answer, and a pending record is upgraded by the
  * write that finishes its move.
  */
-function insertOperation(tx: SqlExecutor, viewId: string, record: BoardOperationRecord): void {
+/** Insert a record, or finish a pending one under the same fingerprint; answers the rows changed. */
+function insertOperation(tx: SqlExecutor, viewId: string, record: BoardOperationRecord): number {
   const operationId = record.outcome?.operationId ?? record.pending?.operationId
   const taskId = record.outcome?.taskId ?? record.pending?.taskId
   if (operationId === undefined || taskId === undefined) throw new TypeError('dsh-mywork: a board operation record needs an outcome or a pending move')
-  tx.run(
+  return tx.run(
     record.outcome === undefined
       ? `INSERT INTO board_operation (operation_id, view_id, task_id, fingerprint, outcome_json, recorded_at)
          VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(operation_id) DO NOTHING`
@@ -480,9 +495,9 @@ export function createBoardPersistence(backend: BoardStoreBackend): BoardPersist
       })
     },
 
-    writePlacements(viewId: string, rows: readonly BoardPlacementRow[], record?: BoardOperationRecord): void {
+    writePlacements(viewId: string, rows: readonly BoardPlacementRow[], record?: BoardOperationRecord, event?: OutboxAppendInput): void {
       backend.transaction(tx => {
-        if (record !== undefined) insertOperation(tx, viewId, record)
+        if (record !== undefined && insertOperation(tx, viewId, record) > 0 && event !== undefined) tx.outbox.append(event)
         for (const row of rows) {
           tx.run(
             `INSERT INTO board_placement

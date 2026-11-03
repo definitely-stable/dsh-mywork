@@ -82,3 +82,26 @@ test('the reason union and its frozen list agree, and the wrapper preserves the 
     'the UNKNOWN_MODEL code must survive the binding, or routing sees an outage',
   )
 })
+
+test('Q-35: an empty advertised list does not refuse a route its adapter resolves — the catalog is advisory', async () => {
+  // DSH rc.5 states it twice: "catalog membership remains advisory and does not
+  // control request routing" (`llm/llm/src/index.ts`, `resolveModelInfo`), and
+  // the DeepSeek adapter passes unlisted model ids through. The adapter's own
+  // answer decides — UNKNOWN_MODEL is `model-not-routable` (above) — so refusing
+  // on an empty list would refuse routes that work.
+  const advisory = {
+    listProviders: () => [{ id: 'glm', name: 'GLM' }],
+    listModels: async () => [],
+    resolveModelInfo: async (provider, model) => ({ provider, id: model, name: model, contextWindow: 128_000 }),
+  }
+  const decision = await core.routeModel({ port: advisory, request: { policy: singleRoute } })
+  assert.equal(decision.kind, 'routed', JSON.stringify(decision))
+  assert.equal(decision.provenance.route.provider, 'glm')
+  assert.equal(decision.provenance.route.model, 'sonnet')
+
+  // The scheduler's admission check reads the same snapshot the same way: an
+  // empty list from a live provider is not an outage and not an absent route.
+  const snapshot = await core.readModelCatalog(advisory)
+  assert.deepEqual(snapshot.models, [])
+  assert.deepEqual(core.readRouteAvailability(singleRoute, snapshot), { available: true })
+})

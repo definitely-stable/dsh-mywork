@@ -41,11 +41,13 @@ import {
   type MyWorkErrorCode,
   type TaskGraphPort,
   type TaskState,
+  type WorkspaceId,
 } from '@dsh-mywork/contracts'
 import {
   defineOperationMeta,
   isMyWorkError,
   MyWorkError,
+  projectTaskZone,
   renumberKeys,
   resolveDropIntent,
   resolveInsertion,
@@ -53,6 +55,7 @@ import {
   type OrderedCard,
   type ResolvedDrop,
 } from '@dsh-mywork/core'
+import type { OutboxAppendInput } from '@dsh-mywork/storage'
 import type {
   BoardColumnChange,
   BoardPendingMove,
@@ -311,6 +314,49 @@ function refusalOf(error: unknown, message: string): Refused {
   return refused(isMyWorkError(error) ? error.code : 'ADAPTER_UNAVAILABLE', message)
 }
 
+/**
+ * The refusal of a decided move whose place could not be saved. A rezone's
+ * state change already landed, so it says so; a retry with the same key
+ * finishes the placement.
+ */
+function unsaved(decided: BoardMoveResult): Refused {
+  const rezone = decided.command === 'board.rezone'
+  return refused('ADAPTER_UNAVAILABLE', rezone
+    ? `task "${decided.taskId}" changed state, but its place in zone "${decided.zone}" could not be saved yet; retry the same move`
+    : `the new place of task "${decided.taskId}" in zone "${decided.zone}" could not be saved; retry the same move`, {
+    taskId: decided.taskId,
+    stateChanged: rezone,
+  })
+}
+
+/**
+ * The outbox event announcing a finished move (§48, ADR017). It names the
+ * zones and the order key, never the task's exact state, title or body: a
+ * consumer that needs the task reads the graph, which owns it.
+ *
+ * The event id derives from the move's idempotency key, so the event and the
+ * record it rides with are findable by one id.
+ */
+function placementChanged(viewId: string, decided: BoardMoveResult, workspaceId: WorkspaceId): OutboxAppendInput {
+  return Object.freeze({
+    event: Object.freeze({
+      type: 'board.placement.changed' as const,
+      payload: Object.freeze({
+        viewId,
+        operationId: decided.operationId,
+        command: decided.command,
+        taskId: decided.taskId,
+        fromZone: projectTaskZone(decided.fromState),
+        toZone: decided.zone,
+        order: decided.order,
+      }),
+    }),
+    workspaceId,
+    correlationId: `board:${viewId}`,
+    eventId: `board.placement:${decided.operationId}`,
+  })
+}
+
 /** Whether a failure is a graph call that ran out of time (see the service's `timed`). */
 function isTimeout(error: unknown): boolean {
   return isMyWorkError(error) && (error.details as { timedOut?: unknown } | undefined)?.timedOut === true
@@ -554,6 +600,7 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
    * place, so a retry can never find the rows without their record.
    */
   const finish = async (
+    graph: TaskGraphPort,
     persistence: BoardPersistence,
     snapshot: BoardSnapshot,
     rows: readonly BoardPlacementRow[],
@@ -561,29 +608,40 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
     digest: string,
     batch: BatchZones | undefined,
     deadline: number,
+    known?: WorkspaceId,
   ): Promise<BoardMoveOutcome> => {
+    const rezone = decided.command === 'board.rezone'
+    // The event joins the moved task's workspace stream. A board of one
+    // workspace names it on the snapshot; a mixed one is asked about this task.
+    let workspaceId = known ?? snapshot.workspaceId
+    if (workspaceId === undefined) {
+      try {
+        workspaceId = (await timed(graph.get(decided.taskId), `reading task "${decided.taskId}"`, deadline)).workspaceId
+      } catch {
+        return unsaved(decided)
+      }
+    }
     // A controller that lost the lease writes nothing more. A rezone that already
     // landed keeps its pending record, so the leader's retry finishes it.
     const stop = notWriter()
     if (stop !== undefined) {
-      return decided.command === 'board.reorder'
-        ? stop
-        : refused(stop.error.code, stop.error.message, { taskId: decided.taskId, stateChanged: true })
+      return rezone
+        ? refused(stop.error.code, stop.error.message, { taskId: decided.taskId, stateChanged: true })
+        : stop
     }
     try {
-      persistence.writePlacements(viewId, rows, { fingerprint: digest, outcome: decided, at: clock.now() })
+      persistence.writePlacements(
+        viewId,
+        rows,
+        { fingerprint: digest, outcome: decided, at: clock.now() },
+        placementChanged(viewId, decided, workspaceId),
+      )
     } catch {
       // A rezone's state change already landed in the graph: the card shows in
       // its new zone, at the end of it. Its pending record stays, so a retry with
       // the same key finishes the placement — reason included — instead of
       // being refused as stale.
-      const rezone = decided.command === 'board.rezone'
-      return refused('ADAPTER_UNAVAILABLE', rezone
-        ? `task "${decided.taskId}" changed state, but its place in zone "${decided.zone}" could not be saved yet; retry the same move`
-        : `the new place of task "${decided.taskId}" in zone "${decided.zone}" could not be saved; retry the same move`, {
-        taskId: decided.taskId,
-        stateChanged: rezone,
-      })
+      return unsaved(decided)
     }
     // The move is done; the read after it only reports the new revisions. A read
     // that does not come back in time, or that could not confirm the board, leaves
@@ -670,7 +728,7 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       boardRevision: snapshot.boardRevision,
       replayed: false,
     })
-    return finish(persistence, snapshot, rows, decided, digest, batch, deadline)
+    return finish(graph, persistence, snapshot, rows, decided, digest, batch, deadline)
   }
 
   const apply = async (requested: DropIntent, deadline: number, batch?: BatchZones): Promise<BoardMoveOutcome> => {
@@ -757,6 +815,7 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
     }
 
     const toState = drop.command === 'board.rezone' ? drop.toState : card.exactState
+    let workspaceId: WorkspaceId | undefined
     if (drop.command === 'board.rezone') {
       // Read the task the graph holds now, run the pure machine over it, and
       // move it with the revision that was read: three guards, one per way the
@@ -767,6 +826,7 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       } catch (error) {
         return refusalOf(error, `task "${card.taskId}" could not be read`)
       }
+      workspaceId = task.workspaceId
       if (task.state !== drop.fromState) {
         return refused('STALE_COLUMN_REVISION', `task "${card.taskId}" is "${task.state}" now, not "${drop.fromState}"`, {
           taskId: card.taskId,
@@ -844,7 +904,7 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       boardRevision: snapshot.boardRevision,
       replayed: false,
     })
-    return finish(persistence, snapshot, rows, decided, digest, batch, deadline)
+    return finish(graph, persistence, snapshot, rows, decided, digest, batch, deadline, workspaceId)
   }
 
   /**

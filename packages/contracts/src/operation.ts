@@ -93,6 +93,12 @@ export type MyWorkErrorCode =
   | 'TARGET_STATE_REQUIRED'
   /** The move needs a stated reason and carried none (MW-050). */
   | 'REASON_REQUIRED'
+  /**
+   * Persisted state contradicts a rule MyWork's own flows guarantee (MW-074,
+   * Q-36): the data was written by a path that skipped the rule, or edited
+   * outside MyWork. The message names the package that owns the rule.
+   */
+  | 'INVARIANT_VIOLATED'
 
 /** Every error code, in the order the architecture lists them. */
 export const MYWORK_ERROR_CODES: readonly MyWorkErrorCode[] = Object.freeze([
@@ -120,6 +126,7 @@ export const MYWORK_ERROR_CODES: readonly MyWorkErrorCode[] = Object.freeze([
   'ADMISSION_REQUIRED',
   'TARGET_STATE_REQUIRED',
   'REASON_REQUIRED',
+  'INVARIANT_VIOLATED',
 ])
 
 /**
