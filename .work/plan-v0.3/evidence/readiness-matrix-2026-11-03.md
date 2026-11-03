@@ -91,13 +91,13 @@ Q пересчитан после T06-A/T07-A ([evidence](stage5-t06a-t07a-2026-
 | Q-10 | частично | `gate.asked` в аудите и событиях (T07-A); `human-decision-pending` в причинах внимания нет | producer и причина → T08/T10 |
 | Q-11 | готово | `core/src/human-decision.ts`: переходы, open/answer/expire/cancel/pending без хранилища | — |
 | Q-12 | готово | Таблица `human_decision`, миграция `human-decision` от аллокатора (`controller/src/human-decision-schema.ts`, `app.ts`) | — |
-| Q-13 | частично | `decideDecision`: `STALE_REVISION`, `LEASE_LOST` (и без держателя lease), `STALE_APPROVAL` по head; HTTP/UI-адаптера нет | T08 |
+| Q-13 | частично | `decideDecision`: `STALE_REVISION`, `LEASE_LOST` (и без держателя lease), `STALE_APPROVAL` по head; ревизия и epoch обязательны, решение о head без прочитанного head не принимается ([ревью](review-stage5-t06-t07-2026-11-03.md)); store не смонтирован в корень композиции, HTTP/UI-адаптера нет | T08 |
 | Q-14 | готово | Порядок: workspace → `operationId`+digest (replay через смену epoch/рестарт, `OPERATION_ID_REUSED`) → актор/состояние/ревизия/epoch/head/дедлайн; negative control | — |
 | Q-15 | частично | `gate.asked`/`gate.decided` с артефактом записи (актор, привязки) в одной транзакции со строкой и outbox; `human.override` (отмена автоматического решения) не используется | T08 |
-| Q-16 | частично | `tests/human-decision.test.mjs` (12); `needs-attention` при истечении и доставка — нет | T08 |
+| Q-16 | частично | `tests/human-decision.test.mjs` (18); `needs-attention` при истечении и доставка — нет | T08 |
 | Q-17 | новое | Доставки ответа нет; выбор steer/queue (`dsh-session.ts:852-857`) — предпосылка | T08, T06 |
 | Q-18 | новое | `DiscussionMessage` и маршрутов нет | T08, T10 |
-| Q-19 | частично | Состояние `waiting-human` (попытка и ресурс), переходы `running ⇄ waiting-human` и выходы `timed-out/cancelled/revoked/stale`, заряд «попытка да, слот/LLM/инструмент нет», детектор зависаний его не трогает, таблицы перестроены миграциями (T07-B, `tests/attempt-waiting-human.test.mjs`). Вызова yield/доставки в рантайме нет; `applyWorkerSurface` без production-вызова | T08, T05 |
+| Q-19 | частично | Состояние `waiting-human` (попытка и ресурс), переходы `running ⇄ waiting-human` и выходы `timed-out/cancelled/revoked/stale`, заряд «попытка да, слот/LLM/инструмент нет», детектор зависаний его не трогает, таблицы перестроены миграциями (T07-B, `tests/attempt-waiting-human.test.mjs`). Вызова yield/доставки в рантайме нет; `applyWorkerSurface` без production-вызова. Требования к yield из ревью (лиз против §49, заряд пула в резервациях, повторный запуск) — в [ревью](review-stage5-t06-t07-2026-11-03.md) | T08, T05 |
 | Q-20 | новое | `WorkType`/`FINISH_CRITERIA` нет | T09 |
 | Q-21 | новое | `FINISH_CRITERIA_UNMET` нет | T09 |
 | Q-22 | новое | `ARTIFACT_KINDS` = 13, трёх нужных нет; не-Git интеграторов нет | T09 |
