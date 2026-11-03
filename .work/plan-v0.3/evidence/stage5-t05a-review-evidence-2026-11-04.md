@@ -53,7 +53,7 @@ Review path допускает ревью только по пакету сох�
 
 ## Не закрыто
 
-- **`integrationAttention`.** Носителя эскалаций нет (`D14 HumanDecision` в репозитории не существует), поэтому интегратор у строки по-прежнему не компонуется (`missing: attention`).
+- **`integrationAttention`.** Durable `HumanDecisionStore` (T07) существует, но в приложение не скомпонован. Каталог гейтов §28 (`HUMAN_GATES`: dependency-upgrade, schema-migration, security-change, release, production-access) не содержит гейта для конфликта интеграции, а таблица `human_decision` фиксирует гейты в CHECK. Носитель `decision()` требует решения по каталогу гейтов (ADR) и миграции с перестройкой таблицы; срок ответа тоже должен быть объявленной политикой, а не значением по умолчанию. Поэтому интегратор у строки пока не компонуется (`missing: attention`).
 - **Отмена.** Сборка не принимает `AbortSignal`: у `ReviewEvidencePort` нет такого параметра.
 - **Размер diff.** Он ограничен буфером git-раннера (`GIT_MAX_OUTPUT_BYTES`). Больший diff не собирается и отказывается.
 
