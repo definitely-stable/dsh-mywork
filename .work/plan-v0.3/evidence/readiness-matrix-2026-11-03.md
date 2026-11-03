@@ -11,9 +11,9 @@
 | Ряд | готово | частично | новое | не выбран | истор. | всего |
 |---|---|---|---|---|---|---|
 | B | 19 | 16 | 13 | 4 | 1 | 53 |
-| Q | 4 | 14 | 29 | 0 | 0 | 47 |
+| Q | 8 | 18 | 21 | 0 | 0 | 47 |
 
-Счёт учитывает закрытие четырёх пробелов очереди (см. ниже): B-17 и Q-36 стали «частично», Q-35 — «готово», B-14 остаётся «частично» только из-за авторизации актора. До закрытия: B 19/15/14/4/1, Q 3/14/30.
+Q пересчитан после T06-A/T07-A ([evidence](stage5-t06a-t07a-2026-11-03.md)): Q-09/11/12/14 — «готово», Q-07/10/13/15/16 — «частично». Счёт учитывает и закрытие четырёх пробелов очереди (см. ниже): B-17 и Q-36 стали «частично», Q-35 — «готово», B-14 остаётся «частично» только из-за авторизации актора. До закрытия: B 19/15/14/4/1, Q 3/14/30.
 
 Главная причина «частично»: путь попытки в поставке fail-closed — `apply()` (`index.ts:682-694`) не передаёт `attemptIsolation`, `attemptContext`, `reviewEvidence`, `integrationAttention`, `tokenMeter`, поэтому библиотечные контекст, память, бюджет, worker-surface и attention не имеют production-потребителя (§4.2 плана подтверждён).
 
@@ -79,22 +79,22 @@
 
 | ID | Статус | Ключевое доказательство | Остаток → задача |
 |---|---|---|---|
-| Q-01 | частично | discover/materialize/артефакт снапшота есть; `buildAttemptPrompt` (`execution/src/worker.ts:478-491`) не включает содержимое снапшота; порт без production-вызова | T06 (payload), T05-A (binding) |
+| Q-01 | частично | Снапшот доходит до модели: промпт сессии = промпт попытки + каноническая сборка снапшота (`execution/src/context-payload.ts`, `assembleContextPrompt`), hash контекста и промпта — в `worker-report` (T06-A, `tests/attempt-context-payload.test.mjs`). Порт контекста без production-вызова | T05-A (binding) |
 | Q-02 | частично | Skill provider (`core/src/skill.ts:639`) не подключён ни к одному порту попытки | T06, T05-A |
 | Q-03 | частично | Фабрика памяти без вызова вне core; плагин памяти регистрирует провайдер напрямую (`beads-adapter/src/memory-plugin.ts:108-114`) | T06 |
 | Q-04 | новое | memory-native — `Map`; признака durable и проверки при монтировании нет | T06 |
 | Q-05 | частично | Conformance есть; real-bd memory suite при отсутствии `bd` пропускается, `MYWORK_REQUIRE_BEADS` его не касается | T06, T17 |
-| Q-06 | частично | Снапшот — артефакт; resume материализует заново (`worker.ts:1341`); пины — процессный Map(64); таблицы окон нет | T06, T05 |
-| Q-07 | новое | Байтовых бюджетов нет | T06 |
+| Q-06 | частично | Resume читает исходный артефакт по id, проверяет hash и не материализует заново; результат не зависит от вытеснения пинов (>64) и холодного рестарта (T06-A). Нет снапшота / подмена / не JSON / чужая попытка → отказ без fallback. Таблицы окон нет | T06, T05 |
+| Q-07 | частично | Граница payload 512 KiB: превышение → `CONTEXT_BUDGET_EXCEEDED`, без обрезки (T06-A). Байтовых бюджетов отбора по источникам нет | T06 |
 | Q-08 | новое | `SessionLink` без producer | T10 |
-| Q-09 | новое | Контракта `HumanDecision` и пяти кодов нет | T07 |
-| Q-10 | частично | `BoardAttention.decisionId?`, `attention_json` есть; `human-decision-pending`, `gate.asked` нет | T07; producer → T08/T10 |
-| Q-11 | новое | Чистых функций lifecycle нет | T07 |
-| Q-12 | новое | Таблицы `human_decisions` нет | T07 |
-| Q-13 | новое | Команды ответа с CAS нет | T07, T08 |
-| Q-14 | новое | Идемпотентности ответа нет | T07 |
-| Q-15 | новое | Аудита `gate.asked`/`gate.decided`/`human.override` для решений нет | T07 |
-| Q-16 | новое | Тестов решения нет | T07 |
+| Q-09 | готово | `contracts/src/human-decision.ts`; коды `GATE_EXPIRED`, `GATE_CANCELLED`, `GATE_ALREADY_ANSWERED`, `OPERATION_ID_REUSED` (замена = `cancelled` + `replacedBy`, отдельного `superseded`/`GATE_SUPERSEDED` нет по плану 24 и ADR-034, дополнение 2026-11-03) | — |
+| Q-10 | частично | `gate.asked` в аудите и событиях (T07-A); `human-decision-pending` в причинах внимания нет | producer и причина → T08/T10 |
+| Q-11 | готово | `core/src/human-decision.ts`: переходы, open/answer/expire/cancel/pending без хранилища | — |
+| Q-12 | готово | Таблица `human_decision`, миграция `human-decision` от аллокатора (`controller/src/human-decision-schema.ts`, `app.ts`) | — |
+| Q-13 | частично | `decideDecision`: `STALE_REVISION`, `LEASE_LOST` (и без держателя lease), `STALE_APPROVAL` по head; HTTP/UI-адаптера нет | T08 |
+| Q-14 | готово | Порядок: workspace → `operationId`+digest (replay через смену epoch/рестарт, `OPERATION_ID_REUSED`) → актор/состояние/ревизия/epoch/head/дедлайн; negative control | — |
+| Q-15 | частично | `gate.asked`/`gate.decided` с артефактом записи (актор, привязки) в одной транзакции со строкой и outbox; `human.override` (отмена автоматического решения) не используется | T08 |
+| Q-16 | частично | `tests/human-decision.test.mjs` (12); `needs-attention` при истечении и доставка — нет | T08 |
 | Q-17 | новое | Доставки ответа нет; выбор steer/queue (`dsh-session.ts:852-857`) — предпосылка | T08, T06 |
 | Q-18 | новое | `DiscussionMessage` и маршрутов нет | T08, T10 |
 | Q-19 | новое | Nonterminal yield нет; `applyWorkerSurface` без production-вызова | T07, T08, T05 |
