@@ -10,8 +10,10 @@
 
 | Ряд | готово | частично | новое | не выбран | истор. | всего |
 |---|---|---|---|---|---|---|
-| B | 19 | 15 | 14 | 4 | 1 | 53 |
-| Q | 3 | 14 | 30 | 0 | 0 | 47 |
+| B | 19 | 16 | 13 | 4 | 1 | 53 |
+| Q | 4 | 14 | 29 | 0 | 0 | 47 |
+
+Счёт учитывает закрытие четырёх пробелов очереди (см. ниже): B-17 и Q-36 стали «частично», Q-35 — «готово», B-14 остаётся «частично» только из-за авторизации актора. До закрытия: B 19/15/14/4/1, Q 3/14/30.
 
 Главная причина «частично»: путь попытки в поставке fail-closed — `apply()` (`index.ts:682-694`) не передаёт `attemptIsolation`, `attemptContext`, `reviewEvidence`, `integrationAttention`, `tokenMeter`, поэтому библиотечные контекст, память, бюджет, worker-surface и attention не имеют production-потребителя (§4.2 плана подтверждён).
 
@@ -35,10 +37,10 @@
 | B-11 | частично | Правило ревизии и курсора есть; единственность писателя `boardRevision` не доказана: memo пишет read-side без проверки аренды (S5-11) | T11 |
 | B-12 | готово | Миграция через аллокатор (`app.ts`); S5-01 закрыт (`692d7d5` + ревью-исправления) | — |
 | B-13 | готово | `createBoardReadService`; S5-02 закрыт; `attemptsOf` в production не подключён | T10 |
-| B-14 | частично | CAS/idempotency/recovery есть; нет авторизации актора (д) и событий `board.view.revised`/`board.placement.changed` в outbox (е/ж) — объявлены, не пишутся | T07/T15 (актор); события — **нет задачи** |
+| B-14 | частично | CAS/idempotency/recovery есть; (е/ж) закрыты: `board.placement.changed` пишется в outbox той же транзакцией, что строки и запись хода (`board-store.ts` `writePlacements`, `board-commands.ts` `placementChanged`), без `exactState`/причины; `board.view.revised` ходом не пишется по ADR017 (ход меняет место, не определение вида); `tests/board-commands.test.mjs` (5). Нет авторизации актора (д) | T07/T15 (актор) |
 | B-15 | готово | SSE-кадр без карточек, курсор, heartbeat (`web-routes.ts`); `tests/web-routes.test.mjs` | S5-08 (backlog медленного клиента) → T11 |
 | B-16 | готово | degraded/empty/unavailable (`board-read.ts`); `tests/board-read.test.mjs`, `board-mount.test.mjs` | — |
-| B-17 | новое | Нет ни Null adapter, ни read-only legacy adapter | T14 (legacy); Null adapter — **нет задачи** |
+| B-17 | частично | Null adapter: `TaskBoardPort` в contracts, `nullTaskBoardRegistration()` (`board-adapters.ts`) — все возможности `false`, вызовы → `CAPABILITY_UNSUPPORTED`; `commonAdapterChecks` 8/8 без пропусков (`tests/board-adapters.test.mjs`). В embedded-строке не регистрируется: там есть настоящая доска. Нет read-only legacy adapter | T14 (legacy) |
 | B-18 | готово | `ctx.inject(['webServer','connection'])` (`index.ts`) вместо буквального `export const inject`; точный peer rc.5 | — |
 | B-19 | частично | Envelope/лимиты/idempotency для `POST /board/moves`; `ApiRequest<T>` не объявлен; прочих маршрутов `/v1` нет | T07/T08, T13, T14 |
 | B-20 | готово | R2: `webServer.register` + платформенный `connection.requestRejection` (`web-routes.ts:296-320`); тесты fence 401/403/503 | Live-повтор на rc.5 → T19 |
@@ -111,8 +113,8 @@
 | Q-32 | готово | `resolveBeadsLaunch`/runner/`probeBeads`; CI `beads-backend` с `MYWORK_REQUIRE_BEADS` | Печать пробы в doctor → T17 |
 | Q-33 | новое | `runConformance` только из тестов; команды и матрицы нет | T17 |
 | Q-34 | готово | `SESSION_REFUSAL_REASONS`, `mountDshRuntime` в `apply()`; `tests/session-conformance.test.mjs` (8) | — |
-| Q-35 | частично | `model-not-routable` есть; `ModelAvailabilityPort` и тест «пустой `listModels` → отказ» нет | T05-A (или решение снять порт) |
-| Q-36 | новое | `invariant.ts`, `INVARIANT_VIOLATED`, тестов инвариантов нет | **нет задачи** (ближе всего T17/T20) |
+| Q-35 | готово | `model-not-routable` из `UNKNOWN_MODEL` (`core/src/routing.ts`); по решению (D20, уточнение 2026-11-03) отдельного порта нет, а пустой `listModels` не отказ — каталог в rc.5 advisory; закреплено `tests/model-availability.test.mjs` | Схлопывание причин в `route-unavailable` → T05 |
+| Q-36 | частично | `controller/src/invariant.ts` + код `INVARIANT_VIOLATED`; три инварианта над строками хранилища: завершённая попытка ⇒ снапшот контекста (а), состояние попытки ⇔ `settled_at` и только словарь жизненного цикла (в), решение гейта ⇒ аудит `gate.decided` (г); проверка при монтировании, нарушение в лог с владельцем; шов платформы не используется; `tests/invariants-runtime.test.mjs` (7). (б) «память только через fabric» носителя не имеет: у MyWork нет своих записей памяти | (б) → Q-03/T06; doctor-поверхность → T17 |
 | Q-37 | частично | Allowlist — библиотека; worker scope в поставке — только preset/permission (`attempt-run.ts:130`) | T05, T08 |
 | Q-38 | частично | Deny-only auto-review в production (`execution/src/review-queue.ts:1478-1530`); гейтовой половины нет | T07, T08 |
 | Q-39 | новое | Тела не сканируются; `assertNoSecretMaterial` только для метаданных | T06, T14, T17 |
@@ -127,12 +129,12 @@
 
 ## Пробелы очереди T01–T22
 
-Шаги с остатком, которого не покрывает ни одна задача плана 24:
+Четыре остатка, которых не покрывала ни одна задача плана 24, закрыты 2026-11-03 ([evidence](stage5-gaps-2026-11-03.md)):
 
-1. **B-14 (е/ж):** события `board.view.revised` и `board.placement.changed` объявлены в `contracts/src/events.ts:46-48`, но в outbox не пишутся.
-2. **B-17:** Null adapter доски — T14 покрывает только legacy reader.
-3. **Q-36:** собственные runtime-инварианты (`INVARIANT_VIOLATED`); строки 6/6а матрицы Q-47 ссылаются на отсутствующие тесты.
-4. **Q-35:** нужно решение — создать `ModelAvailabilityPort` с тестом P20 или явно снять шаг.
+1. **B-14 (е/ж)** — событие `board.placement.changed` пишется в outbox; `board.view.revised` оставлен за правкой определения вида (таких команд пока нет).
+2. **B-17** — Null adapter объявлен и проходит conformance; legacy reader остаётся за T14.
+3. **Q-36** — собственные runtime-инварианты, код `INVARIANT_VIOLATED`; строка 6 матрицы Q-47 получила тест, строка 6а (`tests/invariants.test.mjs`, MW-039) — нет.
+4. **Q-35** — решение: порт не вводится, пустой `listModels` не отказ (D20, уточнение 2026-11-03).
 
 ## Уточнения к §6 плана 24
 
