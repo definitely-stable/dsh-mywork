@@ -81,6 +81,8 @@ export type AuthorityDomain =
   | 'team.workspace'
   /** The roster: durable identities with the role and blueprint each resolved (T05-A, R-55). */
   | 'team.roster'
+  /** Configuration layer documents the §6.3 resolver overlays (T05-A). */
+  | 'config.layers'
 
 /** One row of the matrix. */
 export interface AuthorityRow {
@@ -136,6 +138,9 @@ export const AUTHORITY_MATRIX: Readonly<Record<AuthorityDomain, AuthorityRow>> =
   // independent consumer or backend of the declarations appears.
   'team.workspace': { domain: 'team.workspace', owners: ['mywork-db'], projection: false },
   'team.roster': { domain: 'team.roster', owners: ['mywork-db'], projection: false },
+  // The layer documents live beside the declarations, written only through the
+  // validated layer writer.
+  'config.layers': { domain: 'config.layers', owners: ['mywork-db'], projection: false },
 })
 
 /** Every domain, in matrix order. */

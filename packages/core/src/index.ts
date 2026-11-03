@@ -272,6 +272,7 @@ export {
   createConfigRevisionRegistry,
   resolveNamespaces,
   resolveWorkspaceConfig,
+  validateConfigLayerDeclaration,
   type ConfigRevisionRegistry,
   type WorkspaceConfigResolution,
 } from './config.ts'

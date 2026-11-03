@@ -64,6 +64,8 @@ export type AuditEventType =
   | 'claim.recovered'
   /** A workspace or an agent was declared through the declaration writer (T05-A). */
   | 'team.declared'
+  /** A configuration layer document was declared at a new revision (T05-A). */
+  | 'config.declared'
 
 /** Every audit event type, in the order §34 lists them. */
 export const AUDIT_EVENT_TYPES: readonly AuditEventType[] = Object.freeze([
@@ -85,6 +87,7 @@ export const AUDIT_EVENT_TYPES: readonly AuditEventType[] = Object.freeze([
   'claim.recorded',
   'claim.recovered',
   'team.declared',
+  'config.declared',
 ])
 
 /**

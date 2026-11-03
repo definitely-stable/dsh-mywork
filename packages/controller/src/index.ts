@@ -531,6 +531,20 @@ export {
   type TeamDeclarationWriterOptions,
 } from './team-declarations.ts'
 export {
+  CONFIG_LAYER_ALLOCATION_KEY,
+  CONFIG_LAYER_SCHEMA_NAME,
+  CONFIG_LAYER_TABLE,
+  createConfigLayerMigration,
+} from './config-layer-schema.ts'
+export {
+  CONFIG_LAYER_AUDIT_SCOPE,
+  createConfigLayerWriter,
+  createWorkspaceConfigSource,
+  type ConfigLayerWriter,
+  type ConfigLayerWriterOptions,
+  type WorkspaceConfigSource,
+} from './config-layers.ts'
+export {
   createHumanDecisionStore,
   type HumanDecisionAnswerSite,
   type HumanDecisionStore,

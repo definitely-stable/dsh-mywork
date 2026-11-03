@@ -27,7 +27,10 @@
 
 import {
   CONFIG_DOMAINS,
+  CONFIG_LAYER_DECLARATION_FIELDS,
   CONFIG_LAYERS,
+  DECLARED_CONFIG_LAYERS,
+  UNSCOPED_CONFIG_LAYERS,
   DEFAULT_WORKSPACE_CONFIG_MODE,
   GLOBAL_ONLY_CONFIG_DOMAINS,
   NAMESPACE_KEYS,
@@ -36,8 +39,10 @@ import {
   type BlueprintId,
   type ConfigDomain,
   type ConfigLayer,
+  type ConfigLayerDeclaration,
   type ConfigLayerDocument,
   type ConfigLayerValues,
+  type DeclaredConfigLayer,
   type OperationMeta,
   type PoolPolicyOverlay,
   type ResolvedWorkspaceConfig,
@@ -638,4 +643,45 @@ function requireCounter(value: unknown, field: string): number {
     throw new TypeError(`dsh-mywork: ${field} must be a non-negative integer`)
   }
   return value
+}
+
+/**
+ * Validate one configuration layer declaration (plan 24 T05-A).
+ *
+ * The values are read by the same reader the resolver applies to a document,
+ * so a declaration is refused for exactly what would make a resolution throw.
+ * The scope follows the layer: the platform defaults and the global layer apply
+ * everywhere and name none; a team, workflow or workspace layer names the one
+ * it belongs to. Whether a document fits a workspace's *mode* is decided when
+ * that workspace resolves, because one global document serves every mode.
+ * @param declaration - the declaration as received.
+ * @param meta - operation identity.
+ * @returns the declaration, or `CONTRACT_MISMATCH` naming the field that does not fit.
+ */
+export function validateConfigLayerDeclaration(
+  declaration: ConfigLayerDeclaration,
+  meta: OperationMeta,
+): Result<ConfigLayerDeclaration> {
+  const refuse = (message: string, field: string): Result<ConfigLayerDeclaration> =>
+    fail(new MyWorkError('CONTRACT_MISMATCH', `dsh-mywork: ${message}`, { details: { field } }), meta)
+  if (!isPlainObject(declaration)) return refuse('a configuration layer declaration is an object', 'declaration')
+  const record = declaration as unknown as Record<string, unknown>
+  const extra = Object.keys(record).find(key => !CONFIG_LAYER_DECLARATION_FIELDS.includes(key))
+  if (extra !== undefined) return refuse(`a configuration layer declaration carries "${extra}", which it does not declare`, extra)
+  const layer = record.layer
+  if (typeof layer !== 'string' || !DECLARED_CONFIG_LAYERS.includes(layer as DeclaredConfigLayer)) {
+    return refuse(`"${String(layer)}" is not a layer this writer declares`, 'layer')
+  }
+  const scopeId = record.scopeId
+  if (UNSCOPED_CONFIG_LAYERS.includes(layer as DeclaredConfigLayer)) {
+    if (scopeId !== undefined) return refuse(`the "${layer}" layer applies everywhere and names no scope`, 'scopeId')
+  } else if (typeof scopeId !== 'string' || scopeId === '' || scopeId.trim() !== scopeId || scopeId.length > 256) {
+    return refuse(`the "${layer}" layer needs the id of the ${layer} it belongs to`, 'scopeId')
+  }
+  try {
+    readValues(record.values, layer as ConfigLayer)
+  } catch (error) {
+    return refuse(error instanceof Error ? error.message.replace(/^dsh-mywork: /, '') : String(error), 'values')
+  }
+  return ok(declaration, meta)
 }

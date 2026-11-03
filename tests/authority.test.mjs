@@ -42,6 +42,7 @@ const EXPECTED_OWNERS = {
   'audit.log': ['mywork-audit'],
   'team.workspace': ['mywork-db'],
   'team.roster': ['mywork-db'],
+  'config.layers': ['mywork-db'],
 }
 
 /**

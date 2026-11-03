@@ -68,6 +68,8 @@ const DECLARED_BUT_NOT_YET_PRODUCED = [
   'attempt.lease.revoked',
   // Written by the controller's declaration writer (T05-A) with its audit entry.
   'team.declared',
+  // Written by the configuration layer writer (T05-A) with its audit entry.
+  'config.declared',
 ]
 
 test('every declared event type is produced by the domain', () => {

@@ -60,6 +60,8 @@ export type MyWorkEventType =
   | 'attempt.lease.revoked'
   /** A workspace or an agent was declared at a new revision (T05-A). */
   | 'team.declared'
+  /** A configuration layer document was declared at a new revision (T05-A). */
+  | 'config.declared'
 
 /** Every event type, so consumers and the outbox can enumerate them. */
 export const MYWORK_EVENT_TYPES: readonly MyWorkEventType[] = Object.freeze([
@@ -87,6 +89,7 @@ export const MYWORK_EVENT_TYPES: readonly MyWorkEventType[] = Object.freeze([
   'claim.recovered',
   'attempt.lease.revoked',
   'team.declared',
+  'config.declared',
 ])
 
 /**

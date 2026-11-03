@@ -198,6 +198,17 @@ import {
   createTeamDeclarationMigration,
 } from './team-declaration-schema.ts'
 import {
+  createConfigLayerWriter,
+  createWorkspaceConfigSource,
+  type ConfigLayerWriter,
+  type WorkspaceConfigSource,
+} from './config-layers.ts'
+import {
+  CONFIG_LAYER_ALLOCATION_KEY,
+  CONFIG_LAYER_SCHEMA_NAME,
+  createConfigLayerMigration,
+} from './config-layer-schema.ts'
+import {
   TEAM_STATE_ALLOCATION_KEY,
   TEAM_STATE_SCHEMA_NAME,
   createTeamStateMigration,
@@ -361,6 +372,12 @@ const ALLOCATED_MIGRATIONS: readonly {
     key: TEAM_DECLARATION_ALLOCATION_KEY,
     journalName: TEAM_DECLARATION_SCHEMA_NAME,
     create: (version: number) => createTeamDeclarationMigration(version),
+  }),
+  // The revisioned configuration layer documents (T05-A). Newest, so last.
+  Object.freeze({
+    key: CONFIG_LAYER_ALLOCATION_KEY,
+    journalName: CONFIG_LAYER_SCHEMA_NAME,
+    create: (version: number) => createConfigLayerMigration(version),
   }),
 ])
 
@@ -835,6 +852,18 @@ export interface MyWorkApplication {
    * does not lead, because the store it writes does not exist yet.
    */
   readonly declarations: TeamDeclarationWriter | undefined
+  /**
+   * The configuration layer writer (T05-A): the one way the documents the §6.3
+   * resolver overlays are written. `undefined` while this controller does not
+   * lead, for the same reason as {@link MyWorkApplication.declarations}.
+   */
+  readonly configLayers: ConfigLayerWriter | undefined
+  /**
+   * The effective configuration of a workspace, resolved from the declared layers
+   * on every call. Built once; a read while the database is closed is refused as
+   * `ADAPTER_UNAVAILABLE`, never answered with an empty configuration.
+   */
+  readonly workspaceConfig: WorkspaceConfigSource
   /** Last-observed model catalog; refresh performs I/O, read is snapshot-only. */
   readonly catalog: CatalogObservation
   /**
@@ -1146,6 +1175,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   let teamState: TeamStateStore | undefined
   let instanceBindings: InstanceBindingStore | undefined
   let declarations: TeamDeclarationWriter | undefined
+  let configLayers: ConfigLayerWriter | undefined
   let scheduler: Scheduler | undefined
   let arming: SchedulerArming | undefined
   let planStore: PlanStore | undefined
@@ -1356,6 +1386,9 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   const reviewSource = createReviewSchedulerSource(() => reviewQueue)
   const workspaceSource = createWorkspaceSchedulerSource(() => teamState)
   const agentSource = createAgentSchedulerSource(() => teamState)
+  // The effective configuration reads the layer documents from the controller
+  // store of this leadership, resolved per call like the sources above.
+  const workspaceConfig = createWorkspaceConfigSource(() => controller)
   const composedInstanceSource: InstanceSchedulerSource | undefined = options.agentLiveness === undefined
     ? undefined
     : createInstanceSchedulerSource({
@@ -1846,6 +1879,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     teamState = undefined
     instanceBindings = undefined
     declarations = undefined
+    configLayers = undefined
     scheduler = undefined
     arming = undefined
     planStore = undefined
@@ -1946,6 +1980,10 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     get declarations(): TeamDeclarationWriter | undefined {
       return declarations
     },
+    get configLayers(): ConfigLayerWriter | undefined {
+      return configLayers
+    },
+    workspaceConfig,
     catalog,
     get budgetMeter() {
       return budgetMeter
@@ -2297,6 +2335,11 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                   const resolved = adapters?.resolve<ModelCatalogPort>('model-catalog')
                   return resolved?.ok === true ? resolved.adapter : undefined
                 },
+              })
+              configLayers = createConfigLayerWriter({
+                store: controller,
+                clock,
+                currentEpoch: () => runtime?.info().epoch,
               })
               up.set('evidence', subsystem('evidence', () => undefined))
               return controller
