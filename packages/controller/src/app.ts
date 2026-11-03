@@ -1693,9 +1693,11 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
         // finding A4).
         const verdict = await attemptLaunch.precheck(admission)
         if (!verdict.ok) return
-      } else if (strandingSeams.length > 0) {
+      } else if (strandingSeams.length > 0 && admission.kind === 'worker') {
         // The same question for a partial launch, which has no precheck to ask:
         // the arming keeps the timer off, and a tick run by hand stops here too.
+        // Only a worker decision starts an attempt; a review decision goes on, as
+        // the precheck lets it.
         if (diagnostics) {
           process.stderr.write(`dsh-mywork: admission of ${admission.taskId} not claimed: missing launch seams ${strandingSeams.join(', ')}\n`)
         }

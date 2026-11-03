@@ -286,6 +286,50 @@ test('a partial attempt launch is not armed: no start, no refresh, the seams nam
   )
 })
 
+test('an armed launch that loses a seam is disarmed on the next arm(), and a throwing resolver refuses', async () => {
+  const clock = new adapterTesting.FakeClock(NOW)
+  const state = projection(completeSources())
+  let missing = []
+  const scheduler = spiedScheduler(buildScheduler(state, clock))
+  const arming = controller.createSchedulerArming({
+    scheduler,
+    state,
+    catalog: catalogDouble().observation,
+    bindings: () => undefined,
+    liveness: () => undefined,
+    missingSeams: () => missing,
+    clock,
+  })
+  assert.equal((await arming.arm()).armed, true)
+
+  // The committed early return still asks the seams: a launch that lost one since
+  // the commit would claim work it cannot start.
+  missing = ['context']
+  const lost = await arming.arm()
+  assert.equal(lost.armed, false)
+  assert.equal(lost.reason, 'missing-seams')
+  assert.match(lost.detail, /context/)
+  assert.equal(scheduler.calls.stop, 1, 'the running timer was stopped, not left ticking')
+  assert.equal(scheduler.snapshot().running, false)
+
+  // A resolver that throws is an unreadable seam, never "nothing is missing", and
+  // arm() still answers instead of rejecting.
+  const throwing = controller.createSchedulerArming({
+    scheduler: spiedScheduler(buildScheduler(state, clock)),
+    state,
+    catalog: catalogDouble().observation,
+    bindings: () => undefined,
+    liveness: () => undefined,
+    missingSeams: () => { throw new Error('resolver broke') },
+    clock,
+  })
+  const refused = await throwing.arm()
+  assert.equal(refused.armed, false)
+  assert.equal(refused.reason, 'missing-seams')
+  assert.match(refused.detail, /could not be read: resolver broke/)
+  assert.equal(throwing.snapshot().missingSeams.length, 1, 'a snapshot read while the resolver throws does not throw')
+})
+
 test('a complete observation is armed: catalog first, then the startup tick', async () => {
   const clock = new adapterTesting.FakeClock(NOW)
   const events = []

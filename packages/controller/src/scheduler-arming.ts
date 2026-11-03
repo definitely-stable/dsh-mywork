@@ -193,6 +193,8 @@ export function createSchedulerArming(deps: SchedulerArmingDeps): SchedulerArmin
   let reason: SchedulerDisarmReason | undefined
   let detail: string | undefined
   let lastRefreshError: string | undefined
+  /** The last list the seam resolver answered, for a snapshot taken while it throws. */
+  let lastSeams: readonly string[] = Object.freeze([])
 
   /** The last notice written to stderr, so a repeated state writes nothing. */
   let notice: ArmingNotice | undefined
@@ -213,6 +215,19 @@ export function createSchedulerArming(deps: SchedulerArmingDeps): SchedulerArmin
     process.stderr.write(`dsh-mywork: ${line}\n`)
   }
 
+  /**
+   * Read the seam resolver. A resolver that throws is not "nothing is missing":
+   * it is read as one unreadable seam, so the guard refuses instead of arming.
+   */
+  function readSeams(): readonly string[] {
+    try {
+      lastSeams = Object.freeze([...seams()])
+    } catch (error) {
+      lastSeams = Object.freeze([`(the launch seams could not be read: ${messageOf(error)})`])
+    }
+    return lastSeams
+  }
+
   /** Read the runtime once and report the arming as both halves state it. */
   function snapshot(): SchedulerArmingSnapshot {
     const runtime = scheduler.snapshot()
@@ -221,7 +236,7 @@ export function createSchedulerArming(deps: SchedulerArmingDeps): SchedulerArmin
       ...(reason === undefined ? {} : { reason }),
       ...(detail === undefined ? {} : { detail }),
       missingSources: state.missingSources(),
-      missingSeams: Object.freeze([...seams()]),
+      missingSeams: readSeams(),
       ...(lastRefreshError === undefined ? {} : { lastRefreshError }),
       runtime,
       safety: Object.freeze({
@@ -238,8 +253,15 @@ export function createSchedulerArming(deps: SchedulerArmingDeps): SchedulerArmin
   /** {@inheritDoc SchedulerArming.arm} */
   async function arm(): Promise<SchedulerArmingSnapshot> {
     // Step 1: an arming that already committed is not re-observed and not
-    // restarted; the caller gets the current reading.
-    if (committed) return snapshot()
+    // restarted; the caller gets the current reading. The launch seams are the
+    // exception: a launch that lost a seam since the commit would claim work it
+    // cannot start, so the arming is withdrawn rather than kept.
+    if (committed) {
+      const lost = readSeams()
+      if (lost.length === 0) return snapshot()
+      await disarm('missing-seams', seamsDetail(lost))
+      return snapshot()
+    }
 
     try {
       // Step 2: the guard. An observation that cannot be read truthfully is not
@@ -258,12 +280,12 @@ export function createSchedulerArming(deps: SchedulerArmingDeps): SchedulerArmin
 
       // Step 2b: a deployment that runs attempts with a partial launch would
       // claim work it cannot start. Refused the same way, before the catalog.
-      const unbuilt = seams()
+      const unbuilt = readSeams()
       if (unbuilt.length > 0) {
         committed = false
         reason = 'missing-seams'
         lastRefreshError = undefined
-        detail = `dsh-mywork: scheduler is not armed: attempts run without the launch seams ${unbuilt.join(', ')}, so an admitted decision would be claimed and never started`
+        detail = seamsDetail(unbuilt)
         note('not-armed', `scheduler not armed (missing-seams): ${unbuilt.join(', ')}`)
         return snapshot()
       }
@@ -404,4 +426,9 @@ export function createSchedulerArming(deps: SchedulerArmingDeps): SchedulerArmin
 /** Message of a thrown value, without assuming it is an `Error`. */
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** The refusal text of the missing-seams guard. */
+function seamsDetail(unbuilt: readonly string[]): string {
+  return `dsh-mywork: scheduler is not armed: attempts run without the launch seams ${unbuilt.join(', ')}, so an admitted decision would be claimed and never started`
 }
