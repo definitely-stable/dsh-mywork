@@ -134,12 +134,19 @@ export interface AttemptContextOptions {
   readonly clock?: ClockPort
 }
 
-/** The decision of one attempt: when it was materialized, and what discovery answered. */
+/**
+ * The decision of one attempt: when it was materialized, what discovery answered,
+ * and the route and configuration it was measured against.
+ */
 interface PinnedDecision {
   /** Materialization time; part of the snapshot's canonical form. */
   readonly at: EpochMs
   /** Discovery answer the snapshot is built from. */
   readonly discovery: ContextDiscovery
+  /** Route the snapshot was measured against. */
+  readonly route: ModelRouteProvenance
+  /** Configuration whose `workflow` layer revision the snapshot records. */
+  readonly workspaceConfig: ResolvedWorkspaceConfig | undefined
 }
 
 /**
@@ -249,9 +256,13 @@ export function createAttemptContextPort(options: AttemptContextOptions = {}): A
       const workspaceId = request.workspaceId
       const frozen: FrozenRevisions = request.frozen
 
-      let route = capturedRoute
-      let workspaceConfig = capturedConfig
-      if (resolve !== undefined) {
+      // An attempt already decided keeps the route and configuration it was measured
+      // against: a layer declared since, a catalog that moved, or a store that closed
+      // must not turn a repeat of the same attempt into a second fingerprint.
+      const held = pinned.get(attemptId)
+      let route = held?.route ?? capturedRoute
+      let workspaceConfig = held === undefined ? capturedConfig : held.workspaceConfig
+      if (resolve !== undefined && held === undefined) {
         let resolved: Awaited<ReturnType<typeof resolve>>
         try {
           resolved = await resolve(request, meta)
@@ -264,9 +275,19 @@ export function createAttemptContextPort(options: AttemptContextOptions = {}): A
             meta,
           )
         }
-        if (!resolved.ok) return fail(resolved.error, meta)
-        route = resolved.value.route
-        workspaceConfig = resolved.value.workspaceConfig
+        if (resolved?.ok === false) return fail(resolved.error, meta)
+        const value = resolved?.ok === true ? resolved.value : undefined
+        if (value === null || typeof value !== 'object' || value.route === null || typeof value.route !== 'object'
+          || value.workspaceConfig === null || typeof value.workspaceConfig !== 'object') {
+          return refuse(
+            'CONTRACT_MISMATCH',
+            `dsh-mywork: the resolver of attempt "${attemptId}" answered no route and configuration`,
+            { attemptId },
+            meta,
+          )
+        }
+        route = value.route
+        workspaceConfig = value.workspaceConfig
       }
 
       // The route is the deployment's, and there is no default: §21.6 derives the
@@ -354,7 +375,7 @@ export function createAttemptContextPort(options: AttemptContextOptions = {}): A
             request: { scopes: [{ kind: 'workspace', id: workspaceId }] },
             nowMs: at,
           }))
-        decision = Object.freeze({ at, discovery: answered })
+        decision = Object.freeze({ at, discovery: answered, route, workspaceConfig })
         pinned.set(attemptId, decision)
         // Dropped rather than grown: an attempt materialized long ago and never asked
         // about again must not hold a record for the life of the process.

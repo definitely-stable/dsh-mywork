@@ -81,6 +81,7 @@ async function harness() {
   const source = controller.createWorkspaceConfigSource(() => (open ? state.store : undefined))
   const h = {
     state,
+    source,
     port: catalog(),
     agents: [agent()],
     attempts: new Map([['attempt-1', 'Neo-1'], ['attempt-2', 'Neo-1']]),
@@ -133,9 +134,18 @@ test('T05-A C2: every missing input is a named refusal, never a guessed route or
     assert.equal(refused(await h.resolver.resolve(request(), meta('r-b')), 'CONTRACT_MISMATCH').details.agentId, 'Ghost-1')
     h.attempts.set('attempt-1', 'Neo-1')
 
-    // A blueprint declared after the admission is not the route of this attempt.
+    // A blueprint declared after the launch is not the route of this attempt.
     const stale = refused(await h.resolver.resolve(request({ frozen: { role: 4, 'agent-blueprint': 2 } }), meta('r-c')), 'STALE_REVISION')
     assert.deepEqual([stale.details.expected, stale.details.actual], [2, 3])
+    // An attempt that froze no blueprint is not routed against the one declared now,
+    // and a missing catalog does not hide that.
+    const catalogPort = h.port
+    h.port = undefined
+    for (const frozen of [{ role: 4 }, { role: 4, 'agent-blueprint': 'three' }]) {
+      const unfrozen = refused(await h.resolver.resolve(request({ frozen }), meta('r-c2')), 'CONTRACT_MISMATCH')
+      assert.deepEqual(unfrozen.details.missing, ['agent-blueprint'])
+    }
+    h.port = catalogPort
 
     h.agents = undefined
     assert.equal(refused(await h.resolver.resolve(request(), meta('r-d')), 'ADAPTER_UNAVAILABLE').details.reason, 'agents-unavailable')
@@ -148,6 +158,17 @@ test('T05-A C2: every missing input is a named refusal, never a guessed route or
     const unserved = refused(await h.resolver.resolve(request(), meta('r-f')), 'CAPABILITY_UNSUPPORTED')
     assert.equal(unserved.details.blueprintId, 'bp-worker')
     assert.equal(unserved.details.evaluations.length, 2, 'the whole walk is reported, not only that nothing was chosen')
+    assert.deepEqual(
+      unserved.details.evaluations.map(evaluation => [evaluation.candidate, evaluation.role, evaluation.outcome]),
+      [['opencode-go/deepseek-v4.1-flash', 'preferred', 'refused'], ['glm/air', 'fallback', 'refused']],
+      'each candidate keeps its role and outcome',
+    )
+    // Escalation stays off: a policy that only escalates selects nothing.
+    h.agents = [agent({ blueprint: { id: 'bp-worker', revision: 3, modelPolicy: { preferred: 'glm/missing', fallback: [], escalation: ['opencode-go/deepseek-v4.1-flash'] } } })]
+    h.port = port
+    const escalated = refused(await h.resolver.resolve(request(), meta('r-f2')), 'CAPABILITY_UNSUPPORTED')
+    assert.ok(escalated.details.evaluations.every(evaluation => evaluation.outcome !== 'selected'), 'no escalation candidate is selected')
+    h.agents = [agent()]
     h.port = port
 
     h.closeStore()
@@ -175,17 +196,61 @@ test('T05-A C2: a port that resolves per request freezes the layer revision curr
     const second = value(await port.materialize(request({ attemptId: 'attempt-2' }), meta('mat-2')))
     assert.equal(second.revisions.workflow, 2)
 
+    // The same attempt again is the same decision: the layer declared since, a
+    // vanished attempt row and a closed store do not give it a second fingerprint.
+    const again = value(await port.materialize(request(), meta('mat-1b')))
+    assert.equal(again.revisions.workflow, 1)
+    assert.equal(again.revision, first.revision)
+    h.attempts.delete('attempt-1')
+    assert.equal(value(await port.materialize(request(), meta('mat-1c'))).revision, first.revision)
+
     // The resolver's refusal is the attempt's, and a resolver that throws is contained.
-    h.attempts.delete('attempt-2')
-    assert.equal(refused(await port.materialize(request({ attemptId: 'attempt-2' }), meta('mat-3')), 'ADAPTER_UNAVAILABLE').details.reason, 'attempt-unavailable')
-    const route = value(await h.resolver.resolve(request(), meta('route-only'))).route
+    assert.equal(refused(await port.materialize(request({ attemptId: 'attempt-3' }), meta('mat-3')), 'ADAPTER_UNAVAILABLE').details.reason, 'attempt-unavailable')
+    const route = value(await h.resolver.resolve(request({ attemptId: 'attempt-2' }), meta('route-only'))).route
     const throwing = controller.createAttemptContextPort({ resolve: async () => { throw new Error('broke') }, clock: { now: () => 1 } })
     assert.match(refused(await throwing.materialize(request(), meta('mat-4')), 'ADAPTER_UNAVAILABLE').message, /broke/)
 
-    assert.throws(
-      () => controller.createAttemptContextPort({ resolve: () => undefined, route }),
-      /per request or holds them, not both/,
-    )
+    // A resolver that answers success without a value is refused, not dereferenced.
+    for (const answer of [{ ok: true }, { ok: true, value: { route } }, undefined]) {
+      const hollow = controller.createAttemptContextPort({ resolve: async () => answer, clock: { now: () => 1 } })
+      assert.equal(refused(await hollow.materialize(request(), meta('mat-5')), 'CONTRACT_MISMATCH').details.attemptId, 'attempt-1')
+    }
+
+    const resolved = value(await h.resolver.resolve(request({ attemptId: 'attempt-2' }), meta('both')))
+    for (const held of [{ route }, { workspaceConfig: resolved.workspaceConfig }]) {
+      assert.throws(
+        () => controller.createAttemptContextPort({ resolve: () => undefined, ...held }),
+        /per request or holds them, not both/,
+      )
+    }
+  } finally {
+    h.close()
+  }
+})
+
+test('T05-A C2: a dependency that throws is a typed refusal, never a rejected promise', async () => {
+  const h = await harness()
+  try {
+    const broken = name => controller.createAttemptContextResolver({
+      workspaceConfig: name === 'source' ? () => { throw new Error('source broke') }
+        : name === 'resolve' ? () => ({ resolve: () => { throw new Error('layers broke') } })
+          : () => h.source,
+      attemptAgent: name === 'attempt' ? () => { throw new Error('row broke') } : attemptId => h.attempts.get(attemptId),
+      agents: name === 'agents' ? async () => { throw new Error('team broke') } : async () => h.agents,
+      catalog: name === 'catalog' ? () => { throw new Error('catalog broke') } : () => h.port,
+    })
+    const expected = {
+      source: ['config-unavailable', /source broke/],
+      resolve: ['config-unavailable', /layers broke/],
+      attempt: ['attempt-unavailable', /row broke/],
+      agents: ['agents-unavailable', /team broke/],
+      catalog: ['catalog-unavailable', /catalog broke/],
+    }
+    for (const [name, [reason, message]] of Object.entries(expected)) {
+      const error = refused(await broken(name).resolve(request(), meta(`throw-${name}`)), 'ADAPTER_UNAVAILABLE')
+      assert.equal(error.details.reason, reason, name)
+      assert.match(error.message, message)
+    }
   } finally {
     h.close()
   }
@@ -200,6 +265,13 @@ test('T05-A C2: the composition root resolves an attempt from its own store, ide
     // No attempt row exists, so no identity and no route can be named.
     const missing = refused(await app.attemptContextResolver.resolve(request(), meta('app-1')), 'ADAPTER_UNAVAILABLE')
     assert.equal(missing.details.reason, 'attempt-unavailable')
+    // The attempt row names an identity nobody declared.
+    app.store.transaction(tx => tx.run(
+      `INSERT INTO attempt (attempt_id, task_id, workspace_id, agent_id, state, revision, fence, controller_epoch,
+         lease_expires_at, operation_id, created_at, settled_at)
+       VALUES ('attempt-1', 'T-1', 'W-1', 'Neo-1', 'leased', 1, 1, 1, 90000, 'op-attempt-1', 1000, NULL)`,
+    ))
+    assert.equal(refused(await app.attemptContextResolver.resolve(request(), meta('app-1b')), 'CONTRACT_MISMATCH').details.agentId, 'Neo-1')
     await app.stop()
     // A closed database is refused before anything else is read.
     assert.equal(

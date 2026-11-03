@@ -14,8 +14,12 @@
  * - **the route** is the one the attempt's identity runs on. The attempt row names
  *   the agent; the declared identity names the blueprint, and the blueprint's model
  *   policy is walked against the live catalog (`routeModel`). The blueprint must be
- *   the revision the attempt froze: a route read from a blueprint declared after the
- *   admission would measure the snapshot against a model the attempt never chose.
+ *   the revision the attempt froze at launch: a route read from a blueprint declared
+ *   since would measure the snapshot against a model the attempt never chose, and an
+ *   attempt that froze no blueprint revision is refused rather than routed against
+ *   whatever is declared now. The frozen set carries the revision and no blueprint
+ *   id, so a retargeted identity whose new blueprint happens to stand at the same
+ *   revision is not told apart (§35 freezes revisions, not ids).
  *
  * Every port is resolved on the call, never captured: the catalog adapter may mount
  * after the controller, and a store that closed must refuse rather than answer from
@@ -33,7 +37,7 @@ import {
   type Result,
   type SchedulerAgent,
 } from '@dsh-mywork/contracts'
-import { MyWorkError, fail, ok, routeModel } from '@dsh-mywork/core'
+import { MyWorkError, fail, isCounter, ok, routeModel } from '@dsh-mywork/core'
 import type { AttemptContextRequest } from '@dsh-mywork/execution'
 
 import type { WorkspaceConfigSource } from './config-layers.ts'
@@ -97,7 +101,7 @@ export function createAttemptContextResolver(deps: AttemptContextResolverDeps): 
     try {
       agentId = deps.attemptAgent(attemptId)
     } catch (error) {
-      return refusal('ADAPTER_UNAVAILABLE', `the attempt "${attemptId}" could not be read: ${describe(error)}`, { attemptId }, meta)
+      return refusal('ADAPTER_UNAVAILABLE', `the attempt "${attemptId}" could not be read: ${describe(error)}`, { attemptId, reason: 'attempt-unavailable' }, meta)
     }
     if (agentId === undefined) {
       return refusal('ADAPTER_UNAVAILABLE', `no attempt "${attemptId}" can be read, so its identity and route are unknown`, {
@@ -109,7 +113,7 @@ export function createAttemptContextResolver(deps: AttemptContextResolverDeps): 
     try {
       declared = await deps.agents()
     } catch (error) {
-      return refusal('ADAPTER_UNAVAILABLE', `the declared identities could not be read: ${describe(error)}`, { attemptId, agentId }, meta)
+      return refusal('ADAPTER_UNAVAILABLE', `the declared identities could not be read: ${describe(error)}`, { attemptId, agentId, reason: 'agents-unavailable' }, meta)
     }
     if (declared === undefined) {
       return refusal('ADAPTER_UNAVAILABLE', 'the declared identities cannot be read, so the route of an attempt is unknown', {
@@ -126,9 +130,16 @@ export function createAttemptContextResolver(deps: AttemptContextResolverDeps): 
       }, meta)
     }
     // The blueprint the attempt froze, not the one declared since: the route of a
-    // snapshot is the route of the configuration the admission chose.
-    const frozen = request.frozen['agent-blueprint']
-    if (frozen !== undefined && agent.blueprint.revision !== frozen) {
+    // snapshot is the route of the configuration the launch chose.
+    const frozen = request.frozen?.['agent-blueprint']
+    if (!isCounter(frozen)) {
+      return refusal('CONTRACT_MISMATCH', `attempt "${attemptId}" froze no usable agent-blueprint revision, so the blueprint it runs is unknown`, {
+        attemptId,
+        agentId,
+        missing: ['agent-blueprint'],
+      }, meta)
+    }
+    if (agent.blueprint.revision !== frozen) {
       return refusal('STALE_REVISION', `attempt "${attemptId}" froze blueprint revision ${frozen} of "${agent.blueprint.id}", and revision ${agent.blueprint.revision} is declared now`, {
         attemptId,
         agentId,
@@ -137,7 +148,12 @@ export function createAttemptContextResolver(deps: AttemptContextResolverDeps): 
         actual: agent.blueprint.revision,
       }, meta)
     }
-    const port = deps.catalog()
+    let port: ModelCatalogPort | undefined
+    try {
+      port = deps.catalog()
+    } catch (error) {
+      return refusal('ADAPTER_UNAVAILABLE', `the model catalog could not be resolved: ${describe(error)}`, { attemptId, reason: 'catalog-unavailable' }, meta)
+    }
     if (port === undefined) {
       return refusal('ADAPTER_UNAVAILABLE', 'no model catalog is mounted, so the route of an attempt cannot be selected', {
         attemptId,
@@ -158,7 +174,9 @@ export function createAttemptContextResolver(deps: AttemptContextResolverDeps): 
         attemptId,
         blueprintId: agent.blueprint.id,
         reason: decision.reason,
-        evaluations: decision.evaluations.map(evaluation => `${evaluation.candidate}: ${evaluation.outcome}${evaluation.reason === undefined ? '' : ` (${evaluation.reason})`}`),
+        // The whole walk, with the provider's own words: an operator reads why every
+        // candidate was unusable, not only that none was chosen (§29).
+        evaluations: decision.evaluations,
       }, meta)
     }
     return ok(decision.provenance, meta)
@@ -166,14 +184,31 @@ export function createAttemptContextResolver(deps: AttemptContextResolverDeps): 
 
   return Object.freeze({
     async resolve(request: AttemptContextRequest, meta: OperationMeta): Promise<Result<AttemptContextResolution>> {
-      const source = deps.workspaceConfig()
+      let source: WorkspaceConfigSource | undefined
+      try {
+        source = deps.workspaceConfig()
+      } catch (error) {
+        return refusal('ADAPTER_UNAVAILABLE', `the configuration source could not be resolved: ${describe(error)}`, {
+          workspaceId: request.workspaceId,
+          reason: 'config-unavailable',
+        }, meta)
+      }
       if (source === undefined) {
         return refusal('ADAPTER_UNAVAILABLE', 'no configuration source is composed, so the configuration of an attempt is unknown', {
           workspaceId: request.workspaceId,
           reason: 'config-unavailable',
         }, meta)
       }
-      const workspaceConfig = source.resolve(request.workspaceId, meta)
+      let workspaceConfig: Result<ResolvedWorkspaceConfig>
+      try {
+        workspaceConfig = source.resolve(request.workspaceId, meta)
+      } catch (error) {
+        return refusal('ADAPTER_UNAVAILABLE', `the configuration of workspace "${request.workspaceId}" could not be resolved: ${describe(error)}`, {
+          workspaceId: request.workspaceId,
+          attemptId: request.attemptId,
+          reason: 'config-unavailable',
+        }, meta)
+      }
       if (!workspaceConfig.ok) return workspaceConfig
       const route = await routeOf(request, meta)
       if (!route.ok) return route
