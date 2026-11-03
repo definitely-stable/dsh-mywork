@@ -71,6 +71,7 @@ test('a live row lacks only the isolation: the context port is composed per requ
   try {
     assert.match(row.lines, /scheduler not armed \(missing-seams\): isolation\n/, 'the row names the one seam it lacks')
     assert.doesNotMatch(row.lines, /missing-seams\): [^\n]*context/, 'the context seam is no longer missing')
+    assert.match(row.lines, /review path not composed \(missing-seams\): evidence, isolation\n/, 'no checkout, no evidence door')
   } finally {
     await row.dispose()
   }
@@ -84,6 +85,7 @@ test('a live row with isolation composes every seam and arms', async () => {
   try {
     assert.doesNotMatch(row.lines, /missing-seams/, 'nothing is missing from the launch')
     assert.match(row.lines, /scheduler armed at /)
+    assert.match(row.lines, /review path composed\n/, 'the checkout brings the evidence door with it')
   } finally {
     await row.dispose()
   }

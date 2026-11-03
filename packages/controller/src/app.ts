@@ -2299,6 +2299,13 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                     clock,
                     ...(diagnostics ? { diagnostics: true } : {}),
                   })
+              if (diagnostics) {
+                process.stderr.write(
+                  reviewPathMissingSeams.length === 0
+                    ? 'dsh-mywork: review path composed\n'
+                    : `dsh-mywork: review path not composed (missing-seams): ${reviewPathMissingSeams.join(', ')}\n`,
+                )
+              }
               // Step 9 (`R-81в`): the retry after a rejection. It exists only where the
               // review path does — a rejection is what registers the successor it runs —
               // and it is deliberately **not** routed through the §9 claim: a claim

@@ -59,6 +59,7 @@ import {
 import { createProductionIsolation, readAttemptIsolationConfig } from './attempt-isolation.ts'
 import { createAttemptContextPort } from './attempt-context.ts'
 import { resolvedTokenMeter } from './budget-meter.ts'
+import { createProductionReviewEvidence } from './review-evidence.ts'
 import { createAttemptRunCheckpointStore, createAttemptRunPort, type AttemptRunCheckpointStore } from './attempt-run.ts'
 import { createMyWorkApplication } from './app.ts'
 import { createBoardCommandService, type BoardCommandService } from './board-commands.ts'
@@ -363,6 +364,12 @@ export {
   type ProductionIsolation,
   type ProductionIsolationDeps,
 } from './attempt-isolation.ts'
+/** The production evidence door of the review path (§19, §32, T05-A). */
+export {
+  REVIEW_DIFF_CONTENT_TYPE,
+  createProductionReviewEvidence,
+  type ProductionReviewEvidenceDeps,
+} from './review-evidence.ts'
 /** The production attempt runtime: one `AttemptRunPort` over the platform's agent runtime. */
 export {
   ATTEMPT_RUN_POLL_MS,
@@ -812,6 +819,17 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     // reloaded `tokenMeter` plugin is the one that measures.
     tokenMeter: resolvedTokenMeter(() => ctx.get('tokenMeter')),
     ...(isolation === undefined ? {} : { attemptIsolation: isolation.isolation, gateHeadReader: isolation.readHead }),
+    // The review path's evidence door: the run's own references, and the diff
+    // read from the attempt's checkout. It exists only where the checkout does.
+    ...(isolation === undefined
+      ? {}
+      : {
+          reviewEvidence: createProductionReviewEvidence({
+            isolation: isolation.isolation,
+            readHead: isolation.readHead,
+            artifacts: () => app.evidence?.artifacts,
+          }),
+        }),
     ...(declaredGates === undefined ? {} : { gatePolicies: declaredGates.value }),
     // This row *is* the embedded deployment: it lives inside the DSH host
     // process, so unloading the row stops the controller with it. A resident
