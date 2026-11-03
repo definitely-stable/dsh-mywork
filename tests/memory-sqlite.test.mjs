@@ -207,4 +207,55 @@ test('T06-B: a store that cannot answer is an outage, never an empty memory', as
   await assert.rejects(provider.recall({ scopes: [WORKSPACE] }), error => error.code === 'ADAPTER_UNAVAILABLE')
   await assert.rejects(provider.resolve(written.id), error => error.code === 'ADAPTER_UNAVAILABLE')
   assert.throws(() => provider.nextId(), error => error.code === 'ADAPTER_UNAVAILABLE')
+  await assert.rejects(provider.retain({ record: written, mode: 'create' }), error => error.code === 'ADAPTER_UNAVAILABLE')
+  await assert.rejects(provider.reflect({ scope: WORKSPACE, nowMs: NOW }), error => error.code === 'ADAPTER_UNAVAILABLE')
+  await assert.rejects(provider.recall({ scopes: [], ids: [] }), error => error.code === 'ADAPTER_UNAVAILABLE')
+  assert.throws(() => provider.revisions.revisionOf(written.fingerprint), error => error.code === 'ADAPTER_UNAVAILABLE')
+  assert.throws(() => provider.revisions.size(), error => error.code === 'ADAPTER_UNAVAILABLE')
+})
+
+test('T06-B: a store without the memory schema is an outage even when nothing is asked for', async () => {
+  const bare = await storage.openStore({ path: `${tempDir()}/bare.sqlite`, migrations: controller.MYWORK_DATABASE_MIGRATIONS })
+  try {
+    const provider = memoryNative.createSqliteMemoryProvider({ store: bare })
+    await assert.rejects(provider.recall({ scopes: [], ids: [] }), error => error.code === 'ADAPTER_UNAVAILABLE')
+  } finally {
+    bare.close()
+  }
+})
+
+test('T06-B: health reports a store that lost any one of the memory tables', async () => {
+  for (const table of [memoryNative.MEMORY_SEQUENCE_TABLE, memoryNative.MEMORY_REVISION_TABLE]) {
+    const state = await openState(tempDir())
+    try {
+      const provider = memoryNative.createSqliteMemoryProvider({ store: state.store })
+      assert.equal((await provider.health()).available, true)
+      state.store.transaction(tx => tx.exec(`DROP TABLE ${table}`))
+      const health = await provider.health()
+      assert.equal(health.available, false, table)
+      assert.equal(health.reason, 'store-unavailable')
+    } finally {
+      state.close()
+    }
+  }
+})
+
+test('T06-B: a row whose document is not a record of its id is refused by every read, never returned', async () => {
+  for (const document of ['null', '{}', '{"id":"mem-native-sqlite-1"}', 'other-id']) {
+    const state = await openState(tempDir())
+    try {
+      const provider = memoryNative.createSqliteMemoryProvider({ store: state.store })
+      const written = await retain(fabricOver(provider))
+      const stored = document === 'other-id' ? JSON.stringify({ ...written, id: 'mem-native-sqlite-9' }) : document
+      state.store.transaction(tx => tx.run('UPDATE memory_record SET document = ? WHERE memory_id = ?', stored, written.id))
+      const mismatch = error => error.code === 'CONTRACT_MISMATCH'
+      await assert.rejects(provider.resolve(written.id), mismatch, document)
+      await assert.rejects(provider.recall({ scopes: [WORKSPACE] }), mismatch, document)
+      await assert.rejects(provider.recall({ ids: [written.id] }), mismatch, document)
+      await assert.rejects(provider.reflect({ scope: WORKSPACE, nowMs: NOW }), mismatch, document)
+      await assert.rejects(provider.retain({ record: written, mode: 'create' }), mismatch, document)
+    } finally {
+      state.close()
+    }
+  }
 })
