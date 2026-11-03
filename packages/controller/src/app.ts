@@ -100,6 +100,7 @@ import {
   type ControllerLifecycleInfo,
   type ControllerStores,
 } from '@dsh-mywork/lease'
+import { MEMORY_ALLOCATION_KEY, MEMORY_SCHEMA_NAME, createMemoryRecordMigration } from '@dsh-mywork/memory-native'
 import {
   PLAN_MUTATION_MIGRATIONS,
   createPlanStore,
@@ -321,6 +322,14 @@ const ALLOCATED_MIGRATIONS: readonly {
     key: HUMAN_DECISION_ALLOCATION_KEY,
     journalName: HUMAN_DECISION_SCHEMA_NAME,
     create: (version: number) => createHumanDecisionMigration(version),
+  }),
+  // The durable memory provider's tables (§23.8, T06). The DDL belongs to
+  // `memory-native`; the number comes from this book, after every schema the
+  // build already numbered.
+  Object.freeze({
+    key: MEMORY_ALLOCATION_KEY,
+    journalName: MEMORY_SCHEMA_NAME,
+    create: (version: number) => createMemoryRecordMigration(version),
   }),
 ])
 

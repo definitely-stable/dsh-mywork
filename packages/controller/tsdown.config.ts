@@ -37,6 +37,9 @@ export default defineConfig({
       // has to be inlined for the same reason.
       '@dsh-mywork/gate-runner',
       '@dsh-mywork/lease',
+      // The durable memory schema is allocated here (T06), so the provider
+      // package is a runtime import of this bundle like the others.
+      '@dsh-mywork/memory-native',
       '@dsh-mywork/planner',
       '@dsh-mywork/scheduler',
       '@dsh-mywork/storage',

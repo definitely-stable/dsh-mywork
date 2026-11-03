@@ -1,11 +1,14 @@
 /**
  * Native Memory (architecture §23.8, §45).
  *
- * Two §23.8 providers:
+ * Three §23.8 providers:
  *
  * - {@link createNativeMemoryProvider} — the process-local store MyWork keeps
  *   its own retained memory in, and the reference implementation the fabric's
  *   acceptance checks run against.
+ * - {@link createSqliteMemoryProvider} — the same semantics over MyWork's SQLite
+ *   store, for memory that has to outlive the process; its schema is
+ *   {@link createMemoryRecordMigration}, numbered by the controller's allocator.
  * - {@link createDisabledMemoryProvider} — the provider that keeps nothing, so a
  *   deployment can *name* a scope that has no memory backend instead of leaving
  *   it unrouted.
@@ -22,6 +25,21 @@ export {
   type NativeMemoryOptions,
   type NativeMemoryProvider,
 } from './native.ts'
+export {
+  DEFAULT_SQLITE_PROVIDER,
+  createSqliteMemoryProvider,
+  type SqliteMemoryOptions,
+  type SqliteMemoryProvider,
+} from './store-provider.ts'
+export {
+  MEMORY_ALLOCATION_KEY,
+  MEMORY_RECORD_FORMAT,
+  MEMORY_RECORD_TABLE,
+  MEMORY_REVISION_TABLE,
+  MEMORY_SCHEMA_NAME,
+  MEMORY_SEQUENCE_TABLE,
+  createMemoryRecordMigration,
+} from './schema.ts'
 export {
   DEFAULT_DISABLED_PROVIDER,
   DISABLED_MEMORY_REASON,

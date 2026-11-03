@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Native Memory provider (§23.8): the in-process MemoryProviderPort implementation, plus the Disabled provider that fails closed",
+  "description": "Native Memory providers (§23.8): the in-process and the SQLite MemoryProviderPort implementations, plus the Disabled provider that fails closed",
   "license": "MIT",
   "main": "./lib/index.js",
   "types": "./lib/index.d.ts",
@@ -23,6 +23,7 @@
   },
   "devDependencies": {
     "@dsh-mywork/contracts": "workspace:*",
-    "@dsh-mywork/core": "workspace:*"
+    "@dsh-mywork/core": "workspace:*",
+    "@dsh-mywork/storage": "workspace:*"
   }
 }

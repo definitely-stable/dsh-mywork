@@ -824,10 +824,12 @@ const INFRA_PACKAGES = [
     expected: ['@dsh-mywork/contracts'],
   },
   {
+    // The SQLite provider (T06) works inside MyWork's store, so it names the
+    // store's transaction port — by type only; the store itself is handed in.
     key: 'memory-native',
     sources: memoryNativeSources,
     min: 3,
-    allowed: ['@dsh-mywork/contracts', '@dsh-mywork/core'],
+    allowed: ['@dsh-mywork/contracts', '@dsh-mywork/core', '@dsh-mywork/storage'],
     expected: ['@dsh-mywork/contracts'],
   },
   {

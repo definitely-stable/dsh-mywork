@@ -34,6 +34,7 @@
       "@dsh-mywork/lease": ["./packages/lease/src/index.ts"],
       "@dsh-mywork/execution": ["./packages/execution/src/index.ts"],
       "@dsh-mywork/planner": ["./packages/planner/src/index.ts"],
+      "@dsh-mywork/memory-native": ["./packages/memory-native/src/index.ts"],
       "@dsh-mywork/scheduler": ["./packages/scheduler/src/index.ts"],
       "@dsh-mywork/adapter-sdk": ["./packages/adapter-sdk/src/index.ts"],
       "@dsh-mywork/adapter-sdk/testing": ["./packages/adapter-sdk/src/testing.ts"],

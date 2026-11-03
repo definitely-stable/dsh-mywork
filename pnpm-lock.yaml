@@ -225,6 +225,9 @@ importers:
       '@dsh-mywork/lease':
         specifier: workspace:*
         version: link:../lease
+      '@dsh-mywork/memory-native':
+        specifier: workspace:*
+        version: link:../memory-native
       '@dsh-mywork/planner':
         specifier: workspace:*
         version: link:../planner
@@ -291,6 +294,9 @@ importers:
       '@dsh-mywork/core':
         specifier: workspace:*
         version: link:../core
+      '@dsh-mywork/storage':
+        specifier: workspace:*
+        version: link:../storage
 
   packages/planner:
     devDependencies:
