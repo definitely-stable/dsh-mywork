@@ -58,6 +58,7 @@ import {
 } from './dsh-session.ts'
 import { createProductionIsolation, readAttemptIsolationConfig } from './attempt-isolation.ts'
 import { createAttemptContextPort } from './attempt-context.ts'
+import { resolvedTokenMeter } from './budget-meter.ts'
 import { createAttemptRunCheckpointStore, createAttemptRunPort, type AttemptRunCheckpointStore } from './attempt-run.ts'
 import { createMyWorkApplication } from './app.ts'
 import { createBoardCommandService, type BoardCommandService } from './board-commands.ts'
@@ -463,6 +464,7 @@ export {
 export {
   bridgeMeasurement,
   createBudgetMeter,
+  resolvedTokenMeter,
   type BudgetMeter,
   type BudgetMeterPricing,
   type MeasuredCharge,
@@ -806,6 +808,9 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     diagnostics: resolved.diagnostics,
     ...(liveRun === undefined ? {} : { attemptRun: liveRun }),
     ...(liveContext === undefined ? {} : { attemptContext: liveContext }),
+    // D05: the platform's token meter, asked for on every measurement so a
+    // reloaded `tokenMeter` plugin is the one that measures.
+    tokenMeter: resolvedTokenMeter(() => ctx.get('tokenMeter')),
     ...(isolation === undefined ? {} : { attemptIsolation: isolation.isolation, gateHeadReader: isolation.readHead }),
     ...(declaredGates === undefined ? {} : { gatePolicies: declaredGates.value }),
     // This row *is* the embedded deployment: it lives inside the DSH host

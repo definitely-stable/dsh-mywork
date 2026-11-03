@@ -153,6 +153,32 @@ export interface BudgetMeter {
 }
 
 /**
+ * A token meter resolved on every call (plan 24 T05-A).
+ *
+ * The platform's `tokenMeter` service is a plugin of its own and may load, unload
+ * or reload after the controller row mounted, so a port captured at mount would
+ * measure through a disposed service or never see one that arrived later. This
+ * port asks for the service on each `measure`, and a call made while none is
+ * provided throws instead of answering a reading nobody took.
+ * @param resolve - the current service, or `undefined` when none is provided.
+ * @returns the port.
+ */
+export function resolvedTokenMeter(resolve: () => unknown): TokenMeterPort {
+  if (typeof resolve !== 'function') {
+    throw new TypeError('dsh-mywork: a resolved token meter needs a resolver')
+  }
+  return Object.freeze({
+    measure(session: unknown, requestHeader?: unknown): TokenMeasurement {
+      const meter = resolve()
+      if (meter === null || typeof meter !== 'object' || typeof (meter as TokenMeterPort).measure !== 'function') {
+        throw new Error('dsh-mywork: no token meter is provided right now, so the session cannot be measured')
+      }
+      return (meter as TokenMeterPort).measure(session, requestHeader)
+    },
+  })
+}
+
+/**
  * Bind a platform token meter as the controller's budget meter.
  * @param tokenMeter - the platform service, or a fake with the same `measure`.
  * @returns the bound meter; it keeps no state and holds no counters.

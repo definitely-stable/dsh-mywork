@@ -486,7 +486,9 @@ export interface MyWorkApplicationOptions {
    * without the `tokenMeter` service still composes — and then no live session
    * can be measured, which this root reports through
    * {@link MyWorkApplication.budgetMeter} instead of replacing the meter with a
-   * counter of its own.
+   * counter of its own. The DSH row always supplies one, resolved per call
+   * (`resolvedTokenMeter`), whose `measure` throws while the platform
+   * provides no service.
    */
   readonly tokenMeter?: TokenMeterPort
   /**
@@ -879,7 +881,7 @@ export interface MyWorkApplication {
   /**
    * The §53 charge bridge over the injected token meter (F-51, D05).
    *
-   * `undefined` when the deployment mounted no `tokenMeter`: every token number
+   * `undefined` when the composition supplied no `tokenMeter` port: every token number
    * MyWork charges has to come from a real measurement, so an absent meter is
    * reported rather than papered over with a number this root would have to
    * invent. Every reading it returns comes from `measure()` on that call.

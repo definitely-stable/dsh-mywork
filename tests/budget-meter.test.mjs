@@ -145,3 +145,22 @@ test('the bridge counts nothing: every number is the meter reading taken on that
     /describes "opencode-go\/deepseek-v4.1-flash"/,
   )
 })
+
+test('a resolved token meter asks for the service on every call and refuses while none is provided', () => {
+  let service
+  const port = controller.resolvedTokenMeter(() => service)
+  const meter = controller.createBudgetMeter(port)
+  assert.throws(() => meter.chargeFor({ id: 's-1' }, { route }), /no token meter is provided/, 'no reading is invented')
+
+  // The service arrives after the port was built, then is replaced by a reload.
+  const sessions = []
+  service = { measure: session => (sessions.push(session.id), usageMeasurement()) }
+  assert.deepEqual(meter.chargeFor({ id: 's-1' }, { route, rate }).tokens, { kind: 'known', value: 1_500 })
+  service = { measure: () => usageMeasurement({ totalTokens: 2_000, baseline: { kind: 'estimated', tokens: 2_000 } }) }
+  assert.deepEqual(meter.chargeFor({ id: 's-2' }, { route }).tokens, { kind: 'known', value: 2_000 }, 'the reloaded service measures')
+  assert.deepEqual(sessions, ['s-1'])
+
+  service = undefined
+  assert.throws(() => meter.chargeFor({ id: 's-3' }, { route }), /no token meter is provided/, 'an unloaded service is not the last one')
+  assert.throws(() => controller.resolvedTokenMeter(undefined), TypeError)
+})
