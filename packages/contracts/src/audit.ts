@@ -62,6 +62,8 @@ export type AuditEventType =
   | 'claim.recorded'
   /** A claim saga was settled after an interruption, by recovery or revocation (§9, §49). */
   | 'claim.recovered'
+  /** A workspace or an agent was declared through the declaration writer (T05-A). */
+  | 'team.declared'
 
 /** Every audit event type, in the order §34 lists them. */
 export const AUDIT_EVENT_TYPES: readonly AuditEventType[] = Object.freeze([
@@ -82,6 +84,7 @@ export const AUDIT_EVENT_TYPES: readonly AuditEventType[] = Object.freeze([
   'plan.mutation.recovered',
   'claim.recorded',
   'claim.recovered',
+  'team.declared',
 ])
 
 /**

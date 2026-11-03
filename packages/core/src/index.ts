@@ -262,6 +262,12 @@ export {
   type RoleStrategyLearning,
 } from './team.ts'
 export {
+  declaredModelRoutes,
+  validateAgentDeclaration,
+  validateDeclarationCommand,
+  validateWorkspaceDeclaration,
+} from './team-declaration.ts'
+export {
   canonicalForm,
   createConfigRevisionRegistry,
   resolveNamespaces,

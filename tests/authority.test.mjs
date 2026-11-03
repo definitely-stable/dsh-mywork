@@ -40,6 +40,8 @@ const EXPECTED_OWNERS = {
   'skills.registry': ['skill-registry'],
   'registry.revisions': ['mywork-registry'],
   'audit.log': ['mywork-audit'],
+  'team.workspace': ['mywork-db'],
+  'team.roster': ['mywork-db'],
 }
 
 /**

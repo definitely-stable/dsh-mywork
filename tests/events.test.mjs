@@ -66,6 +66,8 @@ const DECLARED_BUT_NOT_YET_PRODUCED = [
   'claim.completed',
   'claim.recovered',
   'attempt.lease.revoked',
+  // Written by the controller's declaration writer (T05-A) with its audit entry.
+  'team.declared',
 ]
 
 test('every declared event type is produced by the domain', () => {

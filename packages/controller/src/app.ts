@@ -41,6 +41,7 @@ import {
   type AttemptRunPort,
   type ClockPort,
   type GatePolicy,
+  type ModelCatalogPort,
   type OperationMeta,
   type Result,
   type TaskGraphPort,
@@ -190,6 +191,12 @@ import {
   type IntegrationStats,
 } from './integration.ts'
 import { createTeamStateStore, type TeamStateStore } from './team-state.ts'
+import { createTeamDeclarationWriter, type TeamDeclarationWriter } from './team-declarations.ts'
+import {
+  TEAM_DECLARATION_ALLOCATION_KEY,
+  TEAM_DECLARATION_SCHEMA_NAME,
+  createTeamDeclarationMigration,
+} from './team-declaration-schema.ts'
 import {
   TEAM_STATE_ALLOCATION_KEY,
   TEAM_STATE_SCHEMA_NAME,
@@ -348,6 +355,12 @@ const ALLOCATED_MIGRATIONS: readonly {
     key: RUNTIME_BINDING_WAIT_SCHEMA_NAME,
     journalName: RUNTIME_BINDING_WAIT_SCHEMA_NAME,
     create: (version: number) => createRuntimeBindingWaitMigration(version),
+  }),
+  // The revision history of team declarations (T05-A, R-55). Newest, so last.
+  Object.freeze({
+    key: TEAM_DECLARATION_ALLOCATION_KEY,
+    journalName: TEAM_DECLARATION_SCHEMA_NAME,
+    create: (version: number) => createTeamDeclarationMigration(version),
   }),
 ])
 
@@ -815,6 +828,12 @@ export interface MyWorkApplication {
    * lead, because the binding store it reads does not exist yet.
    */
   readonly instances: InstanceSchedulerSource | undefined
+  /**
+   * The declaration writer (T05-A, R-55): the one way the workspaces and the
+   * roster the scheduler reads are written. `undefined` while this controller
+   * does not lead, because the store it writes does not exist yet.
+   */
+  readonly declarations: TeamDeclarationWriter | undefined
   /** Last-observed model catalog; refresh performs I/O, read is snapshot-only. */
   readonly catalog: CatalogObservation
   /**
@@ -1120,6 +1139,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   let integration: IntegrationComposition | undefined
   let teamState: TeamStateStore | undefined
   let instanceBindings: InstanceBindingStore | undefined
+  let declarations: TeamDeclarationWriter | undefined
   let scheduler: Scheduler | undefined
   let arming: SchedulerArming | undefined
   let planStore: PlanStore | undefined
@@ -1796,6 +1816,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     integration = undefined
     teamState = undefined
     instanceBindings = undefined
+    declarations = undefined
     scheduler = undefined
     arming = undefined
     planStore = undefined
@@ -1893,6 +1914,9 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
       return instanceBindings
     },
     instances: composedInstanceSource,
+    get declarations(): TeamDeclarationWriter | undefined {
+      return declarations
+    },
     catalog,
     get budgetMeter() {
       return budgetMeter
@@ -2233,6 +2257,18 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
               // rebuilt on every open and dropped again in `clearComposition`,
               // because a closed database must never read as "no instances run".
               instanceBindings = createInstanceBindingStore(controller, { clock })
+              // The declarations are written through the same handle, under the
+              // epoch of this leadership, and the models a role names are checked
+              // against the catalog the deployment mounted, resolved per call.
+              declarations = createTeamDeclarationWriter({
+                store: controller,
+                clock,
+                currentEpoch: () => runtime?.info().epoch,
+                catalog: () => {
+                  const resolved = adapters?.resolve<ModelCatalogPort>('model-catalog')
+                  return resolved?.ok === true ? resolved.adapter : undefined
+                },
+              })
               up.set('evidence', subsystem('evidence', () => undefined))
               return controller
             },

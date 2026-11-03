@@ -79,7 +79,11 @@ async function open(dir, select) {
   return { store, full, close: () => { store.close(); book.close() } }
 }
 
-const WAIT_MIGRATIONS = new Set(['attempt-waiting-human', 'runtime-binding-waiting-human'])
+/** The database as the build before T07-B left it: every migration numbered before the first rebuild. */
+function beforeWait(full) {
+  const first = full.find(migration => migration.name === 'attempt-waiting-human').version
+  return full.filter(migration => migration.version < first)
+}
 
 /** Every row of a table, in key order, as plain objects. */
 function rows(store, table, key) {
@@ -88,8 +92,8 @@ function rows(store, table, key) {
 
 test('T07-B: a deployed database is rebuilt in place — rows, children, indexes and keys survive', async () => {
   const dir = tempDir()
-  // The database as the previous build left it: everything but the two rebuilds.
-  let db = await open(dir, full => full.filter(migration => !WAIT_MIGRATIONS.has(migration.name)))
+  // The database as the previous build left it: everything numbered before the two rebuilds.
+  let db = await open(dir, beforeWait)
   try {
     db.store.transaction(tx => {
       const insert = (id, task, state, settled) => tx.run(
@@ -117,7 +121,7 @@ test('T07-B: a deployed database is rebuilt in place — rows, children, indexes
     db.close()
   }
   const before = { attempt: null, worktree: null, binding: null }
-  db = await open(dir, full => full.filter(migration => !WAIT_MIGRATIONS.has(migration.name)))
+  db = await open(dir, beforeWait)
   before.attempt = rows(db.store, 'attempt', 'attempt_id')
   before.worktree = rows(db.store, 'attempt_worktree', 'attempt_id')
   before.binding = rows(db.store, 'runtime_binding', 'session_id')

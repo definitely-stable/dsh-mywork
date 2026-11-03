@@ -506,6 +506,18 @@ export {
   createRuntimeBindingWaitMigration,
 } from './human-wait-schema.ts'
 export {
+  TEAM_DECLARATION_ALLOCATION_KEY,
+  TEAM_DECLARATION_SCHEMA_NAME,
+  TEAM_DECLARATION_TABLE,
+  createTeamDeclarationMigration,
+} from './team-declaration-schema.ts'
+export {
+  TEAM_ROSTER_AUDIT_SCOPE,
+  createTeamDeclarationWriter,
+  type TeamDeclarationWriter,
+  type TeamDeclarationWriterOptions,
+} from './team-declarations.ts'
+export {
   createHumanDecisionStore,
   type HumanDecisionAnswerSite,
   type HumanDecisionStore,

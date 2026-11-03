@@ -550,7 +550,7 @@ const UNKNOWN_AMOUNT_FIELDS: readonly string[] = Object.freeze(['kind', 'reason'
 const BUDGET_SCOPES: readonly BudgetScope[] = Object.freeze([...new Set(Object.values(BUDGET_LIMIT_SCOPES))])
 
 /** One declared workspace, read whole. */
-function workspaceFromRow(row: SqlRow): SchedulerWorkspaceState {
+export function workspaceFromRow(row: SqlRow): SchedulerWorkspaceState {
   const at = rowRef('workspaces', row.workspace_id)
   const workspaceId = requireText(row.workspace_id, at, 'workspace_id')
   const agentIds = optionalDocument(row.agent_ids, at, 'agent_ids', requireTextList)
@@ -838,7 +838,7 @@ function agentBlueprint(value: unknown, at: RowRef): AgentBlueprint {
  * never resolved (§13.4), and the row is refused instead of being read with
  * either half.
  */
-function agentFromRow(row: SqlRow): SchedulerAgent {
+export function agentFromRow(row: SqlRow): SchedulerAgent {
   const at = rowRef('agents', row.agent_id)
   const agentId = requireText(row.agent_id, at, 'agent_id')
   const identity = agentIdentity(row.identity, at, agentId)

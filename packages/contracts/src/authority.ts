@@ -77,6 +77,10 @@ export type AuthorityDomain =
   | 'registry.revisions'
   /** Audit. */
   | 'audit.log'
+  /** Workspace declarations: root, policy, pools, limits (T05-A, R-55). */
+  | 'team.workspace'
+  /** The roster: durable identities with the role and blueprint each resolved (T05-A, R-55). */
+  | 'team.roster'
 
 /** One row of the matrix. */
 export interface AuthorityRow {
@@ -127,6 +131,11 @@ export const AUTHORITY_MATRIX: Readonly<Record<AuthorityDomain, AuthorityRow>> =
   'skills.registry': { domain: 'skills.registry', owners: ['skill-registry'], projection: false },
   'registry.revisions': { domain: 'registry.revisions', owners: ['mywork-registry'], projection: false },
   'audit.log': { domain: 'audit.log', owners: ['mywork-audit'], projection: false },
+  // R-55: the declarations live in MyWork DB, written only through the validated
+  // declaration writer; the controller stays the storage owner until a second
+  // independent consumer or backend of the declarations appears.
+  'team.workspace': { domain: 'team.workspace', owners: ['mywork-db'], projection: false },
+  'team.roster': { domain: 'team.roster', owners: ['mywork-db'], projection: false },
 })
 
 /** Every domain, in matrix order. */

@@ -58,6 +58,8 @@ export type MyWorkEventType =
   | 'claim.recovered'
   /** A lease was taken away from an attempt: revocation or a newer fence (§17, §49). */
   | 'attempt.lease.revoked'
+  /** A workspace or an agent was declared at a new revision (T05-A). */
+  | 'team.declared'
 
 /** Every event type, so consumers and the outbox can enumerate them. */
 export const MYWORK_EVENT_TYPES: readonly MyWorkEventType[] = Object.freeze([
@@ -84,6 +86,7 @@ export const MYWORK_EVENT_TYPES: readonly MyWorkEventType[] = Object.freeze([
   'claim.completed',
   'claim.recovered',
   'attempt.lease.revoked',
+  'team.declared',
 ])
 
 /**

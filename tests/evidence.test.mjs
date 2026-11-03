@@ -458,7 +458,7 @@ test('every §34 event type is accepted and an unknown one is refused', async ()
   // path writes (gate.decided, plan.mutation.applied, plan.mutation.recovered)
   // and the two the claim saga writes (claim.recorded, claim.recovered), and the
   // human decision's gate.asked (ADR-034).
-  assert.equal(contracts.AUDIT_EVENT_TYPES.length, 17)
+  assert.equal(contracts.AUDIT_EVENT_TYPES.length, 18)
   for (const [index, type] of contracts.AUDIT_EVENT_TYPES.entries()) {
     audit.append(auditEntry({ auditId: `au-${index}`, type }))
   }
