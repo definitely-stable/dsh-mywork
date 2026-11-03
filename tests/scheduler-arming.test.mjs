@@ -237,6 +237,55 @@ test('an incomplete observation is not armed: no start, no refresh, no timer', a
   )
 })
 
+test('a partial attempt launch is not armed: no start, no refresh, the seams named', async () => {
+  const clock = new adapterTesting.FakeClock(NOW)
+  const catalog = catalogDouble()
+  const state = projection(completeSources())
+  assert.deepEqual([...state.missingSources()], [], 'the observation is complete, so the seams are the only reason')
+
+  const scheduler = spiedScheduler(buildScheduler(state, clock))
+  const arming = controller.createSchedulerArming({
+    scheduler,
+    state,
+    catalog: catalog.observation,
+    bindings: () => undefined,
+    liveness: () => undefined,
+    missingSeams: () => ['isolation', 'context'],
+    clock,
+  })
+
+  const snap = await arming.arm()
+  assert.equal(snap.armed, false)
+  assert.equal(snap.reason, 'missing-seams')
+  assert.deepEqual([...snap.missingSeams], ['isolation', 'context'])
+  assert.match(snap.detail, /isolation, context/, 'the detail names every missing seam')
+  assert.equal(scheduler.calls.start, 0, 'the startup tick, which would admit, was never asked for')
+  assert.equal(catalog.calls.refresh, 0)
+  assert.equal(snap.runtime.ticks, 0)
+  assert.equal(clock.pendingSleeps, 0)
+
+  // A deployment with nothing missing — a full launch or no runtime at all — arms.
+  const whole = controller.createSchedulerArming({
+    scheduler: spiedScheduler(buildScheduler(state, clock)),
+    state,
+    catalog: catalogDouble().observation,
+    bindings: () => undefined,
+    liveness: () => undefined,
+    missingSeams: () => [],
+    clock,
+  })
+  const armed = await whole.arm()
+  assert.equal(armed.armed, true)
+  assert.deepEqual([...armed.missingSeams], [])
+  await whole.disarm('stopped')
+  assert.throws(
+    () => controller.createSchedulerArming({
+      scheduler, state, catalog: catalog.observation, bindings: () => undefined, liveness: () => undefined, missingSeams: ['context'], clock,
+    }),
+    TypeError,
+  )
+})
+
 test('a complete observation is armed: catalog first, then the startup tick', async () => {
   const clock = new adapterTesting.FakeClock(NOW)
   const events = []

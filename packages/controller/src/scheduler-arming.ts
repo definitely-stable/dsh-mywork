@@ -13,6 +13,12 @@
  *   loop made only of failures — the exact defect this step removes. So an
  *   incomplete observation is not armed at all: nothing is started, no timer is
  *   scheduled, and the reason is recorded.
+ * - **The second guard is `missingSeams()`.** A deployment that runs attempts
+ *   (it composed the paid runtime) but lacks another seam a launch needs would
+ *   turn every admitted decision into a claim and an attempt that nothing runs,
+ *   held until the §50 stall detector escalates it. A timer there produces
+ *   stranded work rather than failures, so it is not armed either, and the
+ *   missing seams are named.
  * - **The startup tick is a probe, not a condition.** `taskgraph` resolves
  *   lazily and may mount after this root, so a failing startup tick must not
  *   refuse the arming forever. It is counted as the first of a consecutive
@@ -47,7 +53,7 @@ import type { InstanceBindingStore } from './instance-binding.ts'
 import type { SchedulerStateProjection, SchedulerStateSourceName } from './scheduler-state.ts'
 
 /** Why a snapshot reports the arming as not armed. */
-export type SchedulerDisarmReason = 'incomplete-observation' | 'stopped'
+export type SchedulerDisarmReason = 'incomplete-observation' | 'missing-seams' | 'stopped'
 
 /** What the §16.2 safety reconcile has done so far (§38 observability). */
 export interface SchedulerSafetySnapshot {
@@ -75,6 +81,8 @@ export interface SchedulerArmingSnapshot {
   readonly detail?: string
   /** Required observation sources not composed right now, from the projection. */
   readonly missingSources: readonly SchedulerStateSourceName[]
+  /** Launch seams the deployment runs attempts without, in the order the launch reads them. */
+  readonly missingSeams: readonly string[]
   /** Message of a refused `catalog.refresh()`; the arming continues regardless. */
   readonly lastRefreshError?: string
   /** The runtime's own snapshot, mirrored without recomputation. */
@@ -100,6 +108,14 @@ export interface SchedulerArmingDeps {
   readonly bindings: () => InstanceBindingStore | undefined
   /** The platform's live agents, resolved per pass; absent means "cannot say". */
   readonly liveness: () => AgentLivenessPort | undefined
+  /**
+   * The seams an attempt launch needs and this deployment did not compose,
+   * asked on every `arm()`.
+   *
+   * Empty means either a complete launch or a deployment that runs no attempts
+   * at all (no runtime): both admit honestly. Absent reads as empty.
+   */
+  readonly missingSeams?: () => readonly string[]
   /** Time source: the only clock this module reads. */
   readonly clock: ClockPort
   /** Write one lifecycle line per state transition to stderr. Default false. */
@@ -166,6 +182,10 @@ export function createSchedulerArming(deps: SchedulerArmingDeps): SchedulerArmin
   if (typeof clock?.now !== 'function') {
     throw new TypeError('dsh-mywork: scheduler arming needs a clock with now()')
   }
+  if (deps.missingSeams !== undefined && typeof deps.missingSeams !== 'function') {
+    throw new TypeError('dsh-mywork: scheduler arming needs missingSeams as a resolver')
+  }
+  const seams = deps.missingSeams ?? ((): readonly string[] => [])
   const diagnostics = deps.diagnostics === true
 
   /** Own flag: `arm()` committed to the timer (a refused startup tick included). */
@@ -201,6 +221,7 @@ export function createSchedulerArming(deps: SchedulerArmingDeps): SchedulerArmin
       ...(reason === undefined ? {} : { reason }),
       ...(detail === undefined ? {} : { detail }),
       missingSources: state.missingSources(),
+      missingSeams: Object.freeze([...seams()]),
       ...(lastRefreshError === undefined ? {} : { lastRefreshError }),
       runtime,
       safety: Object.freeze({
@@ -232,6 +253,18 @@ export function createSchedulerArming(deps: SchedulerArmingDeps): SchedulerArmin
         lastRefreshError = undefined
         detail = `dsh-mywork: scheduler is not armed: the runtime observation is incomplete (missing sources: ${missing.join(', ')})`
         note('not-armed', `scheduler not armed (incomplete-observation): missing sources: ${missing.join(', ')}`)
+        return snapshot()
+      }
+
+      // Step 2b: a deployment that runs attempts with a partial launch would
+      // claim work it cannot start. Refused the same way, before the catalog.
+      const unbuilt = seams()
+      if (unbuilt.length > 0) {
+        committed = false
+        reason = 'missing-seams'
+        lastRefreshError = undefined
+        detail = `dsh-mywork: scheduler is not armed: attempts run without the launch seams ${unbuilt.join(', ')}, so an admitted decision would be claimed and never started`
+        note('not-armed', `scheduler not armed (missing-seams): ${unbuilt.join(', ')}`)
         return snapshot()
       }
 

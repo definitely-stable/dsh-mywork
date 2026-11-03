@@ -1086,7 +1086,7 @@ test('a composed controller that never started runs nothing and opens nothing', 
   await app.stop()
 })
 
-test('a partly composed pipeline claims but never runs, and names the missing seam', async () => {
+test('a partly composed pipeline is not armed, claims nothing, and names the missing seam', async () => {
   assertScratchHome()
   const clock = new adapterTesting.FakeClock(START_MS)
   const home = await preparedHome(clock, 'worker-e2e-partial')
@@ -1112,26 +1112,33 @@ test('a partly composed pipeline claims but never runs, and names the missing se
 
   await app.start()
 
-  // Today's behaviour for a deployment without the pipeline: the decision is
-  // still claimed, and the attempt is left live for the §49 reaper.
-  const routed = app.admissionRouting.entries().at(-1)
-  assert.equal(routed.outcome, 'routed')
-  assert.equal(routed.attemptId, ATTEMPT_ID)
-  assert.deepEqual(
-    sagaRows(app).attempts,
-    [{ attempt_id: ATTEMPT_ID, state: 'leased', task_id: 'T-1', operation_id: OPERATION_ID }],
-    'the claim ran: the attempt exists and is leased',
-  )
-  assert.equal(fakes.count('git.resolveHead'), 1, 'the isolation the deployment did mount was used')
-  assert.equal(fakes.count('worktrees.prepare'), 1)
-  assert.equal(fakes.count('context.materialize'), 0, 'the fabric that was not mounted was never called')
-  assert.equal(fakes.count('runtime.run'), 0, 'and no session was started')
-  assert.deepEqual(app.attempts.entries(), [], 'no launch was recorded')
-  assert.deepEqual(bindingRows(app), [], 'no session was bound')
+  // The observation is complete, so the only reason left not to arm is the
+  // partial launch: a timer here would claim work that nothing starts.
+  const arming = app.schedulerArming.snapshot()
+  assert.deepEqual([...arming.missingSources], [], 'the fixture observation is complete; the seams are the reason')
+  assert.equal(arming.armed, false)
+  assert.equal(arming.reason, 'missing-seams')
+  assert.deepEqual([...arming.missingSeams], ['context'])
+  assert.match(arming.detail, /context/, 'the detail names the missing seam')
+  assert.equal(app.scheduler.snapshot().ticks, 0, 'not even the startup tick ran')
+  assert.equal(app.scheduler.snapshot().running, false, 'and the timer was never armed')
+
+  // A tick run by hand decides the same task and still claims nothing. The
+  // arming observed no catalog for a timer it refused, so the caller does.
+  await app.catalog.refresh()
+  await app.scheduler.kick({ source: 'event', event: 'task.ready' })
+  assert.equal(app.scheduler.snapshot().ticks, 1, 'the manual tick really ran')
+  assert.equal(app.admissions.length, 1, 'and it decided the admission')
+  assert.deepEqual(app.admissionRouting.entries(), [], 'the decision never reached the routing')
+  assert.deepEqual(sagaRows(app), { intents: [], attempts: [] }, 'no claim and no attempt were written')
+  assert.deepEqual(worktreeRows(app), [], 'no checkout row either')
+  assert.deepEqual(fakes.names(), [], 'no port of the pipeline was reached')
+  assert.equal(graph.transitions(), 0, 'the graph was not asked to project a claim')
 
   process.stdout.write(
     `worker-production partial: missing=${JSON.stringify(app.attempts.missing)} `
-      + `attempt=${attemptState(app)} ports=${JSON.stringify(fakes.names())}\n`,
+      + `reason=${arming.reason} rows=0 ports=${fakes.names().length}
+`,
   )
 
   await app.stop()

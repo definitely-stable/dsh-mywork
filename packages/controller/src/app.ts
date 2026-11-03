@@ -537,7 +537,9 @@ export interface MyWorkApplicationOptions {
    *
    * Absent means this deployment does not run attempts at all: a decision still
    * becomes a claim and a durable attempt, exactly as step 4 left it, and nothing
-   * touches a port.
+   * touches a port. Present without the isolation or the context, it claims
+   * nothing: the scheduler is not armed (`missing-seams`) and an admission is
+   * dropped before its claim, because the attempt it made could never start.
    */
   readonly attemptRun?: AttemptRunPort
   /**
@@ -1035,6 +1037,11 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     ...(options.attemptContext === undefined ? ['context'] : []),
   ])
   const attemptsComposed = missingAttemptSeams.length === 0
+  // A deployment without the runtime runs no attempts, and a decision becomes a
+  // claim and a durable attempt as step 4 left it. With the runtime but not the
+  // rest, the same claim would hold an attempt that nothing ever starts: those
+  // seams are what keeps the scheduler unarmed and the admission unclaimed.
+  const strandingSeams: readonly string[] = options.attemptRun === undefined ? Object.freeze([]) : missingAttemptSeams
   /** The counters of a deployment that composed no launch at all. */
   const EMPTY_ATTEMPT_LAUNCH_STATS: AttemptLaunchStats = Object.freeze({
     launched: 0,
@@ -1673,6 +1680,13 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
         // finding A4).
         const verdict = await attemptLaunch.precheck(admission)
         if (!verdict.ok) return
+      } else if (strandingSeams.length > 0) {
+        // The same question for a partial launch, which has no precheck to ask:
+        // the arming keeps the timer off, and a tick run by hand stops here too.
+        if (diagnostics) {
+          process.stderr.write(`dsh-mywork: admission of ${admission.taskId} not claimed: missing launch seams ${strandingSeams.join(', ')}\n`)
+        }
+        return
       }
       // Step 9 (`R-81в`): a decision whose task holds the successor a rejection
       // registered is not claimed — it is *continued*. The redirect sits after the
@@ -2361,6 +2375,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
             catalog,
             bindings: () => instanceBindings,
             liveness: () => options.agentLiveness,
+            missingSeams: () => strandingSeams,
             clock,
             ...(diagnostics ? { diagnostics: true } : {}),
           })
