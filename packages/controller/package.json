@@ -45,6 +45,7 @@
     "@dsh-mywork/memory-native": "workspace:*",
     "@dsh-mywork/planner": "workspace:*",
     "@dsh-mywork/scheduler": "workspace:*",
-    "@dsh-mywork/storage": "workspace:*"
+    "@dsh-mywork/storage": "workspace:*",
+    "@dsh-mywork/worktree-adapter": "workspace:*"
   }
 }

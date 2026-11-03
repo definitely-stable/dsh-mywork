@@ -237,6 +237,9 @@ importers:
       '@dsh-mywork/storage':
         specifier: workspace:*
         version: link:../storage
+      '@dsh-mywork/worktree-adapter':
+        specifier: workspace:*
+        version: link:../worktree-adapter
 
   packages/core:
     devDependencies:

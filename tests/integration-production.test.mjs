@@ -330,15 +330,18 @@ function workerWorkspace(root) {
  * declaration the tick's projection and the launch's preset lookup both read.
  * @param clock - the injected clock both applications read.
  * @param instanceId - identity the setup application holds the scope under.
+ * @param root - the shared checkout the workspace is declared at.
  * @returns the home directory carrying the declarations.
  */
-async function preparedHome(clock, instanceId) {
+async function preparedHome(clock, instanceId, root) {
   const home = tempDir('w-e2e-home-')
   const setup = controller.createMyWorkApplication({ dshHome: home, clock, leaseMs: LEASE_MS, instanceId })
   started.push(setup)
   await setup.start()
   const agent = workerAgent()
-  const workspace = workerWorkspace(home)
+  // The workspace is rooted in the checkout its attempts are cut from (§19):
+  // the launch claims nothing for a workspace that declares another root.
+  const workspace = workerWorkspace(root)
   setup.store.transaction(tx => {
     tx.run(
       `INSERT INTO ${controller.TEAM_AGENT_TABLE} (agent_id, identity, role, blueprint) VALUES (?, ?, ?, ?)`,
@@ -873,7 +876,7 @@ function application(home, pieces, options = {}) {
  */
 async function startScenario(name, options = {}) {
   const pieces = fixture(options)
-  const home = await preparedHome(pieces.clock, name)
+  const home = await preparedHome(pieces.clock, name, pieces.checkout)
   const app = application(home, pieces, { ...options, instanceId: name })
   await app.start()
   await waitFor(() => app.attempts.entries().length >= 1, `the attempt launch record of ${name}`)

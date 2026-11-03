@@ -43,6 +43,9 @@ export default defineConfig({
       '@dsh-mywork/planner',
       '@dsh-mywork/scheduler',
       '@dsh-mywork/storage',
+      // T05-A composes the production isolation here, so the adapter that runs
+      // `git worktree` is a runtime import of this bundle and is inlined too.
+      '@dsh-mywork/worktree-adapter',
     ],
     neverBundle: ['@deepseek-ai/cordis'],
   },

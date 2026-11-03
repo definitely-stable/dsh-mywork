@@ -75,10 +75,11 @@ import {
   type SchedulerAdmission,
   type SchedulerAgent,
   type SchedulerEventType,
+  type SchedulerWorkspaceState,
   type TaskGraphPort,
   type TaskId,
 } from '@dsh-mywork/contracts'
-import { defineOperationMeta } from '@dsh-mywork/core'
+import { defineOperationMeta, isWithinRoot } from '@dsh-mywork/core'
 import {
   readAttempt,
   readAttemptWorktree,
@@ -255,6 +256,18 @@ export interface AttemptLaunchDeps {
    * identity from somewhere else could compose a session the admission never named.
    */
   readonly agents: () => Promise<readonly SchedulerAgent[] | undefined>
+  /**
+   * The shared checkout every attempt's worktree is cut from, when the
+   * deployment isolates attempts.
+   *
+   * With it, a decision is claimed only for a workspace whose declared root is
+   * that checkout or lies inside it: an attempt cut from one repository for a
+   * workspace that declared another would do its work, pass its gates and land
+   * in a repository nobody assigned it.
+   */
+  readonly repository?: string
+  /** Declared workspaces, read for the root the repository is checked against; same precedence as {@link AttemptLaunchDeps.agents}. */
+  readonly workspaces?: () => Promise<readonly SchedulerWorkspaceState[] | undefined>
   /** Whether work may be admitted right now (ADR020 hold, leasing, shutdown). */
   readonly admitting: () => boolean
   /** The durable instance bindings; absent before the first activation. */
@@ -584,6 +597,25 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
           + 'under a guessed preset (MW-001, §6.1); the decision is not claimed'
         record({ ...base, outcome: 'refused', code, reason })
         return { ok: false, code, reason }
+      }
+
+      if (deps.repository !== undefined) {
+        const repository = deps.repository
+        let declared: readonly SchedulerWorkspaceState[] | undefined
+        try {
+          declared = await deps.workspaces?.()
+        } catch {
+          declared = undefined
+        }
+        const workspace = declared?.find(entry => entry.workspaceId === admission.workspaceId)
+        if (workspace === undefined || !isWithinRoot(repository, workspace.root)) {
+          const code = 'WORKSPACE_OUTSIDE_REPOSITORY'
+          const reason = workspace === undefined
+            ? `the root of workspace "${admission.workspaceId}" could not be read, so it cannot be checked against the repository "${repository}"; the decision is not claimed`
+            : `workspace "${admission.workspaceId}" declares the root "${workspace.root}", which is not the repository "${repository}" its attempts are cut from; the decision is not claimed`
+          record({ ...base, outcome: 'refused', code, reason })
+          return { ok: false, code, reason }
+        }
       }
 
       try {

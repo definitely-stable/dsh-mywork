@@ -135,7 +135,7 @@ export const SCHEDULER_EVENT_PRODUCERS: Readonly<Record<SchedulerEventType, Sche
         + 'binds the session the runtime reported as an idle instance — the transition is the `bind` with '
         + "`resource: 'idle'` in `packages/controller/src/attempt-launch.ts`, and the correspondence it is "
         + 'recorded through is what the anchor here names',
-      at: 'packages/controller/src/attempt-launch.ts:103',
+      at: 'packages/controller/src/attempt-launch.ts:104',
     },
     'agent.failed': {
       kind: 'producer',
@@ -144,7 +144,7 @@ export const SCHEDULER_EVENT_PRODUCERS: Readonly<Record<SchedulerEventType, Sche
         + '`packages/execution/src/worker.ts:628` settling through `saga.settle`, declared at '
         + '`packages/execution/src/service.ts:989`): a run that fails settles the attempt as `failed`, and the '
         + 'launch records the event that settlement produces',
-      at: 'packages/controller/src/attempt-launch.ts:104',
+      at: 'packages/controller/src/attempt-launch.ts:105',
     },
     'config.changed': {
       kind: 'none',

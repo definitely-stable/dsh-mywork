@@ -49,13 +49,14 @@ import {
   type ControllerState,
 } from '@dsh-mywork/core'
 import { readGatePolicies } from '@dsh-mywork/gate-runner'
-import { readSqliteRuntime, type MyWorkStore } from '@dsh-mywork/storage'
+import { readSqliteRuntime, resolveMyWorkLayout, type MyWorkStore } from '@dsh-mywork/storage'
 import { mountModelCatalog } from './model-catalog.ts'
 import {
   DSH_AGENT_RUNTIME_KIND,
   mountDshRuntime,
   resolveDshAgentLiveness,
 } from './dsh-session.ts'
+import { createProductionIsolation, readAttemptIsolationConfig } from './attempt-isolation.ts'
 import { createAttemptRunCheckpointStore, createAttemptRunPort, type AttemptRunCheckpointStore } from './attempt-run.ts'
 import { createMyWorkApplication } from './app.ts'
 import { createBoardCommandService, type BoardCommandService } from './board-commands.ts'
@@ -348,6 +349,18 @@ export {
   type IntegrationRunOutcome,
   type IntegrationStats,
 } from './integration.ts'
+/** The production worktree isolation of one deployment (§19, T05-A). */
+export {
+  ATTEMPT_BRANCH_PREFIX,
+  ATTEMPT_WORKTREE_RETENTION_MS,
+  ATTEMPT_WORKTREES_DIR_NAME,
+  createDurableWorktreeRegistry,
+  createProductionIsolation,
+  readAttemptIsolationConfig,
+  type AttemptIsolationConfig,
+  type ProductionIsolation,
+  type ProductionIsolationDeps,
+} from './attempt-isolation.ts'
 /** The production attempt runtime: one `AttemptRunPort` over the platform's agent runtime. */
 export {
   ATTEMPT_RUN_POLL_MS,
@@ -603,6 +616,18 @@ export interface Config {
    */
   attemptRuntime?: 'off' | 'live'
   /**
+   * The worktree isolation of every attempt (§19, plan 24 T05-A):
+   * `{ repository, worktreeRoot?, retentionMs? }`.
+   *
+   * `repository` is the absolute path of the shared checkout each attempt's
+   * worktree is cut from; a workspace is claimed for only when its declared root
+   * is that checkout or lies inside it. The worktrees live under `worktreeRoot`,
+   * by default `<MyWork root>/worktrees`. Absent means no isolation is composed,
+   * and with the live runtime the scheduler then stays unarmed (`missing-seams`).
+   * A malformed declaration fails the mount.
+   */
+  isolation?: unknown
+  /**
    * The gate sets of every workspace, as the deployment declares them (`R-68`).
    *
    * Step 6 made the attempt's gate port injectable and nothing built it, so a
@@ -723,6 +748,16 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   // Step 6: the one seam this row owns is the runtime of an attempt. The switch is
   // read here, before the application exists, and its default is off — a profile
   // that says nothing gets no session and no model call.
+  // The layout is resolved here rather than inside the application, so the
+  // default worktree directory and the state databases stand under one root.
+  const layout = resolveMyWorkLayout()
+  // §19: the isolation is this row's to compose, from the checkout the profile
+  // names. Its registry reads the durable bindings through the store the
+  // application opens later, so a restart keeps the checkouts it created.
+  const declaredIsolation = readAttemptIsolationConfig(config?.isolation)
+  const isolation = declaredIsolation === undefined
+    ? undefined
+    : createProductionIsolation({ config: declaredIsolation, myworkRoot: layout.root, store: () => app.store })
   const liveRun = attemptRuntimeEnabled(config)
     ? liveAttemptRuntime(adapters, clock, createAttemptRunCheckpointStore(() => app.store, clock))
     : undefined
@@ -739,8 +774,10 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   const app = createMyWorkApplication({
     clock,
     adapters,
+    layout,
     diagnostics: resolved.diagnostics,
     ...(liveRun === undefined ? {} : { attemptRun: liveRun }),
+    ...(isolation === undefined ? {} : { attemptIsolation: isolation.isolation, gateHeadReader: isolation.readHead }),
     ...(declaredGates === undefined ? {} : { gatePolicies: declaredGates.value }),
     // This row *is* the embedded deployment: it lives inside the DSH host
     // process, so unloading the row stops the controller with it. A resident

@@ -1013,6 +1013,41 @@ test('a context fabric that refuses settles the attempt as failed and names the 
   await app.stop()
 })
 
+test('a workspace rooted outside the isolated repository is not claimed', async () => {
+  assertScratchHome()
+  const clock = new adapterTesting.FakeClock(START_MS)
+  const home = await preparedHome(clock, 'worker-e2e-foreign-root')
+  const graph = taskGraphFixture()
+
+  let app
+  const fakes = fakesFor(() => app, home)
+  const seams = pipeline(fakes)
+  // The deployment cuts worktrees from another checkout than the one the
+  // workspace declares: an attempt would work, pass its gates and land there.
+  const elsewhere = join(home, 'another-checkout')
+  app = appAt(home, clock, {
+    instanceId: 'worker-e2e-foreign-root',
+    adapters: gateAdapters(graph),
+    schedulerStateSources: workerSources(),
+    ...seams,
+    attemptIsolation: Object.freeze({ ...seams.attemptIsolation, repository: elsewhere }),
+  })
+  assert.equal(app.attempts.composed, true, 'every seam is present; the root is what disagrees')
+
+  await app.start()
+
+  assert.equal(app.schedulerArming.snapshot().armed, true)
+  assert.equal(app.admissions.length, 1, 'the tick decided the admission')
+  const refused = app.attempts.entries().at(-1)
+  assert.equal(refused?.outcome, 'refused')
+  assert.equal(refused?.code, 'WORKSPACE_OUTSIDE_REPOSITORY')
+  assert.deepEqual(app.admissionRouting.entries(), [], 'the decision never reached the claim')
+  assert.deepEqual(sagaRows(app), { intents: [], attempts: [] }, 'no claim and no attempt were written')
+  assert.deepEqual(fakes.names(), [], 'no port of the pipeline was reached')
+
+  await app.stop()
+})
+
 test('a closed gate performs no port call and writes no attempt row', async () => {
   assertScratchHome()
   const clock = new adapterTesting.FakeClock(START_MS)

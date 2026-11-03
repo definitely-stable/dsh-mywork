@@ -623,10 +623,9 @@ export interface MyWorkApplicationOptions {
 /**
  * The worktree isolation of one attempt, as the deployment configures it.
  *
- * `git` is taken structurally from the saga's own dependency rather than named
- * from the worktree adapter's package: this root may not import that package
- * (`tests/boundaries.test.mjs` allows the controller bundle `cordis` and `node:*`
- * only), and the shape is the one the saga already requires.
+ * `git` is typed structurally from the saga's own dependency, so a test can
+ * hand in a fake without the adapter. The production seam is composed from the
+ * worktree adapter by `createProductionIsolation` (`attempt-isolation.ts`).
  */
 export interface AttemptIsolation {
   /** The port that creates and removes the attempt's checkout. */
@@ -1301,6 +1300,20 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
             }
           }
           return teamState?.agents()
+        },
+        // §19: the checkout the saga cuts every worktree from. The precheck
+        // claims a decision only for a workspace rooted in it.
+        ...(options.attemptIsolation === undefined ? {} : { repository: options.attemptIsolation.repository }),
+        workspaces: async () => {
+          const source = options.schedulerStateSources?.workspaces
+          if (source !== undefined) {
+            try {
+              return await source.read()
+            } catch {
+              return undefined
+            }
+          }
+          return teamState?.workspaces()
         },
         admitting: () => runtime?.admitting ?? false,
         bindings: () => instanceBindings,
