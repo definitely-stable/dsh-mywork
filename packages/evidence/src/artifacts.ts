@@ -226,6 +226,26 @@ export function getArtifact(executor: SqlExecutor, ref: ArtifactRef): Artifact {
   })
 }
 
+/**
+ * Read one artifact by its identity alone, verifying its bytes against the hash
+ * it was stored under.
+ *
+ * For a reader whose identity is derived — an attempt's context snapshot — and
+ * who therefore holds no reference to state the hash with. The stored hash is the
+ * one the bytes are checked against, so an artifact whose bytes changed under it
+ * is refused exactly as {@link getArtifact} refuses it; only the caller's
+ * expectation of the hash is skipped.
+ * @param executor - connection or open transaction.
+ * @param artifactId - the identity to read.
+ * @returns the verified artifact, or `undefined` when nothing is stored under the id.
+ * @throws {EvidenceError} `hash-mismatch` or `invalid-input`.
+ */
+export function findArtifact(executor: SqlExecutor, artifactId: ArtifactId): Artifact | undefined {
+  const row = readArtifactRow(executor, artifactId)
+  if (row === undefined) return undefined
+  return getArtifact(executor, { artifactId, hash: String(row['hash']) })
+}
+
 /** Journal label of the migration that makes artifact deletion conditional. */
 export const ARTIFACT_RETENTION_MIGRATION_NAME = 'artifact-retention'
 

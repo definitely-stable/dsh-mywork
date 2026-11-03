@@ -64,8 +64,15 @@ import { fail, MyWorkError, ok } from '@dsh-mywork/core'
 import type { ArtifactStore } from '@dsh-mywork/evidence'
 import type { MyWorkStore } from '@dsh-mywork/storage'
 
+import {
+  composeAttemptPrompt,
+  renderContextSnapshot,
+  textDigest,
+  type ContextPayloadRecord,
+  type RenderedContext,
+} from './context-payload.ts'
 import { ExecutionError } from './errors.ts'
-import { evidenceIdentifier } from '@dsh-mywork/evidence'
+import { evidenceIdentifier, sha256Hex } from '@dsh-mywork/evidence'
 import { assertGatesSatisfied, REVIEW_ADMISSION_REFUSAL, type GateAdmission } from './gates-admission.ts'
 import type { ClaimSaga } from './service.ts'
 import { readAttempt, requireCounter, requireObject, requireText } from './store.ts'
@@ -229,7 +236,12 @@ export interface WorkerResumeRequest {
   readonly scope: AgentRunScope
   /** Revisions the attempt was admitted with; used when its session never started. */
   readonly frozen: FrozenRevisions
-  /** Prompt of the attempt; the port replays it only when its log does not carry it. */
+  /**
+   * Attempt prompt, as {@link buildAttemptPrompt} answered it — without the frozen
+   * context. When the session never started, the worker appends the context it
+   * renders from the attempt's **stored** snapshot (§21.7) and starts the session
+   * with that; an adopted session is never prompted again.
+   */
   readonly prompt: string
   /** Operation identity of the recovery. */
   readonly meta: OperationMeta
@@ -471,7 +483,9 @@ function callOptions(options: WorkerRunOptions): { readonly signal: AbortSignal 
  * The prompt is built from the admission alone — task identity, attempt
  * identity, and the worktree the attempt owns — and never from the workspace's
  * shared checkout: §19 keeps the shared checkout out of an attempt's world, so
- * nothing this layer could read from it belongs in a prompt.
+ * nothing this layer could read from it belongs in a prompt. The session itself
+ * receives this text followed by the attempt's frozen context
+ * (`composeAttemptPrompt`, `context-payload.ts`).
  * @param admission - task identity and the task text handed in.
  * @param worktree - the attempt's worktree.
  */
@@ -556,6 +570,82 @@ interface SettlementInput {
   readonly headSha?: string
   readonly sessionId?: SessionId
   readonly reason?: string
+  /**
+   * The context this run read and, when it prompted a session, the prompt it
+   * handed it (§21.7: what the model was shown is on record). Absent when the run
+   * stopped before a snapshot was read.
+   */
+  readonly contextPayload?: ContextPayloadRecord
+}
+
+/** The attempt's frozen context: the stored artifact and the snapshot its bytes hold. */
+interface FrozenContext {
+  /** Reference of the stored `context-snapshot` artifact. */
+  readonly ref: ArtifactRef
+  /** The snapshot, parsed from the stored bytes — never from a provider's answer. */
+  readonly snapshot: ContextSnapshot
+}
+
+/**
+ * The record of one rendering.
+ * @param frozen - the stored snapshot the rendering was made from.
+ * @param context - the rendering.
+ * @param prompt - the whole text handed to a session, when one was handed.
+ */
+function payloadRecord(frozen: FrozenContext, context: RenderedContext, prompt?: string): ContextPayloadRecord {
+  const handed = prompt === undefined ? undefined : textDigest(prompt)
+  return Object.freeze({
+    snapshot: frozen.ref,
+    contextSha256: context.sha256,
+    contextBytes: context.bytes,
+    ...(handed === undefined ? {} : { promptSha256: handed.sha256, promptBytes: handed.bytes }),
+  })
+}
+
+/**
+ * The refusal of a stored snapshot that cannot be used.
+ * @param attemptId - attempt whose snapshot was read.
+ * @param reason - `context-snapshot-missing`, `-tampered`, `-unreadable`, or `-mismatch`.
+ * @param detail - what was wrong, for the message.
+ * @param extra - additional details.
+ */
+function snapshotRefusal(
+  attemptId: AttemptId,
+  reason: string,
+  detail: string,
+  extra: Readonly<Record<string, unknown>> = {},
+): MyWorkError {
+  return new MyWorkError(
+    'CONTRACT_MISMATCH',
+    `dsh-mywork: the frozen context of attempt "${attemptId}" cannot be used (${detail}); `
+      + 'the attempt is not run against any other context',
+    { details: { attemptId, artifactId: contextSnapshotArtifactId(attemptId), reason, ...extra } },
+  )
+}
+
+/**
+ * Parse the bytes of a stored snapshot into the snapshot they hold.
+ * @param attemptId - attempt the snapshot must belong to.
+ * @param bytes - the verified bytes of the artifact.
+ * @throws {MyWorkError} `CONTRACT_MISMATCH` when the bytes are not this attempt's snapshot.
+ */
+function parseStoredSnapshot(attemptId: AttemptId, bytes: Uint8Array): ContextSnapshot {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+  } catch (error) {
+    throw snapshotRefusal(attemptId, 'context-snapshot-unreadable', `its bytes are not JSON: ${describe(error)}`)
+  }
+  if (typeof parsed !== 'object' || parsed === null || !Array.isArray((parsed as { items?: unknown }).items)) {
+    throw snapshotRefusal(attemptId, 'context-snapshot-unreadable', 'its bytes hold no snapshot items')
+  }
+  const snapshot = parsed as ContextSnapshot
+  if (snapshot.attemptId !== attemptId) {
+    throw snapshotRefusal(attemptId, 'context-snapshot-mismatch', `it was frozen for "${String(snapshot.attemptId)}"`, {
+      snapshotAttemptId: snapshot.attemptId,
+    })
+  }
+  return snapshot
 }
 
 /**
@@ -616,6 +706,7 @@ export function createWorker(deps: WorkerDeps): Worker {
       ...(input.reason === undefined ? {} : { reason: input.reason }),
       frozen: input.frozen,
       ...(input.worktree === undefined ? {} : { worktree: reportWorktree(input.worktree, input.headSha) }),
+      ...(input.contextPayload === undefined ? {} : { contextPayload: input.contextPayload }),
       artifactRefs: input.artifactRefs,
     }
     try {
@@ -847,6 +938,11 @@ export function createWorker(deps: WorkerDeps): Worker {
    * audit record of what the model was shown), and its identity is derived from
    * the attempt, so a restart re-uses the same artifact instead of minting a
    * second revision of one attempt's context.
+   *
+   * The snapshot answered is parsed back from the bytes that were stored, not
+   * taken from the fabric's object: the prompt is rendered from exactly what the
+   * artifact holds, so the first run and a resume that reads the artifact render
+   * the same text.
    */
   async function materializeContext(
     attempt: AttemptRecord,
@@ -854,7 +950,7 @@ export function createWorker(deps: WorkerDeps): Worker {
     frozen: FrozenRevisions,
     meta: OperationMeta,
     options: WorkerRunOptions,
-  ): Promise<Result<ArtifactRef>> {
+  ): Promise<Result<FrozenContext>> {
     const materialized = await call('context.materialize', meta, () =>
       context.materialize(
         {
@@ -870,18 +966,86 @@ export function createWorker(deps: WorkerDeps): Worker {
     )
     if (!materialized.ok) return fail(materialized.error, meta)
     return call('the context snapshot write', meta, async () => {
+      const bytes = new TextEncoder().encode(JSON.stringify(materialized.value))
       const stored = evidence.put({
         artifactId: contextSnapshotArtifactId(attempt.id),
         kind: 'context-snapshot',
         workspaceId: attempt.workspaceId,
         correlationId: meta.correlationId,
         contentType: JSON_CONTENT_TYPE,
-        bytes: new TextEncoder().encode(JSON.stringify(materialized.value)),
+        bytes,
         taskId: attempt.taskId,
         attemptId: attempt.id,
       })
-      return ok(stored.ref, meta)
+      return ok(Object.freeze({ ref: stored.ref, snapshot: parseStoredSnapshot(attempt.id, bytes) }), meta)
     })
+  }
+
+  /**
+   * Read the attempt's frozen context back from its artifact (§21.7, §35, §39).
+   *
+   * The resume path's only source of context. The fabric is **not** asked again:
+   * its answer today is not what the attempt was frozen with — a provider may
+   * have moved, a pin may have been evicted, the process may be new — and the
+   * stored artifact is, by construction, what the first process froze before any
+   * session could start. The bytes are checked against the hash the store
+   * recorded for them, here as well as in the store, so evidence that changed
+   * under its hash is refused rather than shown to a model. A snapshot that is
+   * missing, unreadable, tampered with, or another attempt's is a typed refusal;
+   * nothing falls back to the fabric, to memory, or to an empty context.
+   */
+  function readFrozenContext(attempt: AttemptRecord, meta: OperationMeta): Result<FrozenContext> {
+    const artifactId = contextSnapshotArtifactId(attempt.id)
+    let artifact: ReturnType<ArtifactStore['find']>
+    try {
+      artifact = evidence.find(artifactId)
+    } catch (error) {
+      return fail(
+        snapshotRefusal(attempt.id, 'context-snapshot-tampered', `the store refused to read it: ${describe(error)}`),
+        meta,
+      )
+    }
+    if (artifact === undefined) {
+      return fail(
+        snapshotRefusal(attempt.id, 'context-snapshot-missing', 'no snapshot was stored before the session'),
+        meta,
+      )
+    }
+    const actual = sha256Hex(artifact.bytes)
+    if (actual !== artifact.ref.hash || artifact.ref.artifactId !== artifactId) {
+      return fail(
+        snapshotRefusal(attempt.id, 'context-snapshot-tampered', 'its bytes do not match the hash it is stored under', {
+          storedHash: artifact.ref.hash,
+          actualHash: actual,
+        }),
+        meta,
+      )
+    }
+    try {
+      return ok(Object.freeze({ ref: artifact.ref, snapshot: parseStoredSnapshot(attempt.id, artifact.bytes) }), meta)
+    } catch (error) {
+      return fail(refusalOf(error, meta, 'the context snapshot read'), meta)
+    }
+  }
+
+  /**
+   * Render the frozen context, as a typed refusal when it cannot be shown.
+   * @param frozen - the stored snapshot.
+   * @param attemptId - attempt it belongs to, for the refusal.
+   * @param meta - operation identity of the call.
+   */
+  function renderFrozen(frozen: FrozenContext, attemptId: AttemptId, meta: OperationMeta): Result<RenderedContext> {
+    try {
+      return ok(renderContextSnapshot(frozen.snapshot), meta)
+    } catch (error) {
+      if (error instanceof TypeError) {
+        return fail(
+          snapshotRefusal(attemptId, 'context-snapshot-unreadable', `it cannot be rendered: ${describe(error)}`),
+          meta,
+        )
+      }
+      return fail(refusalOf(error, meta, 'the context rendering'), meta)
+    }
   }
 
   /**
@@ -1164,7 +1328,13 @@ export function createWorker(deps: WorkerDeps): Worker {
    * The session identity is durable, so an attempt whose run began is resumed
    * rather than started again; the scope is re-asserted on the adopted session
    * because the platform's restriction is process-local and does not survive in
-   * the session log (§39, `E-39`).
+   * the session log (§39, `E-39`). An adopted session is not prompted: the
+   * process that started it already handed it the attempt prompt and its frozen
+   * context, so the record names the context alone. A session that never started
+   * is started with the attempt prompt and the context rendered from the stored
+   * snapshot — the text the first process would have handed it.
+   * @returns the run's outcome and the record of the context it was shown;
+   *   `payload` travels with a refusal too, so a refused start is still on record.
    */
   async function adoptSession(
     attempt: AttemptRecord,
@@ -1172,19 +1342,25 @@ export function createWorker(deps: WorkerDeps): Worker {
     worktree: WorktreeRef,
     scope: AgentRunScope,
     frozen: FrozenRevisions,
-    prompt: string,
+    attemptPrompt: string,
+    context: { readonly frozen: FrozenContext; readonly rendered: RenderedContext },
     meta: OperationMeta,
     options: WorkerRunOptions,
-  ): Promise<Result<AttemptRunOutcome>> {
+  ): Promise<{ readonly ran: Result<AttemptRunOutcome>; readonly payload: ContextPayloadRecord }> {
     const status = await call('runtime.status', meta, () => runtime.status(runId, meta, callOptions(options)))
-    if (!status.ok) return fail(status.error, meta)
+    if (!status.ok) {
+      return { ran: fail(status.error, meta), payload: payloadRecord(context.frozen, context.rendered) }
+    }
     const sessionId = status.value.sessionId
     if (sessionId !== undefined) {
-      return call('runtime.resume', meta, () =>
+      const ran = await call('runtime.resume', meta, () =>
         runtime.resume({ runId, attemptId: attempt.id, sessionId, scope }, meta, callOptions(options)),
       )
+      return { ran, payload: payloadRecord(context.frozen, context.rendered) }
     }
-    return startSession(attempt, runId, worktree, scope, frozen, prompt, meta, options)
+    const prompt = composeAttemptPrompt(attemptPrompt, context.rendered)
+    const ran = await startSession(attempt, runId, worktree, scope, frozen, prompt, meta, options)
+    return { ran, payload: payloadRecord(context.frozen, context.rendered, prompt) }
   }
 
   return Object.freeze({
@@ -1275,23 +1451,29 @@ export function createWorker(deps: WorkerDeps): Worker {
       const withSnapshot: Omit<SettlementInput, 'outcome' | 'reused'> = {
         ...base,
         worktree,
-        artifactRefs: Object.freeze([snapshot.value]),
+        artifactRefs: Object.freeze([snapshot.value.ref]),
       }
+      // §21.1, §21.7: the session is shown the stored snapshot, rendered once, and
+      // the record of what it was shown is computed from the same text.
+      const rendered = renderFrozen(snapshot.value, attemptId, meta)
+      if (!rendered.ok) return refuse(withSnapshot, rendered.error)
+      const prompt = composeAttemptPrompt(
+        buildAttemptPrompt({ taskId: admission.taskId, attemptId, instructions: admission.instructions }, worktree),
+        rendered.value,
+      )
+      const shown = { ...withSnapshot, contextPayload: payloadRecord(snapshot.value, rendered.value, prompt) }
       const ran = await startSession(
         attempt,
         runId,
         worktree,
         admission.scope,
         admission.frozen,
-        buildAttemptPrompt(
-          { taskId: admission.taskId, attemptId, instructions: admission.instructions },
-          worktree,
-        ),
+        prompt,
         meta,
         options,
       )
-      if (!ran.ok) return refuse(withSnapshot, ran.error)
-      return finishRun(attempt, worktree, ran.value, withSnapshot)
+      if (!ran.ok) return refuse(shown, ran.error)
+      return finishRun(attempt, worktree, ran.value, shown)
     },
 
     async resumeAttempt(
@@ -1338,25 +1520,31 @@ export function createWorker(deps: WorkerDeps): Worker {
       )
       if (!resolved.ok) return refuse(base, resolved.error)
       const worktree = worktreeRefOf(resolved.value)
-      const snapshot = await materializeContext(attempt, worktree.path, request.frozen, meta, options)
+      // The context is the one the attempt was frozen with, read from its
+      // artifact: a resume never asks the fabric again (§21.7, §35).
+      const snapshot = readFrozenContext(attempt, meta)
       if (!snapshot.ok) return refuse({ ...base, worktree }, snapshot.error)
       const withSnapshot: Omit<SettlementInput, 'outcome' | 'reused'> = {
         ...base,
         worktree,
-        artifactRefs: Object.freeze([snapshot.value]),
+        artifactRefs: Object.freeze([snapshot.value.ref]),
       }
-      const ran = await adoptSession(
+      const rendered = renderFrozen(snapshot.value, attempt.id, meta)
+      if (!rendered.ok) return refuse(withSnapshot, rendered.error)
+      const adopted = await adoptSession(
         attempt,
         runId,
         worktree,
         request.scope,
         request.frozen,
         request.prompt,
+        { frozen: snapshot.value, rendered: rendered.value },
         meta,
         options,
       )
-      if (!ran.ok) return refuse(withSnapshot, ran.error)
-      return finishRun(attempt, worktree, ran.value, withSnapshot)
+      const shown = { ...withSnapshot, contextPayload: adopted.payload }
+      if (!adopted.ran.ok) return refuse(shown, adopted.ran.error)
+      return finishRun(attempt, worktree, adopted.ran.value, shown)
     },
   })
 }

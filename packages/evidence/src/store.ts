@@ -18,6 +18,7 @@
 
 import type {
   Artifact,
+  ArtifactId,
   ArtifactPutRequest,
   ArtifactRef,
   AuditEntry,
@@ -25,7 +26,7 @@ import type {
 } from '@dsh-mywork/contracts'
 import type { SqlExecutor } from '@dsh-mywork/storage'
 import { appendAuditEntry, readAuditLog, type AuditAppendResult, type AuditQuery } from './audit.ts'
-import { getArtifact, putArtifact, type ArtifactPutResult } from './artifacts.ts'
+import { findArtifact, getArtifact, putArtifact, type ArtifactPutResult } from './artifacts.ts'
 import { EvidenceError } from './errors.ts'
 import { EVIDENCE_SCHEMA_NAME, EVIDENCE_SCHEMA_VERSION } from './schema.ts'
 
@@ -59,6 +60,13 @@ export interface ArtifactStore {
    * @param ref - identity to read.
    */
   get(ref: ArtifactRef): Artifact
+  /**
+   * Read one artifact by its identity alone, verifying its bytes against the
+   * hash it was stored under.
+   * @param artifactId - identity to read.
+   * @returns the artifact, or `undefined` when nothing is stored under the id.
+   */
+  find(artifactId: ArtifactId): Artifact | undefined
 }
 
 /** Append-only surface of the audit (§34). */
@@ -113,6 +121,7 @@ export function createArtifactStore(store: EvidenceStore, clock: EvidenceClock =
     put: (request: ArtifactPutRequest): ArtifactPutResult =>
       store.transaction(tx => putArtifact(tx, request, clock.now())),
     get: (ref: ArtifactRef): Artifact => store.transaction(tx => getArtifact(tx, ref)),
+    find: (artifactId: ArtifactId): Artifact | undefined => store.transaction(tx => findArtifact(tx, artifactId)),
   })
 }
 

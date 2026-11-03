@@ -344,6 +344,7 @@ function journaledEvidence(store, clock, journal) {
       return real.put(request)
     },
     get: ref => real.get(ref),
+    find: artifactId => real.find(artifactId),
   }
 }
 
@@ -672,6 +673,18 @@ for (const mode of ['run', 'resume']) {
           unwrap(await f.worktrees.port.prepare({
             workspaceId: input.workspaceId, taskId: input.taskId, attemptId, baseSha: input.baseSha,
           }, input.meta))
+          // The process that started the session froze the attempt's context first;
+          // a resume reads that artifact and never asks the fabric again.
+          f.artifacts.put({
+            artifactId: execution.contextSnapshotArtifactId(attemptId),
+            kind: 'context-snapshot',
+            workspaceId: input.workspaceId,
+            correlationId: input.meta.correlationId,
+            contentType: 'application/json',
+            bytes: new TextEncoder().encode(JSON.stringify(snapshotFor({ ...input, attemptId }))),
+            taskId: input.taskId,
+            attemptId,
+          })
           f.runtime.sessions.set(contracts.attemptRunId(attemptId), 'session-before-restart')
           result = await f.worker.resumeAttempt({
             attemptId, scope: input.scope, frozen: input.frozen, prompt: 'Resume the work.', meta: input.meta,

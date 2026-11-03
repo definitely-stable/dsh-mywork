@@ -42,6 +42,7 @@ export {
   ARTIFACT_TOMBSTONE_DDL,
   createArtifactRetentionMigration,
   dropArtifactDeleteGuard,
+  findArtifact,
   getArtifact,
   listArtifactDeletionCandidates,
   markArtifactForDeletion,

@@ -344,6 +344,7 @@ async function restartFixture(options = {}) {
       return realArtifacts.put(request)
     },
     get: ref => realArtifacts.get(ref),
+    find: artifactId => realArtifacts.find(artifactId),
   }
   const build = runtime =>
     execution.createWorker({
@@ -406,6 +407,30 @@ function runRequest(attemptId, registration) {
   }
 }
 
+/**
+ * Freeze the attempt's context the way the process that started its session did:
+ * materialized once and stored under the attempt's derived identity, before the
+ * session (§21.7). A resume reads this artifact and never asks the fabric again.
+ */
+async function freezeContext(fixture, attemptId) {
+  const snapshot = unwrap(
+    await fixture.context.port.materialize(
+      { attemptId, taskId: 'T-1', workspaceId: 'W-1', worktreePath: '', frozen: admission().frozen },
+      meta(),
+    ),
+  )
+  return fixture.artifacts.put({
+    artifactId: execution.contextSnapshotArtifactId(attemptId),
+    kind: 'context-snapshot',
+    workspaceId: 'W-1',
+    correlationId: 'corr-1',
+    contentType: 'application/json',
+    bytes: new TextEncoder().encode(JSON.stringify(snapshot)),
+    taskId: 'T-1',
+    attemptId,
+  }).ref
+}
+
 /** Unwrap a successful result. */
 function unwrap(result) {
   assert.equal(result.ok, true, result.ok ? '' : `${result.error.code}: ${result.error.message}`)
@@ -448,6 +473,7 @@ test('a restart adopts the session and never prepares a second worktree', async 
       meta(),
     ),
   )
+  await freezeContext(fixture, attemptId)
   unwrap(await fixture.runtimeA.port.run(runRequest(attemptId, registration), meta()))
 
   const mark = fixture.journal.length
@@ -461,10 +487,10 @@ test('a restart adopts the session and never prepares a second worktree', async 
     }),
   )
 
+  // The context is read from the artifact the dead process stored: the fabric is
+  // not asked again, and no second snapshot is written.
   assert.deepEqual(fixture.journal.slice(mark), [
     'resolve',
-    'materialize',
-    'put:context-snapshot',
     'status',
     'resume',
     'put:worker-report',
@@ -594,24 +620,32 @@ test('a process killed between the worktree and the session leaves one attempt a
       clock,
     })
 
-    const report = unwrap(
-      await worker.resumeAttempt({
-        attemptId: 'attempt-op-crash',
-        scope: { agentPreset: 'worker' },
-        frozen: { config: 2, role: 4 },
-        prompt: 'Do the work of T-1.',
-        meta: meta({ operationId: 'op-recover', correlationId: 'corr-recover' }),
-      }),
-    )
+    const refused = await worker.resumeAttempt({
+      attemptId: 'attempt-op-crash',
+      scope: { agentPreset: 'worker' },
+      frozen: { config: 2, role: 4 },
+      prompt: 'Do the work of T-1.',
+      meta: meta({ operationId: 'op-recover', correlationId: 'corr-recover' }),
+    })
 
-    assert.equal(report.attemptState, 'completed')
-    assert.equal(report.sessionId, sessions.get(contracts.attemptRunId('attempt-op-crash')))
-    // The worktree was resolved, never re-prepared, and the session was started
-    // because the dead process never reached it.
+    // The dead process stopped before it froze any context, so there is no
+    // snapshot to resume from. The resume does not ask the fabric for one now —
+    // that would be a context the attempt was never frozen with — and settles the
+    // attempt as failed instead of running it.
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.code, 'CONTRACT_MISMATCH')
+    assert.equal(refused.error.details.reason, 'context-snapshot-missing')
+    assert.equal(
+      store.transaction(tx => tx.get('SELECT state FROM attempt WHERE attempt_id = ?', 'attempt-op-crash')).state,
+      'failed',
+    )
+    // The worktree was resolved, never re-prepared, and no session was started.
     assert.equal(journal.filter(entry => entry === 'prepare').length, 0)
     assert.equal(journal.filter(entry => entry === 'resolve').length, 1)
-    assert.equal(journal.filter(entry => entry === 'start').length, 1)
+    assert.equal(journal.filter(entry => entry === 'materialize').length, 0)
+    assert.equal(journal.filter(entry => entry === 'start').length, 0)
     assert.equal(journal.filter(entry => entry === 'resume').length, 0)
+    assert.equal(sessions.size, 0)
     assert.equal(countRows(store, 'attempt'), 1, 'exactly one attempt row after the restart')
     assert.equal(countRows(store, 'attempt_worktree'), 1, 'exactly one worktree row after the restart')
     assert.equal(store.transaction(tx => Number(tx.get('SELECT COUNT(*) AS n FROM attempt WHERE settled_at IS NULL').n)), 0)
@@ -640,6 +674,7 @@ test('a repeated resume is idempotent', async () => {
       meta(),
     ),
   )
+  await freezeContext(fixture, attemptId)
   unwrap(await fixture.runtimeA.port.run(runRequest(attemptId, registration), meta()))
 
   const request = {
