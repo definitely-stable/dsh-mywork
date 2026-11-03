@@ -24,7 +24,7 @@ import type {
   AuditEntry,
   AuditRecord,
 } from '@dsh-mywork/contracts'
-import type { SqlExecutor } from '@dsh-mywork/storage'
+import type { SqlExecutor, SqlReader } from '@dsh-mywork/storage'
 import { appendAuditEntry, readAuditLog, type AuditAppendResult, type AuditQuery } from './audit.ts'
 import { findArtifact, getArtifact, putArtifact, type ArtifactPutResult } from './artifacts.ts'
 import { EvidenceError } from './errors.ts'
@@ -37,6 +37,12 @@ export interface EvidenceStore {
    * @param fn - body receiving the transaction's statement surface.
    */
   transaction<T>(fn: (tx: SqlExecutor) => T): T
+  /**
+   * Read without opening a transaction: no write lock is taken, and each
+   * statement is its own implicit read transaction.
+   * @param body - body receiving the read-only statement surface.
+   */
+  read<T>(body: (reader: SqlReader) => T): T
 }
 
 /** Time source the artifact store stamps writes with; structurally the storage clock. */
@@ -62,7 +68,9 @@ export interface ArtifactStore {
   get(ref: ArtifactRef): Artifact
   /**
    * Read one artifact by its identity alone, verifying its bytes against the
-   * hash it was stored under.
+   * hash it was stored under. A read, not a transaction: the artifact is one row
+   * read by one statement, so the read surface sees it as consistently as a write
+   * lock would, without waiting for a writer or blocking one.
    * @param artifactId - identity to read.
    * @returns the artifact, or `undefined` when nothing is stored under the id.
    */
@@ -121,7 +129,7 @@ export function createArtifactStore(store: EvidenceStore, clock: EvidenceClock =
     put: (request: ArtifactPutRequest): ArtifactPutResult =>
       store.transaction(tx => putArtifact(tx, request, clock.now())),
     get: (ref: ArtifactRef): Artifact => store.transaction(tx => getArtifact(tx, ref)),
-    find: (artifactId: ArtifactId): Artifact | undefined => store.transaction(tx => findArtifact(tx, artifactId)),
+    find: (artifactId: ArtifactId): Artifact | undefined => store.read(reader => findArtifact(reader, artifactId)),
   })
 }
 

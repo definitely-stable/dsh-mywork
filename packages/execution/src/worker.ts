@@ -34,6 +34,7 @@
 
 import type {
   AgentRunScope,
+  Artifact,
   ArtifactRef,
   AttemptGatePort,
   AttemptId,
@@ -624,28 +625,98 @@ function snapshotRefusal(
 }
 
 /**
- * Parse the bytes of a stored snapshot into the snapshot they hold.
- * @param attemptId - attempt the snapshot must belong to.
- * @param bytes - the verified bytes of the artifact.
+ * The first identity field a snapshot or its artifact names differently from the
+ * attempt, or `undefined` when every one it names is the attempt's.
+ * @param attempt - the attempt the context must belong to.
+ * @param named - attempt, workspace, and task the evidence names; an absent task is not compared.
+ */
+function foreignIdentity(
+  attempt: AttemptRecord,
+  named: { readonly attemptId?: unknown; readonly workspaceId?: unknown; readonly taskId?: unknown },
+): { readonly field: string; readonly expected: string; readonly found: unknown } | undefined {
+  if (named.attemptId !== attempt.id) return { field: 'attemptId', expected: attempt.id, found: named.attemptId }
+  if (named.workspaceId !== attempt.workspaceId) {
+    return { field: 'workspaceId', expected: attempt.workspaceId, found: named.workspaceId }
+  }
+  if (named.taskId !== undefined && named.taskId !== attempt.taskId) {
+    return { field: 'taskId', expected: attempt.taskId, found: named.taskId }
+  }
+  return undefined
+}
+
+/**
+ * Parse the bytes of a snapshot into the snapshot they hold.
+ *
+ * Called on the bytes a first run is about to store as well as on the bytes a
+ * resume read back, so a fabric that answers with another attempt's, workspace's
+ * or task's snapshot is refused before anything is written under this attempt's
+ * identity, and a stored one is refused before anything is shown.
+ * @param attempt - attempt the snapshot must belong to.
+ * @param bytes - the bytes of the snapshot.
  * @throws {MyWorkError} `CONTRACT_MISMATCH` when the bytes are not this attempt's snapshot.
  */
-function parseStoredSnapshot(attemptId: AttemptId, bytes: Uint8Array): ContextSnapshot {
+function parseStoredSnapshot(attempt: AttemptRecord, bytes: Uint8Array): ContextSnapshot {
   let parsed: unknown
   try {
     parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
   } catch (error) {
-    throw snapshotRefusal(attemptId, 'context-snapshot-unreadable', `its bytes are not JSON: ${describe(error)}`)
+    throw snapshotRefusal(attempt.id, 'context-snapshot-unreadable', `its bytes are not JSON: ${describe(error)}`)
   }
   if (typeof parsed !== 'object' || parsed === null || !Array.isArray((parsed as { items?: unknown }).items)) {
-    throw snapshotRefusal(attemptId, 'context-snapshot-unreadable', 'its bytes hold no snapshot items')
+    throw snapshotRefusal(attempt.id, 'context-snapshot-unreadable', 'its bytes hold no snapshot items')
   }
   const snapshot = parsed as ContextSnapshot
-  if (snapshot.attemptId !== attemptId) {
-    throw snapshotRefusal(attemptId, 'context-snapshot-mismatch', `it was frozen for "${String(snapshot.attemptId)}"`, {
-      snapshotAttemptId: snapshot.attemptId,
-    })
+  // The snapshot's task is required by the contract, so it is compared even when absent.
+  const foreign = foreignIdentity(attempt, { ...snapshot, taskId: snapshot.taskId ?? null })
+  if (foreign !== undefined) {
+    throw snapshotRefusal(
+      attempt.id,
+      'context-snapshot-mismatch',
+      `it was frozen for ${foreign.field} "${String(foreign.found)}", not "${foreign.expected}"`,
+      { field: foreign.field, expected: foreign.expected, found: foreign.found },
+    )
   }
   return snapshot
+}
+
+/**
+ * Check that a stored artifact is this attempt's context snapshot by its own
+ * description, before its bytes are read.
+ * @param attempt - attempt the artifact must belong to.
+ * @param artifact - the artifact the store answered.
+ * @throws {MyWorkError} `CONTRACT_MISMATCH` (`context-snapshot-mismatch`) otherwise.
+ */
+function assertSnapshotArtifact(attempt: AttemptRecord, artifact: Artifact): void {
+  const { metadata } = artifact
+  if (metadata.kind !== 'context-snapshot') {
+    throw snapshotRefusal(attempt.id, 'context-snapshot-mismatch', `it is stored as a "${metadata.kind}" artifact`, {
+      field: 'kind',
+      expected: 'context-snapshot',
+      found: metadata.kind,
+    })
+  }
+  const foreign = foreignIdentity(attempt, metadata)
+  if (foreign !== undefined) {
+    throw snapshotRefusal(
+      attempt.id,
+      'context-snapshot-mismatch',
+      `its artifact is described for ${foreign.field} "${String(foreign.found)}", not "${foreign.expected}"`,
+      { field: foreign.field, expected: foreign.expected, found: foreign.found },
+    )
+  }
+}
+
+/**
+ * Whether a thrown read failure says the stored evidence itself is wrong — its
+ * bytes no longer hash to their identity, or a stored column is not a value the
+ * schema accepts — rather than that the store could not answer. Read by name and
+ * code, not `instanceof`, for the bundling reason {@link refusalOf} states.
+ * @param error - value thrown by the artifact store.
+ */
+function isStoredEvidenceFault(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  const candidate = error as { readonly name?: unknown; readonly code?: unknown }
+  return candidate.name === 'EvidenceError' && (candidate.code === 'hash-mismatch' || candidate.code === 'invalid-input')
 }
 
 /**
@@ -967,6 +1038,9 @@ export function createWorker(deps: WorkerDeps): Worker {
     if (!materialized.ok) return fail(materialized.error, meta)
     return call('the context snapshot write', meta, async () => {
       const bytes = new TextEncoder().encode(JSON.stringify(materialized.value))
+      // Parsed before the write: a snapshot of another attempt, workspace or task
+      // is never stored under this attempt's identity.
+      const snapshot = parseStoredSnapshot(attempt, bytes)
       const stored = evidence.put({
         artifactId: contextSnapshotArtifactId(attempt.id),
         kind: 'context-snapshot',
@@ -977,7 +1051,7 @@ export function createWorker(deps: WorkerDeps): Worker {
         taskId: attempt.taskId,
         attemptId: attempt.id,
       })
-      return ok(Object.freeze({ ref: stored.ref, snapshot: parseStoredSnapshot(attempt.id, bytes) }), meta)
+      return ok(Object.freeze({ ref: stored.ref, snapshot }), meta)
     })
   }
 
@@ -991,26 +1065,55 @@ export function createWorker(deps: WorkerDeps): Worker {
    * session could start. The bytes are checked against the hash the store
    * recorded for them, here as well as in the store, so evidence that changed
    * under its hash is refused rather than shown to a model. A snapshot that is
-   * missing, unreadable, tampered with, or another attempt's is a typed refusal;
-   * nothing falls back to the fabric, to memory, or to an empty context.
+   * missing, unreadable, tampered with, or another attempt's, workspace's or
+   * task's is a typed refusal; nothing falls back to the fabric, to memory, or to
+   * an empty context.
    */
   function readFrozenContext(attempt: AttemptRecord, meta: OperationMeta): Result<FrozenContext> {
-    const artifactId = contextSnapshotArtifactId(attempt.id)
-    let artifact: ReturnType<ArtifactStore['find']>
-    try {
-      artifact = evidence.find(artifactId)
-    } catch (error) {
-      return fail(
-        snapshotRefusal(attempt.id, 'context-snapshot-tampered', `the store refused to read it: ${describe(error)}`),
-        meta,
-      )
-    }
-    if (artifact === undefined) {
+    const stored = readStoredContext(attempt, meta)
+    if (!stored.ok) return stored
+    if (stored.value === undefined) {
       return fail(
         snapshotRefusal(attempt.id, 'context-snapshot-missing', 'no snapshot was stored before the session'),
         meta,
       )
     }
+    return ok(stored.value, meta)
+  }
+
+  /**
+   * Read the attempt's stored snapshot, when one is stored, through the checks
+   * {@link readFrozenContext} applies.
+   *
+   * A store that cannot answer — closed, locked, failing — is `ADAPTER_UNAVAILABLE`,
+   * the code of an outage everywhere else in this layer: nothing was learned about
+   * the evidence, so it is not called tampered. Only a stored row that fails its
+   * own hash or schema is.
+   * @returns the verified context, `undefined` when nothing is stored under the
+   *   attempt's snapshot identity, or the refusal.
+   */
+  function readStoredContext(attempt: AttemptRecord, meta: OperationMeta): Result<FrozenContext | undefined> {
+    const artifactId = contextSnapshotArtifactId(attempt.id)
+    let artifact: ReturnType<ArtifactStore['find']>
+    try {
+      artifact = evidence.find(artifactId)
+    } catch (error) {
+      if (isStoredEvidenceFault(error)) {
+        return fail(
+          snapshotRefusal(attempt.id, 'context-snapshot-tampered', `the store refused to read it: ${describe(error)}`),
+          meta,
+        )
+      }
+      return fail(
+        new MyWorkError(
+          'ADAPTER_UNAVAILABLE',
+          `dsh-mywork: the frozen context of attempt "${attempt.id}" could not be read: ${describe(error)}`,
+          { details: { attemptId: attempt.id, artifactId, reason: 'context-snapshot-store-unavailable' } },
+        ),
+        meta,
+      )
+    }
+    if (artifact === undefined) return ok(undefined, meta)
     const actual = sha256Hex(artifact.bytes)
     if (actual !== artifact.ref.hash || artifact.ref.artifactId !== artifactId) {
       return fail(
@@ -1022,7 +1125,8 @@ export function createWorker(deps: WorkerDeps): Worker {
       )
     }
     try {
-      return ok(Object.freeze({ ref: artifact.ref, snapshot: parseStoredSnapshot(attempt.id, artifact.bytes) }), meta)
+      assertSnapshotArtifact(attempt, artifact)
+      return ok(Object.freeze({ ref: artifact.ref, snapshot: parseStoredSnapshot(attempt, artifact.bytes) }), meta)
     } catch (error) {
       return fail(refusalOf(error, meta, 'the context snapshot read'), meta)
     }
@@ -1446,7 +1550,15 @@ export function createWorker(deps: WorkerDeps): Worker {
       const prepared = await prepareWorktree(admission, attemptId, meta, options)
       if (!prepared.ok) return refuse(base, prepared.error)
       const worktree = worktreeRefOf(prepared.value)
-      const snapshot = await materializeContext(attempt, worktree.path, admission.frozen, meta, options)
+      // An attempt this path already froze — a continuation that adopted a live
+      // attempt (`AttemptLaunch.resume`, R-81) — keeps the context it was frozen
+      // with, read through the resume path's checks; the fabric is asked only for
+      // an attempt that has none stored yet.
+      const stored = readStoredContext(attempt, meta)
+      if (!stored.ok) return refuse({ ...base, worktree }, stored.error)
+      const snapshot = stored.value === undefined
+        ? await materializeContext(attempt, worktree.path, admission.frozen, meta, options)
+        : ok(stored.value, meta)
       if (!snapshot.ok) return refuse({ ...base, worktree }, snapshot.error)
       const withSnapshot: Omit<SettlementInput, 'outcome' | 'reused'> = {
         ...base,

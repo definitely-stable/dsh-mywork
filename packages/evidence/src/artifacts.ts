@@ -20,7 +20,7 @@ import {
   type ArtifactPutRequest,
   type ArtifactRef,
 } from '@dsh-mywork/contracts'
-import type { Migration, SqlExecutor, SqlRow } from '@dsh-mywork/storage'
+import type { Migration, SqlExecutor, SqlReader, SqlRow } from '@dsh-mywork/storage'
 import { EvidenceError } from './errors.ts'
 import { readClosedRecord, readHash, readId, validateArtifactMetadata, validateArtifactPutRequest } from './metadata.ts'
 import { ARTIFACT_IMMUTABLE_MARKER } from './schema.ts'
@@ -88,10 +88,10 @@ function rowToMetadata(row: SqlRow): ArtifactMetadata {
 
 /**
  * Read the stored row for an artifact id.
- * @param executor - connection or open transaction.
+ * @param executor - connection, open transaction, or read surface.
  * @param artifactId - the identity to look up.
  */
-function readArtifactRow(executor: SqlExecutor, artifactId: ArtifactId): SqlRow | undefined {
+function readArtifactRow(executor: SqlReader, artifactId: ArtifactId): SqlRow | undefined {
   return executor.get(`SELECT ${ARTIFACT_COLUMNS} FROM artifacts WHERE artifact_id = ?`, artifactId)
 }
 
@@ -183,20 +183,13 @@ export function putArtifact(executor: SqlExecutor, request: ArtifactPutRequest, 
 }
 
 /**
- * Read one artifact, verifying its bytes against the hash it is stored under.
- * @param executor - connection or open transaction.
- * @param ref - identity to read, including the hash the caller expects.
+ * Verify one stored row against the reference it was read for.
+ * @param row - the row as SQLite returned it.
+ * @param wanted - the validated identity, including the hash the row must hold.
  * @returns the identity, the description, and the verified bytes.
- * @throws {EvidenceError} `artifact-not-found`, `hash-mismatch`, or `invalid-input`.
+ * @throws {EvidenceError} `hash-mismatch` or `invalid-input`.
  */
-export function getArtifact(executor: SqlExecutor, ref: ArtifactRef): Artifact {
-  const wanted = validateRef(ref)
-  const row = readArtifactRow(executor, wanted.artifactId)
-  if (row === undefined) {
-    throw new EvidenceError('artifact-not-found', `dsh-mywork: no artifact "${wanted.artifactId}"`, {
-      details: { artifactId: wanted.artifactId },
-    })
-  }
+function verifiedArtifact(row: SqlRow, wanted: ArtifactRef): Artifact {
   const metadata = rowToMetadata(row)
   const bytes = row['bytes']
   if (!(bytes instanceof Uint8Array)) {
@@ -227,6 +220,24 @@ export function getArtifact(executor: SqlExecutor, ref: ArtifactRef): Artifact {
 }
 
 /**
+ * Read one artifact, verifying its bytes against the hash it is stored under.
+ * @param executor - connection, open transaction, or read surface.
+ * @param ref - identity to read, including the hash the caller expects.
+ * @returns the identity, the description, and the verified bytes.
+ * @throws {EvidenceError} `artifact-not-found`, `hash-mismatch`, or `invalid-input`.
+ */
+export function getArtifact(executor: SqlReader, ref: ArtifactRef): Artifact {
+  const wanted = validateRef(ref)
+  const row = readArtifactRow(executor, wanted.artifactId)
+  if (row === undefined) {
+    throw new EvidenceError('artifact-not-found', `dsh-mywork: no artifact "${wanted.artifactId}"`, {
+      details: { artifactId: wanted.artifactId },
+    })
+  }
+  return verifiedArtifact(row, wanted)
+}
+
+/**
  * Read one artifact by its identity alone, verifying its bytes against the hash
  * it was stored under.
  *
@@ -234,16 +245,17 @@ export function getArtifact(executor: SqlExecutor, ref: ArtifactRef): Artifact {
  * who therefore holds no reference to state the hash with. The stored hash is the
  * one the bytes are checked against, so an artifact whose bytes changed under it
  * is refused exactly as {@link getArtifact} refuses it; only the caller's
- * expectation of the hash is skipped.
- * @param executor - connection or open transaction.
+ * expectation of the hash is skipped. The row is read by one statement, so a read
+ * surface without a transaction sees one consistent row.
+ * @param executor - connection, open transaction, or read surface.
  * @param artifactId - the identity to read.
  * @returns the verified artifact, or `undefined` when nothing is stored under the id.
  * @throws {EvidenceError} `hash-mismatch` or `invalid-input`.
  */
-export function findArtifact(executor: SqlExecutor, artifactId: ArtifactId): Artifact | undefined {
+export function findArtifact(executor: SqlReader, artifactId: ArtifactId): Artifact | undefined {
   const row = readArtifactRow(executor, artifactId)
   if (row === undefined) return undefined
-  return getArtifact(executor, { artifactId, hash: String(row['hash']) })
+  return verifiedArtifact(row, validateRef({ artifactId, hash: row['hash'] }))
 }
 
 /** Journal label of the migration that makes artifact deletion conditional. */

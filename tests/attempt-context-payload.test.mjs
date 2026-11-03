@@ -387,9 +387,9 @@ function attemptState(store, attemptId) {
  * its session registers: the run hangs inside `runtime.run`, so the attempt is
  * live, its snapshot is on record, and no session exists.
  */
-async function startAndDie(f) {
+async function startAndDie(f, overrides = {}) {
   // The returned promise is abandoned: the process that awaited it is gone.
-  void f.worker.runAttempt(admission())
+  void f.worker.runAttempt(admission(overrides))
   await waitFor(() => f.ports.runtime.prompts.length === 1, 'the first process to reach runtime.run')
   const attemptId = 'attempt-op-1'
   assert.equal(f.ports.context.state.calls, 1)
@@ -727,4 +727,164 @@ test('a resume whose stored snapshot is not JSON is refused', async () => {
   }))
   assert.equal(error.code, 'CONTRACT_MISMATCH')
   assert.equal(error.details.reason, 'context-snapshot-unreadable')
+})
+
+/**
+ * An artifact store whose `find` answers the real snapshot rewritten by `change`:
+ * its body through `change.body`, its description through `change.metadata`. The
+ * hash is recomputed, so only the identity checks can refuse it.
+ */
+function rewrittenSnapshot(f, change) {
+  return {
+    put: request => f.artifacts.put(request),
+    get: ref => f.artifacts.get(ref),
+    find: artifactId => {
+      const real = f.artifacts.find(artifactId)
+      const body = JSON.parse(new TextDecoder().decode(real.bytes))
+      const bytes = new TextEncoder().encode(JSON.stringify(change.body === undefined ? body : change.body(body)))
+      return {
+        ref: { ...real.ref, hash: createHash('sha256').update(bytes).digest('hex') },
+        metadata: { ...real.metadata, ...(change.metadata ?? {}) },
+        bytes,
+      }
+    },
+  }
+}
+
+test('a stored snapshot of another attempt, workspace or task is refused before any session', async () => {
+  const cases = [
+    ['kind', { metadata: { kind: 'worker-report' } }],
+    ['attemptId', { metadata: { attemptId: 'attempt-other' } }],
+    ['workspaceId', { metadata: { workspaceId: 'W-2' } }],
+    ['taskId', { metadata: { taskId: 'T-2' } }],
+    ['attemptId', { body: body => ({ ...body, attemptId: 'attempt-other' }) }],
+    ['workspaceId', { body: body => ({ ...body, workspaceId: 'W-2' }) }],
+    ['taskId', { body: body => ({ ...body, taskId: 'T-2' }) }],
+  ]
+  for (const [field, change] of cases) {
+    const error = await resumeAfter(f => rewrittenSnapshot(f, change))
+    assert.equal(error.code, 'CONTRACT_MISMATCH', field)
+    assert.equal(error.details.reason, 'context-snapshot-mismatch', field)
+    assert.equal(error.details.field, field)
+  }
+})
+
+test('a first run whose fabric answers another workspace’s or task’s snapshot stores nothing and starts no session', async () => {
+  for (const [field, foreign] of [['workspaceId', { workspaceId: 'W-2' }], ['taskId', { taskId: 'T-2' }]]) {
+    const state = { calls: 0 }
+    const context = {
+      state,
+      port: {
+        materialize: async (request, callMeta) => {
+          state.calls += 1
+          return core.ok(Object.freeze({ ...snapshotFor(request, SENTINEL), ...foreign }), callMeta)
+        },
+      },
+    }
+    const f = await fixture({ context })
+    try {
+      const refused = await f.worker.runAttempt(admission())
+      assert.equal(refused.ok, false)
+      assert.equal(refused.error.code, 'CONTRACT_MISMATCH')
+      assert.equal(refused.error.details.reason, 'context-snapshot-mismatch')
+      assert.equal(refused.error.details.field, field)
+      assert.equal(f.ports.runtime.prompts.length, 0, 'no session was started')
+      assert.equal(f.artifacts.find(execution.contextSnapshotArtifactId('attempt-op-1')), undefined, 'nothing was stored')
+      assert.equal(attemptState(f.store, 'attempt-op-1'), 'failed')
+    } finally {
+      f.store.close()
+    }
+  }
+})
+
+test('a store that cannot answer during a resume is an outage, not tampered evidence', async () => {
+  // A real store of this build, closed: its read raises the storage layer's own error.
+  const clock = new adapterTesting.FakeClock(1_000)
+  const closed = await openWorkerDatabase(clock, join(tempDir(), 'closed.sqlite'))
+  const closedArtifacts = evidence.createArtifactStore(closed, { now: () => clock.now() })
+  closed.close()
+  const error = await resumeAfter(f => ({
+    put: request => f.artifacts.put(request),
+    get: ref => f.artifacts.get(ref),
+    find: artifactId => closedArtifacts.find(artifactId),
+  }))
+  assert.equal(error.code, 'ADAPTER_UNAVAILABLE')
+  assert.equal(error.details.reason, 'context-snapshot-store-unavailable')
+  assert.match(error.message, /StorageError/)
+})
+
+test('the byte bound counts UTF-8 bytes, not characters, and admits exactly its limit', async () => {
+  const limit = execution.CONTEXT_PAYLOAD_MAX_BYTES
+  const request = { attemptId: 'attempt-op-1', taskId: 'T-1', workspaceId: 'W-1' }
+  // The rendering grows by exactly the UTF-8 length of the mandatory body.
+  const overhead = execution.renderContextSnapshot(snapshotFor(request, 'a')).bytes - 1
+  const room = limit - overhead
+  const exact = `${'€'.repeat(Math.floor(room / 3))}${'a'.repeat(room % 3)}`
+  const atLimit = execution.renderContextSnapshot(snapshotFor(request, exact))
+  assert.equal(atLimit.bytes, limit, 'the exact boundary is admitted')
+  assert.ok(atLimit.text.length < limit)
+  assert.throws(
+    () => execution.renderContextSnapshot(snapshotFor(request, `${exact}a`)),
+    error => error.code === 'CONTEXT_BUDGET_EXCEEDED' && error.details.bytes === limit + 1,
+  )
+
+  // On the worker's path: fewer characters than the bound, more bytes.
+  const f = await fixture()
+  f.ports.context.state.body = '€'.repeat(Math.ceil(limit / 2))
+  try {
+    assert.ok(f.ports.context.state.body.length < limit)
+    const refused = await f.worker.runAttempt(admission())
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.code, 'CONTEXT_BUDGET_EXCEEDED')
+    assert.equal(refused.error.details.reason, 'context-payload-too-large')
+    assert.equal(f.ports.runtime.prompts.length, 0, 'no session was started')
+  } finally {
+    f.store.close()
+  }
+})
+
+test('a continuation through the production launch adopts the frozen snapshot instead of asking the fabric', async () => {
+  const f = await fixture({ runtime: { hang: true } })
+  try {
+    // The launch claims under the attempt's own agent, so the first process did too.
+    const dead = await startAndDie(f, { claimant: 'Neo-1' })
+    // The provider moves on; asking it again would freeze another context.
+    f.ports.context.state.body = LATER
+    // The binding the §9 saga records in a deployment; the launch refuses an attempt without one.
+    f.store.transaction(tx => execution.insertAttemptWorktree(tx, {
+      attemptId: dead.attemptId,
+      path: dead.registration.path,
+      branch: dead.registration.branch,
+      baseSha: dead.registration.baseSha,
+      createdAt: f.clock.now(),
+    }))
+    const runtimeB = fakeRuntime(f.sessions)
+    const b = workerOver(f.store, f.clock, { ...f.ports, runtime: runtimeB, artifacts: f.artifacts })
+    const launch = controller.createAttemptLaunch({
+      worker: () => b.worker,
+      store: () => f.store,
+      graph: f.ports.graph,
+      agents: async () => [{
+        identity: { id: 'Neo-1' },
+        role: { id: 'worker', contractRevision: 4, strategyRevision: 4 },
+        blueprint: { id: 'BP-1', revision: 17, preset: 'worker', roleId: 'worker' },
+      }],
+      admitting: () => true,
+      bindings: () => undefined,
+      leaseMs: 5_000,
+      clock: f.clock,
+    })
+    const record = await launch.resume({ attemptId: dead.attemptId })
+
+    assert.equal(record.outcome, 'launched', `${record.code}: ${record.reason}`)
+    assert.equal(attemptState(f.store, dead.attemptId), 'completed')
+    assert.equal(f.ports.context.state.calls, 1, 'the fabric was not asked again')
+    assert.equal(runtimeB.prompts.length, 1)
+    assert.ok(runtimeB.prompts[0].includes(SENTINEL), 'the frozen body reaches the session')
+    assert.equal(runtimeB.prompts[0].includes(LATER), false, 'the fabric’s later answer never does')
+    const body = storedBody(f.artifacts, execution.workerReportArtifactId(dead.attemptId))
+    assert.deepEqual(body.contextPayload.snapshot, f.artifacts.find(execution.contextSnapshotArtifactId(dead.attemptId)).ref)
+  } finally {
+    f.store.close()
+  }
 })

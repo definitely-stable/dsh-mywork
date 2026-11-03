@@ -211,6 +211,7 @@ async function workerFixture(options = {}) {
       return realArtifacts.put(request)
     },
     get: ref => realArtifacts.get(ref),
+    find: artifactId => realArtifacts.find(artifactId),
   }
   const worker = execution.createWorker({
     store,

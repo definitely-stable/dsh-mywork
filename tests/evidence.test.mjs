@@ -289,6 +289,33 @@ test('a reference naming another hash is refused, and an unknown id is not found
   store.close()
 })
 
+test('a read by identity alone answers the verified artifact, nothing for an unknown id, and refuses tampered bytes', async () => {
+  const dir = tempDir()
+  const store = await openEvidenceDatabase(dir)
+  const artifacts = evidence.createArtifactStore(store, { now: () => 4_200 })
+  const request = artifactRequest()
+  const { ref } = artifacts.put(request)
+
+  assert.equal(artifacts.find('ev-missing'), undefined)
+  const found = artifacts.find(ref.artifactId)
+  assert.deepEqual(found.ref, ref)
+  assert.deepEqual(found.bytes, request.bytes)
+  assert.equal(found.metadata.kind, 'test-report')
+  assert.equal(found.metadata.attemptId, 'A-1')
+  // A read, not a write transaction: it is answered from inside an open one,
+  // where a second transaction would be refused.
+  assert.deepEqual(store.transaction(() => artifacts.find(ref.artifactId)).ref, ref)
+
+  store.transaction(tx => {
+    tx.exec('DROP TRIGGER artifacts_no_update')
+    tx.run('UPDATE artifacts SET bytes = ? WHERE artifact_id = ?', new TextEncoder().encode('tampered'), ref.artifactId)
+  })
+  const failure = refusal(() => artifacts.find(ref.artifactId), 'hash-mismatch')
+  assert.equal(failure.details.storedHash, ref.hash)
+  assert.notEqual(failure.details.actualHash, ref.hash)
+  store.close()
+})
+
 test('the database itself refuses to rewrite or delete an artifact', async () => {
   const dir = tempDir()
   const store = await openEvidenceDatabase(dir)
