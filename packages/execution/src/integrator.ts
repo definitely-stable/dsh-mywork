@@ -19,9 +19,11 @@
  *    this exact operation (T05-D2a): the operation row records the decision
  *    marker, a pending decision answers with a successful outcome and no write,
  *    and a rejection, expiry, or cancellation settles the operation as
- *    `needs-attention` with a typed refusal. The gate lives here rather than in a
- *    caller because the operation row only exists once this layer has admitted
- *    the integration.
+ *    `needs-attention` with a typed refusal. A decision that was answered but no
+ *    longer covers the artifact — the attempt, its diff, or the configuration
+ *    moved afterwards — is settled the same way instead of failing forever on
+ *    every pass. The gate lives here rather than in a caller because the
+ *    operation row only exists once this layer has admitted the integration.
  * 3. **Landing.** Bring the approved revision into the target checkout *staged*,
  *    then create the integration commit through {@link GitPort.commit} so the
  *    `Refs: mw-<hash>` trailer is written by MyWork and not by a git hook (the
@@ -33,6 +35,10 @@
  * 5. **Idempotent finalize.** The graph moves to `done` once, guarded by the
  *    revision the caller observed; a repeat of the same `operationId` replays the
  *    recorded outcome instead of creating a second commit or a second transition.
+ *    The last step also requires the operation's recorded human decision: a
+ *    landed operation with no approval marker, or one whose decision no longer
+ *    says `approve`, is refused rather than completed on the strength of a
+ *    vanished gate.
  *
  * Everything the integrator needs from the outside arrives as a port: git, the
  * task graph, the attempt/review records, the gate policy, the escalation sink,
@@ -108,6 +114,8 @@ export type IntegrationRefusalReason =
   | 'approval-expired'
   /** The human approval was withdrawn or replaced before it was answered. */
   | 'approval-cancelled'
+  /** The operation has no recorded human approval, or it no longer says `approve`. */
+  | 'approval-required'
   /** The approval no longer describes the attempt's head or diff. */
   | 'stale-approval'
   /** The target branch moved away from the head the integration was decided on. */
@@ -142,6 +150,7 @@ export const INTEGRATION_REFUSAL_REASONS: readonly IntegrationRefusalReason[] = 
   'approval-rejected',
   'approval-expired',
   'approval-cancelled',
+  'approval-required',
   'stale-approval',
   'stale-base',
   'target-dirty',
@@ -182,6 +191,7 @@ export const INTEGRATION_REFUSAL_CODES: Readonly<Record<IntegrationRefusalReason
   'approval-rejected': 'GATE_CANCELLED',
   'approval-expired': 'GATE_EXPIRED',
   'approval-cancelled': 'GATE_CANCELLED',
+  'approval-required': 'TASK_CONFLICT',
   'stale-approval': staleApprovalCode(),
   'stale-base': 'STALE_REVISION',
   'target-dirty': 'TASK_CONFLICT',
@@ -649,11 +659,40 @@ function gatesAllPass(results: readonly GateResult[] | undefined): boolean {
 }
 
 /**
+ * Assert that an approval port can actually file and read a decision.
+ *
+ * The gate is the only thing standing between an approved review and Git, and the
+ * first time it is used is *after* the operation row was inserted: a `TypeError`
+ * there would leave a ledger row nobody can settle. The check is structural, not
+ * `instanceof`, for the same bundling reason as the rest of this module: every
+ * package inlines its dependencies, so the class object a composition passes in is
+ * not the one this file would compare against.
+ * @param port - value the composition supplied as `IntegratorDeps.approval`.
+ * @throws {ExecutionError} `invalid-input` when the port cannot file and read decisions.
+ */
+function assertApprovalPort(port: unknown): asserts port is IntegrationApprovalPort {
+  const usable =
+    typeof port === 'object'
+    && port !== null
+    && typeof (port as { readonly request?: unknown }).request === 'function'
+    && typeof (port as { readonly read?: unknown }).read === 'function'
+  if (!usable) {
+    throw new ExecutionError(
+      'invalid-input',
+      'dsh-mywork: an integrator needs an approval port with request() and read()',
+      { details: { port: port === null ? 'null' : typeof port } },
+    )
+  }
+}
+
+/**
  * Build the integrator over one store, one repository, and one task graph.
  * @param deps - store, ports, clock, and the allocated schema version.
  * @throws {ExecutionError} `schema-missing` when the store lacks a schema this layer writes through.
+ * @throws {ExecutionError} `invalid-input` when the approval port cannot file and read decisions.
  */
 export function createIntegrator(deps: IntegratorDeps): Integrator {
+  assertApprovalPort(deps.approval)
   const { store, git, graph, records, gates, escalation, approval } = deps
   store.transaction(tx =>
     assertClaimSchema(tx, [
@@ -1223,6 +1262,68 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     return fail(error, meta)
   }
 
+  /**
+   * Settle an operation whose answered approval no longer covers the artifact.
+   *
+   * The decision was answered `approve`, so the integrator will never file it
+   * again and no human is waiting on it: if the attempt, its diff, or the
+   * configuration moved after the answer, a bare `STALE_APPROVAL` on every pass
+   * would leave the task `approved` forever with no durable trace of why. The
+   * operation is therefore settled exactly like a closed gate — task
+   * `needs-attention`, an attention row naming the decision and the movement, and
+   * the refusal recorded on the row — so the refusal replays from the ledger
+   * instead of re-running the settlement.
+   *
+   * A transient refusal of the approval port (`ADAPTER_UNAVAILABLE`, …) is *not*
+   * this case: it is returned as a bare failure and the next pass retries.
+   */
+  async function settleStaleApproval(
+    record: IntegrationOperationRecord,
+    error: MyWorkErrorShape,
+    decisionId: string | null,
+    meta: OperationMeta,
+  ): Promise<Result<IntegrationOutcome>> {
+    const attentionReason: NeedsAttentionReason = 'reconciliation-divergence'
+    // The row's marker is authoritative, but a port that names the decision in its
+    // own refusal is a second source: use it rather than recording a nameless
+    // settlement when the caller could not read the marker.
+    const fromPort = error.details['decisionId']
+    const resolvedId = decisionId ?? (typeof fromPort === 'string' && fromPort !== '' ? fromPort : null)
+    const named = resolvedId === null ? 'the human approval' : `the human approval "${resolvedId}"`
+    const detail = `${named} of integration "${record.operationId}" no longer covers the approved artifact: ${error.message}`
+    const observed = await ensureIntegrating(record, meta)
+    const moved = observed.ok
+      ? await transition(record.taskId, 'needs-attention', observed.value, meta)
+      : observed
+    const raised = await escalation.raise(
+      { taskId: record.taskId, attemptId: record.attemptId, reason: attentionReason, detail, at: now() },
+      meta,
+    )
+    let escalationFailure: string | undefined
+    if (!raised.ok) escalationFailure = raised.error.code
+    const refusal = new MyWorkError(error.code, error.message, {
+      details: Object.freeze({
+        reason: 'stale-approval',
+        ...error.details,
+        decisionId: resolvedId,
+        taskMoved: moved.ok,
+        ...(moved.ok ? {} : { taskMoveFailure: moved.error.code }),
+        ...(escalationFailure === undefined ? {} : { escalationFailure }),
+      }),
+    })
+    store.transaction(tx =>
+      advanceIntegrationOperation(tx, record.operationId, record.state, {
+        state: 'needs-attention',
+        refusal: serializeRefusal(refusal),
+        attentionReason,
+        ...(raised.ok ? { attentionMarker: raised.value } : {}),
+        ...(resolvedId === null ? {} : { decisionMarker: resolvedId }),
+        at: now(),
+      }),
+    )
+    return fail(refusal, meta)
+  }
+
   /** Run the workspace's gates against the integrated head. */
   async function runGates(
     record: IntegrationOperationRecord,
@@ -1301,6 +1402,32 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
       return refuse('integration-not-landed', `integration "${record.operationId}" has no landed head`, {
         operationId: record.operationId,
       }, meta)
+    }
+    // The last step is still gated: a landed operation may only become `done`
+    // while its recorded human decision exists and says `approve`. A row without a
+    // marker was landed by a build that had no gate (or by a composition that
+    // skipped it), and completing it would launder that Git effect into `done`.
+    if (record.decisionMarker === null) {
+      return refuse(
+        'approval-required',
+        `integration "${record.operationId}" has no recorded human approval`,
+        { operationId: record.operationId },
+        meta,
+      )
+    }
+    const approvalRead = await approval.read(record, meta)
+    if (!approvalRead.ok) return fail(approvalRead.error, meta)
+    if (approvalRead.value.state !== 'approved') {
+      return refuse(
+        'approval-required',
+        `the human approval "${approvalRead.value.decisionId}" of integration "${record.operationId}" is "${approvalRead.value.state}", not "approved"`,
+        {
+          operationId: record.operationId,
+          decisionId: approvalRead.value.decisionId,
+          approvalState: approvalRead.value.state,
+        },
+        meta,
+      )
     }
     const review = await records.reviewOf(record.attemptId, meta)
     if (!review.ok) return fail(review.error, meta)
@@ -1384,7 +1511,10 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
    * human approval. While the approval is pending the operation is *waiting*: the
    * outcome is successful, the ledger stays in `landing`, and neither the graph
    * nor the repository is touched. Only an `approved` decision proceeds — and it
-   * must still describe the artifact the reviewer approved.
+   * must still describe the artifact the reviewer approved. A decision that was
+   * answered but drifted away from the artifact is settled as
+   * `needs-attention`, because the answer will never be re-filed and a bare
+   * `STALE_APPROVAL` would leave the task `approved` with nobody looking.
    */
   async function resume(
     record: IntegrationOperationRecord,
@@ -1397,7 +1527,17 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     if (!subject.ok) return fail(subject.error, meta)
 
     const verdict = await ensureApproval(record, meta)
-    if (!verdict.ok) return fail(verdict.error, meta)
+    if (!verdict.ok) {
+      if (verdict.error.code === staleApprovalCode()) {
+        // `ensureApproval` records the decision marker on the row it re-read; the
+        // record this function was handed may predate that write (the first pass
+        // is exactly the pass that files the request), so the settlement must name
+        // the decision from the current row rather than from the stale copy.
+        const current = readRow(record.operationId) ?? record
+        return settleStaleApproval(current, verdict.error, current.decisionMarker, meta)
+      }
+      return fail(verdict.error, meta)
+    }
     if (verdict.value.state === 'pending') {
       // Waiting is a successful, non-terminal outcome: the operation row stays in
       // `landing` and the task stays `approved`, so nothing a human has not
@@ -1415,7 +1555,12 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     }
 
     const revalidated = await revalidateApprovedSubstrate(record, subject.value, meta)
-    if (!revalidated.ok) return fail(revalidated.error, meta)
+    if (!revalidated.ok) {
+      if (revalidated.error.code === staleApprovalCode()) {
+        return settleStaleApproval(record, revalidated.error, verdict.value.decisionId, meta)
+      }
+      return fail(revalidated.error, meta)
+    }
 
     const observed = await ensureIntegrating(record, meta)
     if (!observed.ok) return fail(observed.error, meta)

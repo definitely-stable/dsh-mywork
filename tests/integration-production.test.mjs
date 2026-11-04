@@ -882,11 +882,12 @@ function application(home, pieces, options = {}) {
     ...(options.reviewEvidence === false ? {} : { reviewEvidence: pieces.evidence }),
     // T05-D2a: the escalation carrier and the approval gate are one pair, so a
     // scenario either injects both (the seam-level fakes) or neither (the
-    // deployment's own production pair). A single injected half is missing 'approval'
-    // or 'attention' by design and is covered by the surface-level tests.
-    ...(options.integrationAttention === false
-      ? {}
-      : { integrationAttention: pieces.attention.port, integrationApproval: pieces.approval.port }),
+    // deployment's own production pair). The two flags exist so the surface tests
+    // can state the half-pair cases the composition refuses: an injected half
+    // without its counterpart is `missing` the absent one, never silently paired
+    // with the production gate.
+    ...(options.integrationAttention === false ? {} : { integrationAttention: pieces.attention.port }),
+    ...(options.integrationApproval === false ? {} : { integrationApproval: pieces.approval.port }),
     ...(pieces.policyKind === 'none' ? {} : { gatePolicies: Object.freeze([policyOf(pieces.policyKind)]) }),
     // `R-73`: the pin a gate run carries is the attempt's `headSha ?? baseSha`, and
     // nothing writes a head. A live reader would refuse every attempt that committed
@@ -1195,6 +1196,7 @@ test('without the evidence seam the deployment publishes no review path, and the
   const { pieces, app } = await startScenario('w-e2e-no-review-path', {
     reviewEvidence: false,
     integrationAttention: false,
+    integrationApproval: false,
   })
 
   assert.equal(app.attempts.composed, true, 'the attempt pipeline is composed and does run')
@@ -1214,6 +1216,82 @@ test('without the evidence seam the deployment publishes no review path, and the
   process.stdout.write(
     `integration-production no-path: reviewPath=${String(app.reviewPath.composed)}/${JSON.stringify(app.reviewPath.missing)} `
       + `integration=${String(app.integration.composed)}/${JSON.stringify(app.integration.missing)}\n`,
+  )
+})
+
+test('T05-D2a: only the attention carrier is injected, so the approval half is the missing seam', async () => {
+  assertScratchHome()
+  // Fail-closed half pair, control (a). The production gate pair is composed only
+  // when the deployment injected **neither** half: naming the escalation carrier
+  // alone leaves the release gate unnamed, and the composition refuses rather than
+  // pairing the injected carrier with a production gate the deployment never
+  // stated. Without this control a future "helpful" fallback would compile, pass
+  // every other suite, and silently replace one half of the gate.
+  const pieces = fixture({})
+  const home = tempDir('w-e2e-half-attention-home-')
+  const app = application(home, pieces, {
+    instanceId: 'w-e2e-half-attention',
+    integrationApproval: false,
+  })
+  await app.start()
+
+  assert.equal(app.attempts.composed, true, 'the attempt pipeline is unaffected by the gate pair')
+  assert.equal(app.integration.composed, false, 'half a gate does not compose an integrator')
+  assert.deepEqual(app.integration.missing, ['approval'], 'the absent half is named, not replaced by a production one')
+  assert.equal(app.integration.approval.composed, false, 'and the pair reports itself incomplete')
+  assert.equal(app.integrationContinuation.composed(), false, 'no integrator, so no continuation starts one')
+  assert.deepEqual(app.integrationContinuation.entries(), [], 'and no pass ran')
+
+  const refused = refusal(await app.integration.integrate({
+    attemptId: ATTEMPT_ID,
+    expectedRevision: 1,
+    meta: integrationMeta('integration:half-attention'),
+  }))
+  assert.equal(refused.code, 'ADAPTER_UNAVAILABLE')
+  assert.equal(refused.details.reason, 'surface-not-composed')
+  assert.equal(refused.details.seam, 'approval', 'the refusal names the half the deployment did not state')
+  assert.equal(pieces.git.commits, 0, 'nothing touched the repository: there is no gate to land through')
+
+  process.stdout.write(
+    `integration-production half-attention: integration=${String(app.integration.composed)}/${JSON.stringify(app.integration.missing)} `
+      + `seam=${String(refused.details.seam)} commits=${pieces.git.commits}\n`,
+  )
+})
+
+test('T05-D2a: only the approval port is injected, so the attention half is the missing seam', async () => {
+  assertScratchHome()
+  // Fail-closed half pair, control (b): the mirror of the case above. An approval
+  // injected without the carrier it escalates through is still half a gate — the
+  // integrator could file a decision but could not record the conflict row a human
+  // reads — so the composition refuses and names the missing half.
+  const pieces = fixture({})
+  const home = tempDir('w-e2e-half-approval-home-')
+  const app = application(home, pieces, {
+    instanceId: 'w-e2e-half-approval',
+    integrationAttention: false,
+  })
+  await app.start()
+
+  assert.equal(app.attempts.composed, true, 'the attempt pipeline is unaffected by the gate pair')
+  assert.equal(app.integration.composed, false, 'half a gate does not compose an integrator')
+  assert.deepEqual(app.integration.missing, ['attention'], 'the absent half is named, not replaced by a production one')
+  assert.equal(app.integration.approval.composed, false, 'and the pair reports itself incomplete')
+  assert.equal(app.integrationContinuation.composed(), false, 'no integrator, so no continuation starts one')
+  assert.deepEqual(app.integrationContinuation.entries(), [], 'and no pass ran')
+
+  const refused = refusal(await app.integration.integrate({
+    attemptId: ATTEMPT_ID,
+    expectedRevision: 1,
+    meta: integrationMeta('integration:half-approval'),
+  }))
+  assert.equal(refused.code, 'ADAPTER_UNAVAILABLE')
+  assert.equal(refused.details.reason, 'surface-not-composed')
+  assert.equal(refused.details.seam, 'attention', 'the refusal names the half the deployment did not state')
+  assert.equal(pieces.git.commits, 0, 'nothing touched the repository: there is no carrier to escalate through')
+
+  process.stdout.write(
+    `integration-production half-approval: integration=${String(app.integration.composed)}/${JSON.stringify(app.integration.missing)} `
+      + `seam=${String(refused.details.seam)} commits=${pieces.git.commits}\n`,
   )
 })
 

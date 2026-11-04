@@ -1021,10 +1021,10 @@ function application(home, pieces, options = {}) {
     }),
     attemptContext: pieces.context,
     reviewEvidence: pieces.evidence,
-    // T05-D2a: the escalation carrier and the human approval gate are one pair; a
-    // scenario states it whole. The production pair is what this application
-    // composes when neither half is injected, and that is the acceptance test's
-    // subject — here both fakes stand in so the composition path is what is read.
+    // T05-D2a: the escalation carrier and the human approval gate are one pair, and
+    // the application composes the production pair from its own store and the
+    // durable decision records when neither half is injected. That is deliberate:
+    // this suite exercises the delivered composition, never a fake half of it.
     gatePolicies: Object.freeze([policyOf()]),
     // `R-73`: the gates and the worker share one reader, so the pin, the verdicts and
     // the approval speak about one head — the one the fake session's commit left.
@@ -1522,9 +1522,9 @@ test('an expired approval settles with GATE_EXPIRED and human-gate-deadline-exce
 })
 
 // ---------------------------------------------------------------------------------------------
-// 6. A decision bound to another head: STALE_APPROVAL, no Git effect.
+// 6. A decision bound to another head: STALE_APPROVAL settles durably, no Git effect.
 // ---------------------------------------------------------------------------------------------
-test('a decision bound to another head is STALE_APPROVAL: the integrator refuses before any Git write', async () => {
+test('a decision bound to another head is STALE_APPROVAL settled durably as needs-attention: no Git write, replayable refusal', async () => {
   assertScratchHome()
   const { pieces, app } = await startScenario('wp4-stale')
   const { claim } = await approveReview(app, pieces)
@@ -1547,38 +1547,82 @@ test('a decision bound to another head is STALE_APPROVAL: the integrator refuses
   assert.equal(filed.state, 'pending')
   const commitsBefore = pieces.git.commits
   const landsBefore = landCalls(pieces).length
+  const edgesBefore = pieces.graph.journal().length
 
   await pieces.clock.advance(INTERVAL_MS)
   await waitFor(
-    () => app.integration.entries().some(record => record.code === 'STALE_APPROVAL'),
-    'the integrator to refuse the head-mismatched decision',
+    () => app.integrationContinuation.entries().some(record => record.code === 'STALE_APPROVAL'),
+    'the continuation to consume the head-mismatched decision',
   )
 
+  // ---- A refusal nobody can heal settles durably instead of retrying forever. ----
   const [operation] = operationRows(app)
   assert.equal(operation.operation_id, operationId)
-  assert.equal(operation.state, 'landing', 'the refusal wrote no ledger settlement')
+  assert.equal(operation.state, 'needs-attention', 'a stale approval settles into a human queue, not a retry loop')
   assert.equal(operation.decision_marker, decisionId, 'the marker records the question it consumed')
   assert.equal(operation.approved_head_sha, COMMIT_SHA)
   assert.equal(operation.landed_head_sha, null)
   assert.equal(operation.commit_sha, null)
-  assert.equal(operation.refusal, null, 'a port refusal is the call record, not a settlement')
+  const settledRefusal = JSON.parse(operation.refusal)
+  assert.equal(settledRefusal.code, 'STALE_APPROVAL')
+  assert.equal(settledRefusal.details.reason, 'head-mismatch', 'the refusal names the binding that failed')
+  assert.equal(settledRefusal.details.decisionId, decisionId)
+  assert.equal(settledRefusal.details.taskMoved, true)
+
+  // ---- The attention is durable: catalogue reason, artifact, audit row, graph move. ----
+  assert.equal(operation.attention_reason, 'reconciliation-divergence')
+  assert.notEqual(operation.attention_marker, null)
+  const attention = artifactJsonById(app, operation.attention_marker)
+  assert.equal(attention.operationId, operationId)
+  assert.equal(attention.taskId, TASK_ID)
+  assert.equal(attention.attemptId, ATTEMPT_ID)
+  assert.equal(attention.reason, 'reconciliation-divergence')
+  assert.match(attention.detail, /no longer covers the approved artifact/)
+  assert.match(attention.detail, new RegExp(decisionId))
+  const audit = app.evidence.audit.read({}).filter(entry => entry.type === 'task.modified' && entry.taskId === TASK_ID)
+  assert.equal(audit.length, 1, 'the settlement wrote one durable attention row')
+  assert.equal(audit[0].artifactId, operation.attention_marker)
   assert.equal(landCalls(pieces).length, landsBefore, 'no landing call')
   assert.equal(pieces.git.commits, commitsBefore, 'no commit')
-  assert.equal(pieces.graph.task().state, 'approved', 'a refused gate is not progress')
-  assert.deepEqual(tail(pieces, 1), ['reviewing->approved'])
+  assert.equal(pieces.graph.task().state, 'needs-attention')
+  assert.deepEqual(tail(pieces, 2), ['approved->integrating', 'integrating->needs-attention'])
+  assert.equal(pieces.graph.journal().length, edgesBefore + 2, 'the settlement moved the task exactly twice')
   const record = app.integration.entries().find(entry => entry.code === 'STALE_APPROVAL')
   assert.equal(record.outcome, 'refused')
   assert.match(record.reason, /approves head/)
-  const pass = app.integrationContinuation.entries().at(-1)
-  assert.equal(pass.outcome, 'refused')
-  assert.equal(pass.code, 'STALE_APPROVAL')
-  assert.equal(pass.operationId, operationId)
+  assert.equal(app.integrationContinuation.entries().at(-1).outcome, 'refused')
+  assert.equal(app.integrationContinuation.entries().at(-1).code, 'STALE_APPROVAL')
+  assert.equal(app.integrationContinuation.entries().at(-1).operationId, operationId)
+
+  // ---- The decision is left exactly as it was: pending, never consumed, never re-asked. ----
   const decisions = decisionRows(app)
   assert.equal(decisions.length, 1)
-  assert.equal(decisions[0].state, 'pending', 'the stale decision is not consumed by the refusal')
+  assert.equal(decisions[0].decision_id, decisionId)
+  assert.equal(decisions[0].state, 'pending', 'the stale decision is not consumed by the settlement')
+
+  // ---- A replay returns the recorded refusal and repeats no settlement. ----
+  const auditBefore = app.evidence.audit.read({}).length
+  const replayed = refusal(await app.integration.integrate({
+    attemptId: ATTEMPT_ID,
+    expectedRevision: pieces.graph.task().revision,
+    meta: metaOf(operationId),
+  }))
+  assert.equal(replayed.code, 'STALE_APPROVAL')
+  assert.equal(replayed.details.reason, 'head-mismatch')
+  assert.equal(replayed.details.decisionId, decisionId)
+  const [afterReplay] = operationRows(app)
+  assert.equal(afterReplay.state, 'needs-attention')
+  assert.equal(afterReplay.refusal, operation.refusal, 'the recorded refusal replays unchanged')
+  assert.equal(afterReplay.attention_marker, operation.attention_marker)
+  assert.equal(afterReplay.updated_at, operation.updated_at, 'the replay wrote nothing')
+  assert.equal(pieces.graph.journal().length, edgesBefore + 2, 'the replay moved nothing')
+  assert.equal(pieces.git.commits, commitsBefore)
+  assert.equal(landCalls(pieces).length, landsBefore)
+  assert.equal(app.evidence.audit.read({}).length, auditBefore, 'the replay raised no second attention')
 
   process.stdout.write(
-    `wp4 stale: code=${String(record.code)} operation=${operation.state} `
-      + `decision=${String(decisions[0].state)} lands=${landCalls(pieces).length} task=${pieces.graph.task().state}\n`,
+    `wp4 stale: code=${String(settledRefusal.code)} operation=${operation.state} `
+      + `attention=${operation.attention_reason} decision=${String(decisions[0].state)} `
+      + `replay=${replayed.code} lands=${landCalls(pieces).length} task=${pieces.graph.task().state}\n`,
   )
 })

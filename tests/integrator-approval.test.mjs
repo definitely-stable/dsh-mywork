@@ -14,6 +14,12 @@
  *   then lands, gates, and finalizes exactly once.
  * - `rejected` / `expired` / `cancelled` settle the operation as
  *   `needs-attention` with a typed refusal (`GATE_CANCELLED` / `GATE_EXPIRED`).
+ * - an answered `approve` whose artifact drifted afterwards (attempt head, diff,
+ *   or configuration) settles the operation as `needs-attention` too: the
+ *   decision will never be re-filed, so a bare `STALE_APPROVAL` on every pass
+ *   would leave the task `approved` with nobody looking.
+ * - `finalize` requires the recorded human decision to exist and say `approve`;
+ *   a terminal operation still replays from the ledger before any gate is read.
  *
  * The store is a real SQLite opened with the integration migration; the ports are
  * fakes. The Git port is deliberately in-memory: the property under test is *when*
@@ -277,10 +283,11 @@ function escalationPort() {
  * `request` records the operation it was handed — the test asserts the row
  * already exists and is in `landing` — and answers with the deterministic id the
  * production carrier derives. `read` answers `state.state`, which a test moves to
- * play the human's answer or the deadline.
+ * play the human's answer or the deadline; `state.readError` makes it fail like
+ * the production carrier does for a transient store failure or a stale binding.
  */
 function approvalPort(options = {}) {
-  const state = { state: options.state ?? 'approved' }
+  const state = { state: options.state ?? 'approved', readError: options.readError ?? null }
   const requests = []
   const reads = []
   return {
@@ -299,6 +306,9 @@ function approvalPort(options = {}) {
     },
     async read(operation, meta) {
       reads.push(operation.operationId)
+      if (state.readError !== null) {
+        return core.fail(new core.MyWorkError(state.readError.code, state.readError.message), meta)
+      }
       return core.ok(
         Object.freeze({
           decisionId: operation.decisionMarker ?? `gate-${operation.operationId}`,
@@ -390,6 +400,51 @@ function openOperations(store) {
 /** The Git calls that would have a repository effect. */
 function effects(git) {
   return git.state.calls.filter(call => call.startsWith('land:') || call.startsWith('commit:'))
+}
+
+/**
+ * Insert a `landed` operation row directly, as a crash after a landing leaves it.
+ *
+ * The row is what `finalize` exists for: the commit is in the target checkout and
+ * the gates are green, but the graph move is still owed. Tests that need a landed
+ * row with a chosen decision marker use this instead of landing through the gate,
+ * because the marker is exactly what the finalize gate is about.
+ */
+function insertLandedOperation(fixture, overrides = {}) {
+  const at = fixture.clock.now()
+  const gates = JSON.stringify([
+    {
+      id: 'gate-1',
+      headSha: LANDED_SHA,
+      exitCode: 0,
+      verdict: 'pass',
+      artifactRef: { artifactId: 'gate-log-1', hash: '0'.repeat(64) },
+    },
+  ])
+  const record = Object.freeze({
+    operationId: 'op-1',
+    taskId: 'T-1',
+    attemptId: 'A-1',
+    workspaceId: 'W-1',
+    state: 'landed',
+    strategy: 'merge-no-ff',
+    baseSha: BASE_SHA,
+    approvedHeadSha: HEAD_SHA,
+    approvedDiffHash: DIFF_HASH,
+    landedHeadSha: LANDED_SHA,
+    commitSha: COMMIT_SHA,
+    graphRevision: null,
+    gates,
+    refusal: null,
+    attentionReason: null,
+    attentionMarker: null,
+    decisionMarker: 'gate-op-1',
+    createdAt: at,
+    updatedAt: at,
+    ...overrides,
+  })
+  fixture.store.transaction(tx => execution.insertIntegrationOperation(tx, record))
+  return record
 }
 
 test('a pending gate answers with a waiting outcome and touches neither the graph nor Git', async () => {
@@ -549,10 +604,11 @@ test('a cancelled gate is refused with GATE_CANCELLED and no landing', async () 
   assert.equal(fixture.integrator.operation('op-1').state, 'needs-attention')
 })
 
-test('a moved attempt after the answer is refused with STALE_APPROVAL and no landing', async () => {
+test('a moved attempt after the answer settles the operation with STALE_APPROVAL and durable attention', async () => {
   // (ж) The approval describes a patch against a base; an attempt that moved
-  // while the gate was open no longer carries it. The refusal comes before the
-  // graph move and before Git, and the gate stays where it was.
+  // while the gate was open no longer carries it. The answered decision is never
+  // re-filed, so the operation must settle durably instead of failing forever:
+  // no land, task needs-attention, an attention row, a replayable refusal.
   const fixture = await scenario({ approvalOptions: { state: 'pending' } })
   const waiting = unwrap(await fixture.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() }))
   assert.equal(waiting.approval.state, 'pending')
@@ -563,17 +619,36 @@ test('a moved attempt after the answer is refused with STALE_APPROVAL and no lan
 
   assert.equal(stale.error.code, execution.staleApprovalCode())
   assert.equal(stale.error.details.reason, 'stale-approval')
+  assert.equal(stale.error.details.decisionId, 'gate-op-1')
   assert.equal(stale.error.details.reviewed, HEAD_SHA)
   assert.equal(stale.error.details.current, 'f'.repeat(40))
   assert.deepEqual(effects(fixture.git), [], 'a moved attempt is not landed')
-  assert.equal(fixture.graph.tasks.get('T-1').state, 'approved', 'the graph is not moved before the substrate is revalidated')
-  assert.equal(fixture.integrator.operation('op-1').state, 'landing', 'the operation stays resumable')
-  assert.equal(fixture.escalation.raised.length, 0)
+  assert.equal(fixture.graph.tasks.get('T-1').state, 'needs-attention', 'the drift is settled, not retried forever')
+  assert.deepEqual(
+    fixture.graph.calls.filter(call => call.startsWith('transition:')),
+    ['transition:T-1->integrating:3', 'transition:T-1->needs-attention:4'],
+  )
+  assert.equal(fixture.escalation.raised.length, 1, 'the board is told the artifact moved under the answer')
+  assert.equal(fixture.escalation.raised[0].reason, 'reconciliation-divergence')
+  assert.match(fixture.escalation.raised[0].detail, /gate-op-1/)
+  assert.match(fixture.escalation.raised[0].detail, /moved/)
+
+  const row = fixture.integrator.operation('op-1')
+  assert.equal(row.state, 'needs-attention')
+  assert.equal(row.attentionReason, 'reconciliation-divergence')
+  assert.equal(row.attentionMarker, 'attention-1')
+  assert.equal(JSON.parse(row.refusal).code, execution.staleApprovalCode())
+  assert.deepEqual(openOperations(fixture.store), [], 'a settled operation is not open')
+
+  const replayed = refusal(await fixture.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() }))
+  assert.equal(replayed.error.code, execution.staleApprovalCode())
+  assert.equal(replayed.error.details.decisionId, 'gate-op-1')
+  assert.equal(fixture.escalation.raised.length, 1, 'a replay replays the recorded refusal, not the settlement')
 })
 
-test('a moved diff after the answer is refused with STALE_APPROVAL and no landing', async () => {
+test('a moved diff after the answer settles the operation with STALE_APPROVAL and no landing', async () => {
   // (з) The attempt's head did not move, but the diff against the recorded base is
-  // not the approved one: the same refusal, again before any Git effect.
+  // not the approved one: the same durable settlement, again before any Git effect.
   const fixture = await scenario({ approvalOptions: { state: 'pending' } })
   unwrap(await fixture.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() }))
 
@@ -583,10 +658,173 @@ test('a moved diff after the answer is refused with STALE_APPROVAL and no landin
 
   assert.equal(stale.error.code, execution.staleApprovalCode())
   assert.equal(stale.error.details.reason, 'stale-approval')
+  assert.equal(stale.error.details.decisionId, 'gate-op-1')
   assert.equal(stale.error.details.reviewed, DIFF_HASH)
   assert.equal(stale.error.details.current, 'f'.repeat(64))
   assert.deepEqual(effects(fixture.git), [])
-  assert.equal(fixture.graph.tasks.get('T-1').state, 'approved')
+  assert.equal(fixture.graph.tasks.get('T-1').state, 'needs-attention')
+  assert.equal(fixture.escalation.raised.length, 1)
+  assert.match(fixture.escalation.raised[0].detail, /gate-op-1/)
+  assert.match(fixture.escalation.raised[0].detail, /diff/)
+  assert.equal(fixture.integrator.operation('op-1').state, 'needs-attention')
+})
+
+test('a config drift after the answer settles the operation with STALE_APPROVAL and durable attention', async () => {
+  // (и) The production carrier refuses a decision whose config binding drifted;
+  // the integrator sees a typed STALE_APPROVAL from `read` and must settle it the
+  // same way — the decision is answered, so no future pass can make it current.
+  const fixture = await scenario({ approvalOptions: { state: 'pending' } })
+  unwrap(await fixture.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() }))
+
+  fixture.approval.state.state = 'approved'
+  fixture.approval.state.readError = {
+    code: 'STALE_APPROVAL',
+    message: 'the config revision changed from 3 to 4 while the approval was pending',
+  }
+  const stale = refusal(await fixture.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() }))
+
+  assert.equal(stale.error.code, execution.staleApprovalCode())
+  assert.equal(stale.error.details.reason, 'stale-approval')
+  assert.equal(stale.error.details.decisionId, 'gate-op-1')
+  assert.deepEqual(effects(fixture.git), [], 'a config drift is not landed')
+  assert.equal(fixture.graph.tasks.get('T-1').state, 'needs-attention')
+  assert.equal(fixture.escalation.raised.length, 1)
+  assert.equal(fixture.escalation.raised[0].reason, 'reconciliation-divergence')
+  assert.match(fixture.escalation.raised[0].detail, /gate-op-1/)
+  assert.match(fixture.escalation.raised[0].detail, /config revision/)
+
+  const row = fixture.integrator.operation('op-1')
+  assert.equal(row.state, 'needs-attention')
+  assert.equal(row.attentionMarker, 'attention-1')
+  assert.equal(JSON.parse(row.refusal).code, execution.staleApprovalCode())
+
+  const replayed = refusal(await fixture.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() }))
+  assert.equal(replayed.error.code, execution.staleApprovalCode())
+  assert.equal(fixture.escalation.raised.length, 1, 'the replay does not settle a second time')
+})
+
+test('a first-pass stale approval read settles with the decision id the request recorded', async () => {
+  // (и²) The pre-filed decision is already bound to another head, so `read` fails
+  // STALE_APPROVAL on the very first pass — the same pass that records the marker.
+  // The settlement must name that decision: the in-memory record predates the
+  // marker write, and a nameless settlement breaks the attention detail.
+  const fixture = await scenario({
+    approvalOptions: {
+      readError: {
+        code: 'STALE_APPROVAL',
+        message: 'the decision approves head "foreign" instead of the approved head',
+      },
+    },
+  })
+  const stale = refusal(await fixture.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() }))
+
+  assert.equal(stale.error.code, execution.staleApprovalCode())
+  assert.equal(stale.error.details.reason, 'stale-approval')
+  assert.equal(stale.error.details.decisionId, 'gate-op-1', 'the settlement names the decision the request recorded')
+  assert.deepEqual(effects(fixture.git), [])
+  assert.equal(fixture.graph.tasks.get('T-1').state, 'needs-attention')
+  assert.equal(fixture.escalation.raised.length, 1)
+  assert.match(fixture.escalation.raised[0].detail, /gate-op-1/, 'the attention detail names the decision')
+
+  const row = fixture.integrator.operation('op-1')
+  assert.equal(row.state, 'needs-attention')
+  assert.equal(row.decisionMarker, 'gate-op-1', 'the marker the request recorded is kept on the row')
+  assert.equal(JSON.parse(row.refusal).code, execution.staleApprovalCode())
+
+  const replayed = refusal(await fixture.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() }))
+  assert.equal(replayed.error.code, execution.staleApprovalCode())
+  assert.equal(replayed.error.details.decisionId, 'gate-op-1', 'the replay carries the id too')
+  assert.equal(fixture.escalation.raised.length, 1, 'the replay does not settle a second time')
+})
+
+test('a transient approval-port failure after approve stays retryable and raises no attention', async () => {
+  // (к) `ADAPTER_UNAVAILABLE` is not drift: nothing has changed under the answer,
+  // so the operation stays `landing` and the next pass retries and succeeds.
+  const fixture = await scenario({ approvalOptions: { state: 'pending' } })
+  unwrap(await fixture.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() }))
+
+  fixture.approval.state.state = 'approved'
+  fixture.approval.state.readError = { code: 'ADAPTER_UNAVAILABLE', message: 'the decision store is closed' }
+  const failed = refusal(await fixture.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() }))
+
+  assert.equal(failed.error.code, 'ADAPTER_UNAVAILABLE')
+  assert.equal(fixture.graph.tasks.get('T-1').state, 'approved', 'a transient failure moves nothing')
+  assert.equal(fixture.integrator.operation('op-1').state, 'landing', 'the operation stays resumable')
+  assert.equal(fixture.escalation.raised.length, 0, 'a transient failure is not a human matter')
+  assert.deepEqual(effects(fixture.git), [])
+
+  fixture.approval.state.readError = null
+  const done = unwrap(await fixture.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() }))
+  assert.equal(done.state, 'done', 'the retry after the transient failure completes')
+  assert.equal(fixture.escalation.raised.length, 0)
+  assert.equal(fixture.git.state.calls.filter(call => call.startsWith('land:')).length, 1)
+})
+
+test('the integrator refuses to be built without a usable approval port', async () => {
+  // The gate is used only after the operation row was inserted, so a missing port
+  // must fail at construction rather than as a TypeError on the first `integrate`.
+  const fixture = await scenario()
+  const deps = {
+    store: fixture.store,
+    git: fixture.git,
+    graph: fixture.graph.port,
+    records: fixture.records,
+    gates: fixture.gates,
+    escalation: fixture.escalation,
+    clock: fixture.clock,
+    integrationSchemaVersion: fixture.version,
+  }
+  const unusable = [undefined, null, {}, { request: async () => {} }, { request: 42, read: async () => {} }]
+  for (const approval of unusable) {
+    assert.throws(
+      () => execution.createIntegrator({ ...deps, approval }),
+      error => error.code === 'invalid-input',
+      `approval ${JSON.stringify(approval)} must be refused at construction`,
+    )
+  }
+  const valid = execution.createIntegrator({ ...deps, approval: fixture.approval })
+  assert.equal(typeof valid.integrate, 'function')
+})
+
+test('finalize requires a recorded approved decision, and replays settled rows unchanged', async () => {
+  // `done` is the last place the human decision is checked: a landed operation
+  // without the gate's marker must not be completed, because that would launder a
+  // Git effect that no decision covers into the terminal state.
+  const missing = await scenario({ taskState: 'integrating' })
+  insertLandedOperation(missing, { decisionMarker: null })
+  const required = refusal(await missing.integrator.finalize({ expectedRevision: 3, meta: meta() }))
+  assert.equal(required.error.code, 'TASK_CONFLICT')
+  assert.equal(required.error.details.reason, 'approval-required')
+  assert.equal(missing.graph.tasks.get('T-1').state, 'integrating', 'the graph is not moved')
+  assert.equal(missing.integrator.operation('op-1').state, 'landed', 'the operation stays resumable')
+  assert.equal(missing.escalation.raised.length, 0)
+
+  const withdrawn = await scenario({ taskState: 'integrating', approvalOptions: { state: 'rejected' } })
+  insertLandedOperation(withdrawn)
+  const refused = refusal(await withdrawn.integrator.finalize({ expectedRevision: 3, meta: meta() }))
+  assert.equal(refused.error.code, 'TASK_CONFLICT')
+  assert.equal(refused.error.details.reason, 'approval-required')
+  assert.equal(refused.error.details.decisionId, 'gate-op-1')
+  assert.equal(refused.error.details.approvalState, 'rejected')
+  assert.equal(withdrawn.integrator.operation('op-1').state, 'landed')
+
+  const transient = await scenario({
+    taskState: 'integrating',
+    approvalOptions: { readError: { code: 'ADAPTER_UNAVAILABLE', message: 'the decision store is closed' } },
+  })
+  insertLandedOperation(transient)
+  const failed = refusal(await transient.integrator.finalize({ expectedRevision: 3, meta: meta() }))
+  assert.equal(failed.error.code, 'ADAPTER_UNAVAILABLE', 'a transient read failure stays retryable')
+  assert.equal(transient.integrator.operation('op-1').state, 'landed')
+  assert.equal(transient.escalation.raised.length, 0)
+
+  // A terminal operation replays from the ledger before any gate is consulted.
+  const replay = await scenario()
+  unwrap(await replay.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() }))
+  const readsBefore = replay.approval.reads.length
+  const again = unwrap(await replay.integrator.finalize({ expectedRevision: 5, meta: meta() }))
+  assert.equal(again.state, 'done')
+  assert.equal(replay.approval.reads.length, readsBefore, 'a replay reads only the ledger')
 })
 
 test('the open-operation query lists waiting operations oldest first and drops settled ones', async () => {
