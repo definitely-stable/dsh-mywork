@@ -323,6 +323,7 @@ export {
 export {
   ATTEMPT_LAUNCH_CAPACITY,
   ATTEMPT_LAUNCH_CORRELATION_ID,
+  ATTEMPT_LAUNCH_END_UNKNOWN_CODE,
   LAUNCH_EVENT_BY_OUTCOME,
   buildAttemptInstructions,
   createAttemptLaunch,
@@ -418,8 +419,10 @@ export {
   DshAgentRuntime,
   DshSessionAdapter,
   DshSessionRefusal,
+  lastTurnEndOf,
   mountDshRuntime,
   resolveDshAgentLiveness,
+  sessionTurnFloor,
   type DshAgent,
   type DshAgentRegistry,
   type DshCommandExecution,

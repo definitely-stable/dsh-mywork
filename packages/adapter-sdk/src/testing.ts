@@ -15,6 +15,8 @@ import type {
   AgentRuntimePort,
   AgentRuntimeStatus,
   AgentStartRequest,
+  AgentTurnEnd,
+  AgentTurnEndKind,
   CatalogModel,
   ClockPort,
   ContextCandidate,
@@ -131,6 +133,12 @@ export interface FakeAgentRun {
   readonly sessionId: string
   /** True while the owner still reports the session as running. */
   running: boolean
+  /** Turns the session has opened; the number of the newest one. */
+  turns: number
+  /** True while the newest turn has not ended. */
+  turnOpen: boolean
+  /** The last turn that ended, as the owner recorded it. */
+  lastTurnEnd?: AgentTurnEnd
   /** Agent preset the session is composed under, once a scope was asserted. */
   agentPreset?: string
   /** Route the owner accepted, once a scope pinned one. */
@@ -200,7 +208,13 @@ export class FakeAgentHost {
       throw new AdapterError('conflict', `dsh-mywork: run "${request.runId}" was already started`)
     }
     this.#sessions += 1
-    const run: FakeAgentRun = { runId: request.runId, sessionId: `session-fake-${this.#sessions}`, running: true }
+    const run: FakeAgentRun = {
+      runId: request.runId,
+      sessionId: `session-fake-${this.#sessions}`,
+      running: true,
+      turns: 0,
+      turnOpen: false,
+    }
     this.#runs.set(run.runId, run)
     this.#logs.set(run.sessionId, [])
     return run
@@ -220,10 +234,23 @@ export class FakeAgentHost {
     return run
   }
 
-  /** Settle one run; repeated settlement is a no-op and the record survives. */
-  settle(sessionId: string): void {
+  /**
+   * Settle one run; repeated settlement is a no-op and the record survives.
+   *
+   * An open turn is closed with the kind given and a durable `turn/end` event; a
+   * run with no open turn records no second end.
+   * @param sessionId - session to settle.
+   * @param kind - why the open turn ended; a plain settlement completes it.
+   * @param detail - short code qualifying the kind.
+   */
+  settle(sessionId: string, kind: AgentTurnEndKind = 'completed', detail?: string): void {
     const run = this.bySessionId(sessionId)
-    if (run !== undefined) run.running = false
+    if (run === undefined) return
+    run.running = false
+    if (!run.turnOpen) return
+    run.turnOpen = false
+    run.lastTurnEnd = Object.freeze({ turn: run.turns, kind, ...(detail === undefined ? {} : { detail }) })
+    this.emit(sessionId, 'turn/end')
   }
 
   /**
@@ -254,6 +281,11 @@ export class FakeAgentHost {
 
   /** Admit one prompt, which is what makes a session carry a turn. */
   admit(sessionId: string): void {
+    const run = this.bySessionId(sessionId)
+    if (run !== undefined) {
+      run.turns += 1
+      run.turnOpen = true
+    }
     this.emit(sessionId, 'turn/start', 1)
   }
 
@@ -360,8 +392,9 @@ export class FakeAgentRuntime implements AgentRuntimePort {
     refuseIfAborted(options.signal, `starting run "${request.runId}"`)
     const run = this.#host.open(request)
     this.#host.assertScope(run.sessionId, request.scope)
+    const turnFloor = run.turns
     this.#host.admit(run.sessionId)
-    return handleOf(run)
+    return { ...handleOf(run), turnFloor }
   }
 
   /**
@@ -394,6 +427,7 @@ export class FakeAgentRuntime implements AgentRuntimePort {
       runId: handle.runId,
       sessionId: run.sessionId,
       running: run.running,
+      ...(run.running || run.lastTurnEnd === undefined ? {} : { lastTurnEnd: run.lastTurnEnd }),
     }
   }
 
@@ -406,7 +440,7 @@ export class FakeAgentRuntime implements AgentRuntimePort {
   async stop(handle: AgentRuntimeHandle, options: AgentCallOptions = {}): Promise<void> {
     refuseIfAborted(options.signal, `stopping run "${handle.runId}"`)
     const run = this.#require(handle)
-    this.#host.settle(run.sessionId)
+    this.#host.settle(run.sessionId, 'aborted')
   }
 
   /**

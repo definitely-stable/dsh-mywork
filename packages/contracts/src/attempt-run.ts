@@ -17,6 +17,10 @@
  *   work; it says nothing about the task being done — the integrator owns that
  *   (`E-28`). A refusal from the runtime is a `failed` or `cancelled` outcome
  *   with the reason carried alongside, so no caller reads a message to branch.
+ * - **An end nobody observed is not an outcome.** When the runtime cannot say
+ *   how this run's turn ended, the port answers {@link AttemptRunStateUnknown}
+ *   instead of one of the three outcomes: nothing may be settled, released or
+ *   reviewed on a guess.
  * @module
  */
 
@@ -130,6 +134,54 @@ export const ATTEMPT_RUN_OUTCOME_FIELDS: readonly string[] = Object.freeze([
   'reason',
 ])
 
+/** Discriminant of {@link AttemptRunStateUnknown}. */
+export const ATTEMPT_RUN_STATE_UNKNOWN = 'state-unknown'
+
+/**
+ * A run whose end the port could not establish.
+ *
+ * The session stopped running, or could not be read, but no turn end of *this*
+ * run says how it ended: the owner recorded none after the run's turn floor, it
+ * recorded a kind that does not say (`interrupted`, `forked`, `unknown`), or the
+ * status read itself failed. The attempt stays live; the caller escalates it
+ * instead of settling it.
+ */
+export interface AttemptRunStateUnknown {
+  /** Run identifier the answer describes. */
+  readonly runId: string
+  /** Attempt the run belongs to. */
+  readonly attemptId: AttemptId
+  /** Discriminant: this is not one of the three outcomes. */
+  readonly report: typeof ATTEMPT_RUN_STATE_UNKNOWN
+  /** Real session identity the run executed in, when one is known. */
+  readonly sessionId?: SessionId
+  /** Evidence the run produced, in the order it was written. */
+  readonly artifactRefs: readonly ArtifactRef[]
+  /** Why the end is unknown. */
+  readonly reason: string
+}
+
+/** Fields of {@link AttemptRunStateUnknown}; the shape is closed. */
+export const ATTEMPT_RUN_STATE_UNKNOWN_FIELDS: readonly string[] = Object.freeze([
+  'runId',
+  'attemptId',
+  'report',
+  'sessionId',
+  'artifactRefs',
+  'reason',
+])
+
+/** What a run or resume answers: one of the three outcomes, or an unknown end. */
+export type AttemptRunAnswer = AttemptRunOutcome | AttemptRunStateUnknown
+
+/**
+ * Whether a run answer is an unknown end rather than an outcome.
+ * @param value - the answer to test.
+ */
+export function isAttemptRunStateUnknown(value: AttemptRunAnswer): value is AttemptRunStateUnknown {
+  return (value as { readonly report?: unknown }).report === ATTEMPT_RUN_STATE_UNKNOWN
+}
+
 /** Observed state of one run. */
 export interface AttemptRunStatus {
   /** Run identifier the status describes. */
@@ -160,13 +212,13 @@ export interface AttemptRunPort {
    * @param request - run identity, worktree, frozen revisions, scope, prompt.
    * @param meta - operation identity carried by the result.
    * @param options - caller-owned cancellation.
-   * @returns the outcome with the evidence the run produced.
+   * @returns the outcome with the evidence the run produced, or an unknown end.
    */
   run(
     request: AttemptRunRequest,
     meta: OperationMeta,
     options?: AttemptRunCallOptions,
-  ): Promise<Result<AttemptRunOutcome>>
+  ): Promise<Result<AttemptRunAnswer>>
   /**
    * Re-attach to an attempt whose session already exists, re-asserting its scope.
    * @param request - run identity, attempt, real session identity, scope.
@@ -177,7 +229,7 @@ export interface AttemptRunPort {
     request: AttemptRunResumeRequest,
     meta: OperationMeta,
     options?: AttemptRunCallOptions,
-  ): Promise<Result<AttemptRunOutcome>>
+  ): Promise<Result<AttemptRunAnswer>>
   /**
    * Read one run's state.
    * @param runId - run identifier returned by {@link run}.

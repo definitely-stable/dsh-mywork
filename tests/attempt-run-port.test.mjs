@@ -149,7 +149,12 @@ function fakeRuntime(options = {}) {
         if (refusal !== undefined) throw refusal
         minted += 1
         remaining.set(request.runId, options.runningPolls ?? 0)
-        return { runId: request.runId, sessionId: options.sessionId ?? `session-fake-${minted}` }
+        return {
+          runId: request.runId,
+          sessionId: options.sessionId ?? `session-fake-${minted}`,
+          // `null` scripts a runtime that reports no floor (T05-B).
+          ...(options.turnFloor === null ? {} : { turnFloor: options.turnFloor ?? 0 }),
+        }
       },
       async resume(request, callOptions) {
         calls.push('resume')
@@ -166,7 +171,15 @@ function fakeRuntime(options = {}) {
         if (refusal !== undefined) throw refusal
         const left = remaining.get(handle.runId) ?? 0
         remaining.set(handle.runId, left - 1)
-        return { runId: handle.runId, sessionId: handle.sessionId, running: left > 0 }
+        // A settled session reports the turn its prompt opened as completed,
+        // unless the test scripts another end; `null` scripts none at all.
+        const end = options.turnEnd === undefined ? { turn: (options.turnFloor ?? 0) + 1, kind: 'completed' } : options.turnEnd
+        return {
+          runId: handle.runId,
+          sessionId: handle.sessionId,
+          running: left > 0,
+          ...(left > 0 || end === null ? {} : { lastTurnEnd: end }),
+        }
       },
       async stop() {
         calls.push('stop')
@@ -362,15 +375,20 @@ test('an owner that cancels the call is reported as cancelled, not failed', asyn
   assert.equal(result.value.reason, 'dsh-mywork: the call was cancelled')
 })
 
-test('a status read that fails ends the run as failed with the session it opened', async () => {
+test('a status read that fails leaves the end of the run unknown, with the session it opened', async () => {
   const { port } = harness({ onStatus: () => refusal('dsh-mywork: the roster cannot be read', 'unavailable') })
   const request = runRequest()
   const result = await port.run(request, meta())
 
   assert.equal(result.ok, true)
-  assert.equal(result.value.outcome, 'failed')
-  assert.equal(result.value.reason, 'dsh-mywork: the roster cannot be read')
+  // T05-B: an unreadable state is not `failed` — that would release a slot a
+  // live turn may still use — and it is not `completed` either.
+  assert.equal(result.value.outcome, undefined)
+  assert.equal(result.value.report, 'state-unknown')
+  assert.equal(contracts.isAttemptRunStateUnknown(result.value), true)
+  assert.match(result.value.reason, /status could not be read: dsh-mywork: the roster cannot be read/)
   assert.equal(result.value.sessionId, 'session-fake-1', 'the session exists even though its state could not be read')
+  assert.deepEqual(Object.keys(result.value).sort(), [...contracts.ATTEMPT_RUN_STATE_UNKNOWN_FIELDS].sort())
 })
 
 test('status answers with the owner\'s running flag and session identity', async () => {
@@ -487,11 +505,16 @@ test('a rebuilt port restores the exact started session from SQLite before statu
   const fake = fakeRuntime()
   let working = true
   let detached = false
+  const floors = []
   const resume = fake.runtime.resume
   fake.runtime.resume = async (...args) => { detached = false; return resume(...args) }
   fake.runtime.status = async handle => {
     if (detached) throw refusal('completion cannot be read before adoption', 'unavailable')
-    return { ...handle, running: working }
+    // The floor the start recorded must reach the status read through SQLite:
+    // the adopted handle the owner returns carries none of its own (T05-B).
+    floors.push(handle.turnFloor)
+    return { runId: handle.runId, sessionId: handle.sessionId, running: working,
+      ...(working ? {} : { lastTurnEnd: { turn: 1, kind: 'completed' } }) }
   }
   const checkpoints = () => controller.createAttemptRunCheckpointStore(() => store, clock)
   const request = runRequest()
@@ -530,6 +553,7 @@ test('a rebuilt port restores the exact started session from SQLite before statu
     const completed = await restored.resume(resumeRequest(), meta())
     assert.equal(completed.value.outcome, 'completed')
     assert.equal(completed.value.sessionId, 'session-fake-1')
+    assert.equal(floors.at(-1), 0, 'the resumed observation reads the floor the start saved')
     assert.equal(fake.starts.length, 1, 'restoration never starts a replacement session')
     assert.equal(fake.resumes[1].request.workspacePath, request.worktree.path)
     const unknown = await restored.status('missing-checkpoint', meta())

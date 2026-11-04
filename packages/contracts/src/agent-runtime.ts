@@ -110,6 +110,70 @@ export interface AgentEventOptions extends AgentCallOptions {
   readonly maxEvents?: number
 }
 
+/**
+ * Why one turn of a session ended, in the closed vocabulary MyWork branches on.
+ *
+ * The owner's own reason set is open (DSH merges plugin variants into its turn
+ * end reasons), so a reason MyWork does not know is `unknown` and never one of
+ * the named kinds. Only `completed` means the turn did its work.
+ */
+export type AgentTurnEndKind =
+  /** The turn finished normally. */
+  | 'completed'
+  /** A step reached its output-token ceiling. */
+  | 'max-tokens'
+  /** A cancellation interrupted the live turn. */
+  | 'aborted'
+  /** The turn failed. */
+  | 'error'
+  /** The turn was blocked. */
+  | 'blocked'
+  /** The owner closed a turn a crash left open; what it did is not known. */
+  | 'interrupted'
+  /** A fork closed a turn that was still open at the fork boundary. */
+  | 'forked'
+  /** A reason outside this vocabulary; its owner name travels in `detail`. */
+  | 'unknown'
+
+/** Every turn end kind, in the order {@link AgentTurnEndKind} lists them. */
+export const AGENT_TURN_END_KINDS: readonly AgentTurnEndKind[] = Object.freeze([
+  'completed',
+  'max-tokens',
+  'aborted',
+  'error',
+  'blocked',
+  'interrupted',
+  'forked',
+  'unknown',
+])
+
+/**
+ * Whether a value is one of the turn end kinds.
+ * @param value - the value to test.
+ */
+export function isAgentTurnEndKind(value: unknown): value is AgentTurnEndKind {
+  return typeof value === 'string' && (AGENT_TURN_END_KINDS as readonly string[]).includes(value)
+}
+
+/** Longest `detail` a turn end carries; the owner's raw failure text never travels. */
+export const AGENT_TURN_END_DETAIL_MAX_LENGTH = 64
+
+/**
+ * The last turn of a session that ended, as its owner recorded it.
+ *
+ * `detail` is a short code (a failure code, a cancellation cause, the owner's
+ * name for an unknown reason), never a message body: raw session events stay
+ * with the owner (§8).
+ */
+export interface AgentTurnEnd {
+  /** Turn number the owner recorded; turns are numbered upwards inside one session. */
+  readonly turn: number
+  /** Why the turn ended. */
+  readonly kind: AgentTurnEndKind
+  /** Short code qualifying the kind, at most {@link AGENT_TURN_END_DETAIL_MAX_LENGTH} characters. */
+  readonly detail?: string
+}
+
 /** Opaque reference to a started run and the session that owns it. */
 export interface AgentRuntimeHandle {
   /** Run identifier the handle refers to. */
@@ -118,6 +182,16 @@ export interface AgentRuntimeHandle {
   readonly sessionId: SessionId
   /** Route the owner accepted for this session, after its own normalization (§29). */
   readonly route?: AgentModelSelection
+  /**
+   * Highest turn number the session had recorded before this run's prompt was
+   * admitted; 0 for a session with no turn.
+   *
+   * A turn end only answers for this run when its number is above the floor:
+   * an older turn of the same session is not evidence of this run. A runtime
+   * that cannot report turn ends leaves it absent, and a caller then cannot
+   * tell how the run ended.
+   */
+  readonly turnFloor?: number
 }
 
 /** Observed state of one run. */
@@ -134,6 +208,12 @@ export interface AgentRuntimeStatus {
    * and it is why a settled run reports `false` rather than becoming unknown.
    */
   readonly running: boolean
+  /**
+   * The last turn of the session that ended, reported only when `running` is
+   * false. Absent when the owner recorded none or the runtime could not read
+   * it: absence means "not observed", never "completed".
+   */
+  readonly lastTurnEnd?: AgentTurnEnd
 }
 
 /**

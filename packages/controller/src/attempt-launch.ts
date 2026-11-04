@@ -35,6 +35,11 @@
  *   key is the attempt's own — a key minted here would name no claim saga, and the
  *   settlement of the run would find nothing to settle (`K1`/`K2` of the
  *   falsification).
+ * - **An end nobody observed is escalated, not settled.** When the worker answers
+ *   that the run's end is unknown (`ATTEMPT_END_UNKNOWN`, T05-B), the attempt is
+ *   still live and keeps its lease; the launch moves the task to
+ *   `needs-attention` with the reason `attempt-end-unknown`, so a human decides
+ *   instead of the next tick.
  * - **A refused launch is not a failed attempt.** A missing worktree (the §9 saga
  *   is the only thing that pins a base commit, `service.ts:711-766`) means the
  *   deployment cannot run *this* attempt; the row is left exactly as the claim
@@ -81,8 +86,10 @@ import {
 } from '@dsh-mywork/contracts'
 import { defineOperationMeta, isWithinRoot } from '@dsh-mywork/core'
 import {
+  ATTEMPT_END_UNKNOWN,
   readAttempt,
   readAttemptWorktree,
+  type StallEscalator,
   type Worker,
   type WorkerAdmission,
 } from '@dsh-mywork/execution'
@@ -279,7 +286,15 @@ export interface AttemptLaunchDeps {
   readonly clock: ClockPort
   /** Write one line per record to stderr. Default false. */
   readonly diagnostics?: boolean
+  /**
+   * The §50 escalator a run whose end is unknown is handed to. Absent records the
+   * launch and says that nothing escalated it.
+   */
+  readonly escalator?: StallEscalator
 }
+
+/** Code of a launch whose run ended without a known end; the attempt stays live. */
+export const ATTEMPT_LAUNCH_END_UNKNOWN_CODE = 'ATTEMPT_END_UNKNOWN'
 
 /** The launch surface: what it would do, what it did, and what it recorded. */
 export interface AttemptLaunch {
@@ -405,6 +420,29 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
     return frozen
   }
 
+  /**
+   * Escalate the task of an attempt whose end is unknown, and say what happened.
+   * Never throws: the record is written whatever the graph answered.
+   */
+  async function escalateUnknownEnd(attempt: AttemptRecord, detail: string): Promise<string> {
+    const escalator = deps.escalator
+    if (escalator === undefined) return 'no escalator is composed, so the task was not moved to needs-attention'
+    try {
+      const [outcome] = await escalator.escalate([{
+        taskId: attempt.taskId,
+        attemptId: attempt.id,
+        reason: ATTEMPT_END_UNKNOWN,
+        detail,
+      }])
+      if (outcome === undefined) return 'the escalator answered nothing, so the task was not moved'
+      if (outcome.outcome === 'escalated') return 'the task was moved to needs-attention'
+      if (outcome.outcome === 'already') return 'the task was already in needs-attention'
+      return `the escalation was not written: ${outcome.detail}`
+    } catch (error) {
+      return `the escalation threw: ${describe(error)}`
+    }
+  }
+
   /** The declared identities, from the source the scheduler read; a source that refuses answers "none". */
   async function declaredAgents(): Promise<readonly SchedulerAgent[] | undefined> {
     try {
@@ -514,6 +552,18 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         // not settled by it, and no event is claimed for it.
         const settled = handle.transaction(tx => readAttempt(tx, attempt.id))
         const produced = settled !== undefined && ATTEMPT_TERMINAL_STATES.includes(settled.state)
+        if (!produced && ran.error.details?.['reason'] === ATTEMPT_END_UNKNOWN) {
+          // The worker left the attempt live on purpose: its session may still hold
+          // the turn. A human decides; no event is claimed and no reference travels,
+          // because nothing was settled for the review path to read.
+          const escalated = await escalateUnknownEnd(attempt, ran.error.message)
+          return record({
+            ...base,
+            outcome: 'failed',
+            code: ATTEMPT_LAUNCH_END_UNKNOWN_CODE,
+            reason: `the run's end is unknown, so the attempt was left live: ${ran.error.message}; ${escalated}`,
+          })
+        }
         return record({
           ...base,
           outcome: 'failed',

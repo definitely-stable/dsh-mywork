@@ -133,6 +133,9 @@ function notExercised(member, meta) {
  *   instance was bound".
  * @param options.outcome - how the fake run ends; `completed` by default.
  * @param options.reason - reason the fake run carries, as a `failed` run does.
+ * @param options.report - `'state-unknown'` makes the fake run answer that its end
+ *   is unknown (T05-B) instead of one of the three outcomes; `reason` is then the
+ *   reason it carries.
  * @param options.materializeFailure - `{ code, message }` the fake context fabric
  *   refuses with instead of answering a snapshot.
  * @param options.worktreeRoot - directory the fake registrations live under; never
@@ -153,6 +156,7 @@ export function createAttemptFakes(options = {}) {
   const sessionId = options.sessionId === undefined ? 'session-attempt-1' : options.sessionId
   const outcome = options.outcome ?? 'completed'
   const reason = options.reason
+  const report = options.report
   const materializeFailure = options.materializeFailure
   const worktreeRoot = options.worktreeRoot ?? join(tmpdir(), 'dsh-mywork-attempt-fakes')
   const worktreePathFor = options.worktreePathFor ?? (request => join(worktreeRoot, request.attemptId))
@@ -296,6 +300,19 @@ export function createAttemptFakes(options = {}) {
         )
       }
       sessions.set(request.runId, sessionId)
+      if (report === 'state-unknown') {
+        return core.ok(
+          Object.freeze({
+            runId: request.runId,
+            attemptId: request.attemptId,
+            report,
+            ...(sessionId === null ? {} : { sessionId }),
+            artifactRefs: Object.freeze([]),
+            reason: reason ?? 'the fake run stopped without a turn end',
+          }),
+          meta,
+        )
+      }
       return core.ok(
         Object.freeze({
           runId: request.runId,

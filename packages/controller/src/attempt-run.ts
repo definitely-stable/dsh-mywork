@@ -16,12 +16,13 @@
  *   after a crash has, so it is a deterministic function of the attempt
  *   (`attemptRunId`, `packages/contracts/src/attempt-run.ts:65`). A port that
  *   invented one would make a resumed attempt a second, unrelated run.
- * - **An outcome exists only when the run is over.** `completed` means the owner
- *   stopped reporting the session as running; `cancelled` means the caller's
- *   signal aborted. There is no timeout: a turn that never ends leaves the call
- *   pending, because a timer that declared `completed` would fabricate the one
- *   fact the settlement cannot recover from. See {@link ATTEMPT_RUN_POLL_MS} and
- *   the module note on the criterion's weak spot below.
+ * - **An outcome exists only when the run is over and its end is known.**
+ *   `completed` means the owner stopped reporting the session as running *and*
+ *   recorded a `completed` end for a turn of this run; `cancelled` means the
+ *   caller's signal aborted. There is no timeout: a turn that never ends leaves
+ *   the call pending, because a timer that declared `completed` would fabricate
+ *   the one fact the settlement cannot recover from. See
+ *   {@link ATTEMPT_RUN_POLL_MS}.
  * - **A refusal is an outcome, not an exception.** The runtime's refusals become
  *   `failed` (or `cancelled`, when the owner says the call was cancelled) with the
  *   reason carried, so the worker settles an attempt instead of unwinding on a
@@ -36,10 +37,15 @@
  *
  * **How "the turn ended" is decided.** The port reads
  * `runtime.status(handle)`, waits {@link ATTEMPT_RUN_POLL_MS} on the injected
- * clock, and repeats; the run is `completed` at the first answer with
- * `running === false`. The DSH adapter includes pending inbox input in that
- * answer: a prompt queued behind maintenance is still unfinished work. If the
- * live inbox cannot be observed, it refuses rather than fabricating completion.
+ * clock, and repeats until an answer with `running === false`. The DSH adapter
+ * includes pending inbox input in that answer: a prompt queued behind
+ * maintenance is still unfinished work. That answer's `lastTurnEnd` then says
+ * how the run ended, and it answers for this run only when its turn lies above
+ * the handle's `turnFloor` — the highest turn the session had before the prompt
+ * (T05-B). `completed` completes; `max-tokens`, `error` and `blocked` fail;
+ * `aborted` cancels. Everything else — no floor, no end above it, an
+ * `interrupted`, `forked` or `unknown` end, a status read that refuses — is
+ * {@link AttemptRunStateUnknown}: the attempt is not settled on a guess.
  *
  * **Restart identity.** The production composition saves the started handle,
  * workspace, attempt and scope as immutable checkpoint evidence. A new process
@@ -57,9 +63,11 @@ import type {
   AgentRunScope,
   ArtifactRef,
   AttemptId,
+  AttemptRunAnswer,
   AttemptRunCallOptions,
   AttemptRunOutcome,
   AttemptRunOutcomeKind,
+  AttemptRunStateUnknown,
   AttemptRunPort,
   AttemptRunRequest,
   AttemptRunResumeRequest,
@@ -71,7 +79,7 @@ import type {
   SessionId,
 } from '@dsh-mywork/contracts'
 import { isDeepStrictEqual } from 'node:util'
-import { HARNESS_POLICIES } from '@dsh-mywork/contracts'
+import { ATTEMPT_RUN_STATE_UNKNOWN, HARNESS_POLICIES, isAgentTurnEndKind } from '@dsh-mywork/contracts'
 import { MyWorkError, fail, ok, systemClock } from '@dsh-mywork/core'
 import { evidenceIdentifier, getArtifact, putArtifact } from '@dsh-mywork/evidence'
 import type { MyWorkStore } from '@dsh-mywork/storage'
@@ -137,6 +145,25 @@ function isRunScope(value: unknown): value is AgentRunScope {
     && Object.keys(model).every(key => ['provider', 'model', 'reasoningEffort'].includes(key))
 }
 
+/**
+ * Whether a recorded turn floor is usable: absent (a checkpoint written before
+ * floors existed, whose end is then unknown) or a non-negative integer.
+ */
+function isTurnFloor(value: unknown): boolean {
+  return value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
+}
+
+/**
+ * The handle an adoption continues with: the owner's answer, carrying the floor
+ * the start recorded. The floor belongs to the run, not to the adoption — a
+ * resume admits no prompt, so the turn that answers for the run is still the
+ * one above the floor of its start.
+ */
+function withFloor(adopted: AgentRuntimeHandle, started: AgentRuntimeHandle): AgentRuntimeHandle {
+  const { turnFloor: _ignored, ...rest } = adopted
+  return started.turnFloor === undefined ? rest : { ...rest, turnFloor: started.turnFloor }
+}
+
 /** Store started handles as immutable recovery evidence, using the existing schema. */
 export function createAttemptRunCheckpointStore(
   resolve: () => MyWorkStore | undefined,
@@ -160,7 +187,7 @@ export function createAttemptRunCheckpointStore(
           || typeof value.handle.sessionId !== 'string' || value.handle.sessionId.trim() === ''
           || typeof value.workspacePath !== 'string' || value.workspacePath.trim() === ''
           || typeof value.attemptId !== 'string' || value.attemptId !== artifact.metadata.attemptId
-          || !isRunScope(value.scope)) {
+          || !isRunScope(value.scope) || !isTurnFloor(value.handle.turnFloor)) {
           throw new Error(`dsh-mywork: invalid attempt-run checkpoint for "${runId}"`)
         }
         return Object.freeze({ handle: Object.freeze(value.handle), workspacePath: value.workspacePath,
@@ -168,7 +195,7 @@ export function createAttemptRunCheckpointStore(
       })
     },
     save(runId: string, checkpoint: AttemptRunCheckpoint, meta: OperationMeta): void {
-      if (checkpoint.handle.runId !== runId || !isRunScope(checkpoint.scope)) {
+      if (checkpoint.handle.runId !== runId || !isRunScope(checkpoint.scope) || !isTurnFloor(checkpoint.handle.turnFloor)) {
         throw new Error(`dsh-mywork: invalid attempt-run checkpoint for "${runId}"`)
       }
       store().transaction(tx => {
@@ -332,6 +359,62 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
     })
   }
 
+  /** An end the port could not establish: the attempt must not be settled on it. */
+  function unknownOf(input: {
+    readonly runId: string
+    readonly attemptId: AttemptId
+    readonly sessionId?: SessionId
+    readonly reason: string
+  }): AttemptRunStateUnknown {
+    return Object.freeze({
+      runId: input.runId,
+      attemptId: input.attemptId,
+      report: ATTEMPT_RUN_STATE_UNKNOWN,
+      ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+      artifactRefs: NO_ARTIFACTS,
+      reason: input.reason,
+    })
+  }
+
+  /**
+   * How one settled run ended, from the owner's last turn end.
+   *
+   * The end answers for this run only above the handle's floor; a missing floor,
+   * a missing or malformed end, an end at or below the floor, and the kinds that
+   * do not say what the turn did are all unknown.
+   */
+  function endOf(handle: AgentRuntimeHandle, attemptId: AttemptId, observed: AgentRuntimeStatus): AttemptRunAnswer {
+    const runId = handle.runId
+    const sessionId = observed.sessionId
+    const unknown = (why: string): AttemptRunStateUnknown =>
+      unknownOf({ runId, attemptId, sessionId, reason: `dsh-mywork: run "${runId}" stopped, but ${why}` })
+    const floor = handle.turnFloor
+    if (typeof floor !== 'number' || !Number.isSafeInteger(floor) || floor < 0) {
+      return unknown('its handle records no turn floor, so no turn end can be bound to it')
+    }
+    const end = observed.lastTurnEnd
+    if (end === undefined) return unknown('the owner reported no turn end')
+    if (typeof end.turn !== 'number' || !Number.isSafeInteger(end.turn) || !isAgentTurnEndKind(end.kind)) {
+      return unknown('the owner reported a malformed turn end')
+    }
+    if (end.turn <= floor) {
+      return unknown(`its last turn end (turn ${end.turn}) is not above the run's floor (turn ${floor})`)
+    }
+    const said = `turn ${end.turn} ended as "${end.kind}"${end.detail === undefined ? '' : ` (${end.detail})`}`
+    switch (end.kind) {
+      case 'completed':
+        return outcomeOf({ runId, attemptId, outcome: 'completed', sessionId })
+      case 'max-tokens':
+      case 'error':
+      case 'blocked':
+        return outcomeOf({ runId, attemptId, outcome: 'failed', sessionId, reason: `dsh-mywork: run "${runId}": ${said}` })
+      case 'aborted':
+        return outcomeOf({ runId, attemptId, outcome: 'cancelled', sessionId, reason: `dsh-mywork: run "${runId}": ${said}` })
+      default:
+        return unknown(`${said}, which does not say what the turn did`)
+    }
+  }
+
   /** The outcome of a cancellation the caller owns. */
   function cancelledOf(input: {
     readonly runId: string
@@ -351,9 +434,11 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
    * Observe one started run until the owner reports it settled, or the caller
    * aborts.
    *
-   * Only these two facts end the wait. A status read that refuses ends it as
-   * `failed`: without an answer the run's end is unknown, and "unknown" must not
-   * be rounded to `completed`. A clock that refuses to pace the wait ends it the
+   * Only these two facts end the wait. A settled run's end comes from its last
+   * turn end ({@link endOf}). A status read that refuses ends the wait as an
+   * unknown end: without an answer the run's end is unknown, and "unknown" must
+   * not be rounded to `completed` — nor to `failed`, which would release work
+   * that may still be running. A clock that refuses to pace the wait ends it the
    * same way, because a loop with no wait would hammer the owner instead.
    */
   async function awaitTurnEnd(
@@ -361,24 +446,25 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
     attemptId: AttemptId,
     meta: OperationMeta,
     signal: AbortSignal | undefined,
-  ): Promise<Result<AttemptRunOutcome>> {
+  ): Promise<Result<AttemptRunAnswer>> {
+    const unreadable = (what: string, error: unknown): AttemptRunStateUnknown => unknownOf({
+      runId: handle.runId,
+      attemptId,
+      sessionId: handle.sessionId,
+      reason: `dsh-mywork: the end of run "${handle.runId}" is unknown: ${what}: ${describe(error)}`,
+    })
     for (;;) {
       let observed: AgentRuntimeStatus
       try {
         observed = await owner.status(handle, callOptions(signal))
       } catch (error) {
-        return ok(faultOf({ runId: handle.runId, attemptId, sessionId: handle.sessionId, error, signal }), meta)
+        if (aborted(signal)) {
+          return ok(cancelledOf({ runId: handle.runId, attemptId, sessionId: handle.sessionId }), meta)
+        }
+        return ok(unreadable('its status could not be read', error), meta)
       }
       if (observed.running === false) {
-        return ok(
-          outcomeOf({
-            runId: handle.runId,
-            attemptId,
-            outcome: 'completed',
-            sessionId: observed.sessionId,
-          }),
-          meta,
-        )
+        return ok(endOf(handle, attemptId, observed), meta)
       }
       if (aborted(signal)) {
         return ok(cancelledOf({ runId: handle.runId, attemptId, sessionId: handle.sessionId }), meta)
@@ -389,7 +475,7 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
         // A cancelled wait is the caller's cancellation, reported below; any
         // other refusal means the wait itself cannot be paced.
         if (!aborted(signal)) {
-          return ok(faultOf({ runId: handle.runId, attemptId, sessionId: handle.sessionId, error, signal }), meta)
+          return ok(unreadable('its observation could not be paced', error), meta)
         }
       }
       if (aborted(signal)) {
@@ -403,7 +489,7 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
       request: AttemptRunRequest,
       meta: OperationMeta,
       call: AttemptRunCallOptions = {},
-    ): Promise<Result<AttemptRunOutcome>> {
+    ): Promise<Result<AttemptRunAnswer>> {
       const signal = call.signal
       if (aborted(signal)) {
         return ok(cancelledOf({ runId: request.runId, attemptId: request.attemptId }), meta)
@@ -451,7 +537,7 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
       request: AttemptRunResumeRequest,
       meta: OperationMeta,
       call: AttemptRunCallOptions = {},
-    ): Promise<Result<AttemptRunOutcome>> {
+    ): Promise<Result<AttemptRunAnswer>> {
       const signal = call.signal
       if (aborted(signal)) {
         return ok(cancelledOf({ runId: request.runId, attemptId: request.attemptId }), meta)
@@ -471,9 +557,9 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
         || !isDeepStrictEqual(placed.scope, request.scope)) {
         return fail(new MyWorkError('TASK_CONFLICT', 'dsh-mywork: the resume request contradicts its started checkpoint'), meta)
       }
-      let handle: AgentRuntimeHandle
+      let adopted: AgentRuntimeHandle
       try {
-        handle = await owner.resume(
+        adopted = await owner.resume(
           {
             runId: request.runId,
             sessionId: request.sessionId,
@@ -488,6 +574,7 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
           meta,
         )
       }
+      const handle = withFloor(adopted, placed.handle)
       known.set(handle.runId, { ...placed, handle })
       return await awaitTurnEnd(handle, request.attemptId, meta, signal)
     },
@@ -510,7 +597,7 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
           // The roster cannot classify a detached session; adopt the durable handle before asking it.
           const handle = await owner.resume({ runId, sessionId: placed.handle.sessionId,
             workspacePath: placed.workspacePath, scope: placed.scope }, callOptions(call.signal))
-          placed = { ...placed, handle }
+          placed = { ...placed, handle: withFloor(handle, placed.handle) }
           known.set(runId, placed)
         }
         observed = await owner.status(placed.handle, callOptions(call.signal))

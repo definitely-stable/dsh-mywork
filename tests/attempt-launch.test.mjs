@@ -242,7 +242,7 @@ test('the live runtime resolves the platform port on every call, by its register
   const runtime = {
     async start(request) {
       calls.push(['start', request])
-      return { runId: request.runId, sessionId: 'session-1' }
+      return { runId: request.runId, sessionId: 'session-1', turnFloor: 0 }
     },
     async resume(request) {
       calls.push(['resume', request])
@@ -250,7 +250,8 @@ test('the live runtime resolves the platform port on every call, by its register
     },
     async status(handle) {
       calls.push(['status', handle])
-      return { runId: handle.runId, sessionId: handle.sessionId, running: false }
+      // T05-B: a stopped session completes the run only with an end above its floor.
+      return { runId: handle.runId, sessionId: handle.sessionId, running: false, lastTurnEnd: { turn: 1, kind: 'completed' } }
     },
   }
   const kinds = []

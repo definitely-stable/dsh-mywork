@@ -428,6 +428,8 @@ export type NeedsAttentionReason =
   | 'claim-recovery-refused'
   /** A lapsed attempt could not be revoked or settled and still holds its slot. */
   | 'attempt-recovery-refused'
+  /** A run stopped, but no turn end of that run says how it ended; the attempt stays live. */
+  | 'attempt-end-unknown'
 
 /**
  * Why a card needs a human, carried on the placement (B-03).
@@ -545,6 +547,7 @@ export const NEEDS_ATTENTION_REASONS: readonly NeedsAttentionReason[] = Object.f
   'attempt-stalled',
   'claim-recovery-refused',
   'attempt-recovery-refused',
+  'attempt-end-unknown',
 ])
 
 /**

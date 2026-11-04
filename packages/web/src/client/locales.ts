@@ -262,6 +262,7 @@ const en: Words = {
   'attention.attempt-stalled': 'The attempt stopped making progress',
   'attention.claim-recovery-refused': 'An interrupted claim could not be recovered',
   'attention.attempt-recovery-refused': 'A lapsed attempt could not be settled',
+  'attention.attempt-end-unknown': 'A run stopped without saying how it ended',
 }
 
 const ru: Words = {
@@ -400,6 +401,7 @@ const ru: Words = {
   'attention.attempt-stalled': 'Попытка перестала продвигаться',
   'attention.claim-recovery-refused': 'Прерванный захват задачи не удалось восстановить',
   'attention.attempt-recovery-refused': 'Просроченную попытку не удалось закрыть',
+  'attention.attempt-end-unknown': 'Прогон остановился, но неизвестно, чем он закончился',
 }
 
 /** Dictionaries by language id, as the locale service registers them. */

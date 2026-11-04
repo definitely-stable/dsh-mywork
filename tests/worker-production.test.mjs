@@ -349,17 +349,21 @@ function taskGraphFixture() {
     dependsOn: [],
   }
   let transitions = 0
+  /** Every transition command, as the graph received it. */
+  const commands = []
   return {
     task: () => ({ ...task }),
     transitions: () => transitions,
+    commands: () => [...commands],
     port: {
       capabilities: async () => ({}),
       ready: async () => [{ id: task.id }],
       blocked: async () => [],
       get: async () => ({ ...task }),
       claim: async () => ({ won: true }),
-      transition: async () => {
+      transition: async command => {
         transitions += 1
+        commands.push(command)
         return { ...task }
       },
       dependencies: async () => [],
@@ -943,6 +947,42 @@ test('a run that fails is launched as the failure transition and settles the att
     `worker-production failed-run: event=${String(launched.event)} state=${String(attemptState(app))} `
       + `binding=${bindingRows(app).length} reason=${JSON.stringify(launched.reason)}\n`,
   )
+
+  await app.stop()
+})
+
+test('a run whose end is unknown is not settled: the attempt stays live and the task is escalated', async () => {
+  const clock = new adapterTesting.FakeClock(START_MS)
+  const RUN_REASON = 'the owner reported no turn end'
+  const { app, fakes, graph } = await runOneAttempt(clock, 'worker-e2e-run-unknown', {
+    report: 'state-unknown',
+    reason: RUN_REASON,
+  })
+
+  const launched = app.attempts.entries().at(-1)
+  assert.equal(launched.outcome, 'failed', `the launch reports the unknown end: ${show(launched)}`)
+  assert.equal(launched.code, controller.ATTEMPT_LAUNCH_END_UNKNOWN_CODE)
+  assert.equal(launched.event, undefined, 'no §16.2 transition happened: nothing was settled')
+  assert.equal(launched.artifactRefs, undefined, 'nothing settled, so no reference reaches the review path')
+  assert.equal(launched.reason.includes(RUN_REASON), true, launched.reason)
+  assert.match(launched.reason, /moved to needs-attention/)
+
+  // T05-B: a live turn may still hold the slot, so the attempt is neither failed
+  // nor released; it stays as the claim left it, under its lease.
+  assert.equal(contracts.ATTEMPT_TERMINAL_STATES.includes(attemptState(app)), false, `state ${attemptState(app)}`)
+  assert.deepEqual(
+    rawRows(app, "SELECT artifact_id FROM artifacts WHERE kind = 'worker-report' AND attempt_id = ?", ATTEMPT_ID),
+    [],
+    'no report is written for an end nobody observed',
+  )
+  assert.deepEqual(bindingRows(app), [], 'no instance is bound')
+  const escalation = graph.commands().find(command => command.to === 'needs-attention')
+  assert.notEqual(escalation, undefined, 'the task was escalated')
+  assert.equal(escalation.meta.reason, 'attempt-end-unknown')
+  assert.equal(escalation.meta.attemptId, ATTEMPT_ID)
+  assert.equal(contracts.NEEDS_ATTENTION_REASONS.includes(escalation.meta.reason), true)
+  assert.equal(fakes.count('runtime.run'), 1)
+  assert.equal(app.attempts.stats().byCode[controller.ATTEMPT_LAUNCH_END_UNKNOWN_CODE], 1)
 
   await app.stop()
 })

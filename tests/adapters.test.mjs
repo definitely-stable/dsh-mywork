@@ -450,6 +450,7 @@ test('the agent-runtime suite covers every §39 name for the fake and rejects a 
     'resume',
     'stop',
     'status',
+    'turn end',
     'late event',
     'cancellation',
     'process restart',

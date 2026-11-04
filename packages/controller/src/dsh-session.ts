@@ -51,7 +51,9 @@ import {
   type MyWorkAdapters,
 } from '@dsh-mywork/adapter-sdk'
 import {
+  AGENT_TURN_END_DETAIL_MAX_LENGTH,
   SESSION_REFUSAL_CODES,
+  isAgentTurnEndKind,
   type AgentCallOptions,
   type AgentEventOptions,
   type AgentModelSelection,
@@ -61,6 +63,7 @@ import {
   type AgentRuntimePort,
   type AgentRuntimeStatus,
   type AgentStartRequest,
+  type AgentTurnEnd,
   type HarnessPolicy,
   type MyWorkErrorCode,
   type SessionCreateRequest,
@@ -333,6 +336,75 @@ export interface DshSessionApi {
  * has to be expressed as a real signal rather than as an absent argument.
  */
 const NEVER_ABORTED = new AbortController().signal
+
+/** One event of a session log as `inspect` returns it, payload included. */
+type InspectedEvent = Awaited<ReturnType<DshSessionController['inspect']>>['events'][number]
+
+/** The turn number an owner event carries, when it carries a usable one. */
+function turnOf(event: InspectedEvent): number | undefined {
+  const turn = event.data?.['turn']
+  return typeof turn === 'number' && Number.isSafeInteger(turn) && turn >= 0 ? turn : undefined
+}
+
+/**
+ * The highest turn number a session log records, opened or ended; 0 for a log
+ * with no turn.
+ *
+ * An opened turn counts as well as an ended one: a turn still open when a run
+ * admits its prompt belongs to whoever opened it, so its later end must not be
+ * read as this run's.
+ * @param events - the session log, as `inspect` returned it.
+ */
+export function sessionTurnFloor(events: readonly InspectedEvent[]): number {
+  let floor = 0
+  for (const event of events) {
+    if (event.type !== 'turn/start' && event.type !== 'turn/end') continue
+    const turn = turnOf(event)
+    if (turn !== undefined && turn > floor) floor = turn
+  }
+  return floor
+}
+
+/** A short code from an owner value: the characters of an identifier, bounded; nothing else travels. */
+function shortCode(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const code = value.replace(/[^A-Za-z0-9._:/-]/g, '').slice(0, AGENT_TURN_END_DETAIL_MAX_LENGTH)
+  return code === '' ? undefined : code
+}
+
+/**
+ * The last turn end a session log records, in MyWork's closed vocabulary.
+ *
+ * DSH records `turn/end { turn, reason }` with an extensible reason set, so a
+ * reason this module does not name becomes `unknown` with the owner's name as
+ * its detail — never `completed`. Only codes leave the owner: the failure code
+ * of an `error`, the cause of an `aborted`, never a message.
+ * @param events - the session log, as `inspect` returned it.
+ */
+export function lastTurnEndOf(events: readonly InspectedEvent[]): AgentTurnEnd | undefined {
+  let last: { readonly turn: number; readonly event: InspectedEvent } | undefined
+  for (const event of events) {
+    if (event.type !== 'turn/end') continue
+    const turn = turnOf(event)
+    if (turn !== undefined && (last === undefined || turn >= last.turn)) last = { turn, event }
+  }
+  if (last === undefined) return undefined
+  const reason = last.event.data?.['reason'] as Readonly<Record<string, unknown>> | undefined
+  const raw = reason !== null && typeof reason === 'object' ? reason['kind'] : undefined
+  if (!isAgentTurnEndKind(raw) || raw === 'unknown') {
+    const detail = shortCode(raw) ?? 'missing-reason'
+    return Object.freeze({ turn: last.turn, kind: 'unknown', detail })
+  }
+  let detail: string | undefined
+  if (raw === 'error') {
+    const failure = reason?.['error'] as Readonly<Record<string, unknown>> | undefined
+    detail = shortCode(failure !== null && typeof failure === 'object' ? failure['code'] : undefined)
+  } else if (raw === 'aborted') {
+    const cause = reason?.['reason'] as Readonly<Record<string, unknown>> | undefined
+    detail = shortCode(cause !== null && typeof cause === 'object' ? cause['kind'] : undefined)
+  }
+  return Object.freeze({ turn: last.turn, kind: raw, ...(detail === undefined ? {} : { detail }) })
+}
 
 /** Prefix every prompt identity this binding derives or mints carries. */
 export const DSH_REQUEST_ID_PREFIX = 'dsh-mywork-'
@@ -634,11 +706,22 @@ export class DshAgentRuntime implements AgentRuntimePort {
       options,
     )
     const route = await this.#assertScope(session.sessionId, request.scope, options.signal)
+    // The floor is read before the prompt: every turn end above it is this run's.
+    let turnFloor: number
+    try {
+      turnFloor = sessionTurnFloor((await this.#api.controller.inspect(session.sessionId, options.signal)).events)
+    } catch (error) {
+      if (options.signal?.aborted === true) throw cancelled(`starting run "${request.runId}"`)
+      if (error instanceof AdapterError) throw error
+      throw mapDshFailure(error, `reading the turn floor of run "${request.runId}"`)
+    }
+    refuseIfAborted(options.signal, `starting run "${request.runId}"`)
     await this.#prompt(session.sessionId, request.runId, request.prompt, options.signal)
     return {
       runId: request.runId,
       sessionId: session.sessionId,
       ...(route === undefined ? {} : { route }),
+      turnFloor,
     }
   }
 
@@ -693,11 +776,24 @@ export class DshAgentRuntime implements AgentRuntimePort {
           `dsh-mywork: session "${handle.sessionId}" is not running, but its pending input cannot be observed; completion is unknown`,
         )
       }
+      // Read status after the inbox: consuming queued input may have started the driver since the roster read.
+      const running = found.running || pending === true || agent?.status === 'running'
+      let lastTurnEnd: AgentTurnEnd | undefined
+      if (!running) {
+        // How the turn ended is read from the log; a log that cannot be read
+        // leaves it unobserved, and the caller must not read that as completed.
+        try {
+          lastTurnEnd = lastTurnEndOf((await this.#api.controller.inspect(handle.sessionId, options.signal)).events)
+        } catch {
+          if (options.signal?.aborted === true) throw cancelled(`reading run "${handle.runId}"`)
+          lastTurnEnd = undefined
+        }
+      }
       return {
         runId: handle.runId,
         sessionId: found.sessionId,
-        // Read status after the inbox: consuming queued input may have started the driver since the roster read.
-        running: found.running || pending === true || agent?.status === 'running',
+        running,
+        ...(lastTurnEnd === undefined ? {} : { lastTurnEnd }),
       }
     } catch (error) {
       if (options.signal?.aborted === true) throw cancelled(`reading run "${handle.runId}"`)

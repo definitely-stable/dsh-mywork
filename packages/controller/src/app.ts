@@ -1367,6 +1367,9 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
         leaseMs: options.attemptLeaseMs ?? DEFAULT_ATTEMPT_LEASE_MS,
         clock,
         ...(diagnostics ? { diagnostics: true } : {}),
+        // The same §50 escalator the reaper and the detector share (declared
+        // below): one dedup book over one graph.
+        escalator: { escalate: requests => stallEscalator.escalate(requests) },
       })
     : undefined
 

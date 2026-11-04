@@ -33,7 +33,7 @@ import type {
   MemoryScopeRef,
   MyWorkErrorCode,
 } from '@dsh-mywork/contracts'
-import { MYWORK_ERROR_CODES, memoryScopeKey } from '@dsh-mywork/contracts'
+import { AGENT_TURN_END_DETAIL_MAX_LENGTH, MYWORK_ERROR_CODES, isAgentTurnEndKind, memoryScopeKey } from '@dsh-mywork/contracts'
 import {
   ADAPTER_KINDS,
   supportedCapabilities,
@@ -180,7 +180,7 @@ export function skipConformance(reason: string): never {
 }
 
 /** Fail a check when a condition does not hold. */
-function expect(condition: boolean, what: string): void {
+function expect(condition: boolean, what: string): asserts condition {
   if (!condition) throw new Error(`dsh-mywork: conformance: ${what}`)
 }
 
@@ -535,6 +535,34 @@ export function agentRuntimeChecks(options: AgentRuntimeChecksOptions): readonly
         const status = await runtime.status(handle)
         expect(status.running === false, 'a settled run must report itself as not running')
         expect(status.sessionId === handle.sessionId, 'status must report the session it answered for')
+      },
+    },
+    {
+      name: 'turn end',
+      async run() {
+        const handle = await runtime.start(request(`${prefix}-turn-end`))
+        const floor = handle.turnFloor
+        if (floor === undefined) {
+          skipConformance('the runtime reports no turn floor, so no turn end can be bound to a run')
+        }
+        expect(Number.isSafeInteger(floor) && floor >= 0, 'a turn floor must be a non-negative integer')
+        const running = await runtime.status(handle)
+        expect(
+          running.running === false || running.lastTurnEnd === undefined,
+          'a running run must not report a turn end',
+        )
+        await runtime.stop(handle)
+        const stopped = await runtime.status(handle)
+        expect(stopped.running === false, 'stop must settle the run')
+        const end = stopped.lastTurnEnd
+        expect(end !== undefined, 'a stopped run must report the turn its stop ended')
+        expect(Number.isSafeInteger(end.turn) && end.turn > floor, 'the turn a stop ended must lie above the run\'s floor')
+        expect(isAgentTurnEndKind(end.kind), 'a turn end must name a kind from the closed vocabulary')
+        expect(
+          end.detail === undefined
+            || (typeof end.detail === 'string' && end.detail.length <= AGENT_TURN_END_DETAIL_MAX_LENGTH),
+          'a turn end detail must be a short code',
+        )
       },
     },
     {

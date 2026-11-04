@@ -323,10 +323,13 @@ await step('FakeAgentRuntime records runs and fails like the port contract', asy
   const host = new testing.FakeAgentHost()
   const runtime = new testing.FakeAgentRuntime({ host })
   const handle = await runtime.start({ runId: 'run-1', workspacePath: '/w', prompt: 'do work' })
-  assert.deepEqual(handle, { runId: 'run-1', sessionId: 'session-fake-1' })
+  assert.deepEqual(handle, { runId: 'run-1', sessionId: 'session-fake-1', turnFloor: 0 })
   assert.deepEqual(await runtime.status(handle), { runId: 'run-1', sessionId: 'session-fake-1', running: true })
   await runtime.stop(handle)
-  assert.deepEqual(await runtime.status(handle), { runId: 'run-1', sessionId: 'session-fake-1', running: false })
+  // Stopping closes the run's open turn as aborted, above the floor it started at.
+  assert.deepEqual(await runtime.status(handle), {
+    runId: 'run-1', sessionId: 'session-fake-1', running: false, lastTurnEnd: { turn: 1, kind: 'aborted' },
+  })
   await runtime.stop(handle)
   assert.deepEqual(runtime.startedRunIds, ['run-1'])
   await assert.rejects(
@@ -350,7 +353,9 @@ await step('FakeAgentRuntime records runs and fails like the port contract', asy
     sessionId: handle.sessionId,
     workspacePath: '/w',
   })
-  assert.deepEqual(resumed, handle)
+  // The adoption carries no floor of its own: the floor belongs to the start
+  // that admitted the prompt, and the attempt-run port keeps it from there.
+  assert.deepEqual(resumed, { runId: handle.runId, sessionId: handle.sessionId })
   assert.equal((await restarted.status(resumed)).running, true)
 })
 

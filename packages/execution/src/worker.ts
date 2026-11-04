@@ -24,7 +24,10 @@
  *   a terminal state, and only then is the caller told what went wrong. §17's
  *   settlement is also where a late result is rejected, so the worker asks the
  *   saga even when the attempt already looks settled — the owner of the fence
- *   decides, not this layer.
+ *   decides, not this layer. The one exception is a run whose end nobody
+ *   observed ({@link ATTEMPT_END_UNKNOWN}): the session may still hold work, so
+ *   settling it as failed would release a slot a live turn still uses. Such an
+ *   attempt is left live, writes no report, and the caller escalates it.
  * - **A repeat answers, it does not re-run.** `runId` is derived from the attempt
  *   ({@link attemptRunId}), and an attempt that already settled is reported from
  *   its record plus a read-only observation of the run's session identity: no
@@ -39,8 +42,10 @@ import type {
   AttemptGatePort,
   AttemptId,
   AttemptRecord,
+  AttemptRunAnswer,
   AttemptRunOutcome,
   AttemptRunOutcomeKind,
+  AttemptRunStateUnknown,
   AttemptRunPort,
   AttemptState,
   ClockPort,
@@ -60,7 +65,7 @@ import type {
   WorktreeRegistration,
   WorkspaceId,
 } from '@dsh-mywork/contracts'
-import { attemptRunId, GIT_SHA_LENGTH, MYWORK_ERROR_CODES, resolveWorktreeRefusal } from '@dsh-mywork/contracts'
+import { attemptRunId, GIT_SHA_LENGTH, isAttemptRunStateUnknown, MYWORK_ERROR_CODES, resolveWorktreeRefusal } from '@dsh-mywork/contracts'
 import { fail, MyWorkError, ok } from '@dsh-mywork/core'
 import type { ArtifactStore } from '@dsh-mywork/evidence'
 import type { MyWorkStore } from '@dsh-mywork/storage'
@@ -97,6 +102,14 @@ const JSON_CONTENT_TYPE = 'application/json'
 
 /** The shape of a git object name, as the contracts state its length (`R-73`). */
 const HEAD_SHA_PATTERN = new RegExp(`^[0-9a-f]{${GIT_SHA_LENGTH}}$`)
+
+/**
+ * `details.reason` of the refusal a worker answers when the run's end is unknown.
+ *
+ * The attempt was not settled: no report, no head, no gate verdicts. The value
+ * is the needs-attention reason the caller escalates the task with.
+ */
+export const ATTEMPT_END_UNKNOWN = 'attempt-end-unknown'
 
 /** The attempt state one run outcome settles into (§18.2). */
 const TERMINAL_STATE_FOR: Readonly<Record<AttemptRunOutcomeKind, 'completed' | 'failed' | 'cancelled'>> =
@@ -1365,6 +1378,32 @@ export function createWorker(deps: WorkerDeps): Worker {
     return collectGateVerdicts(attempt, worktree, headSha ?? worktree.headSha, meta)
   }
 
+  /**
+   * Answer a run whose end is unknown, without settling it.
+   *
+   * The refusal carries the evidence the run left so far, so a caller that
+   * escalates the task can point a human at it; the attempt keeps its lease.
+   */
+  function unknownEnd(
+    attempt: AttemptRecord,
+    run: AttemptRunStateUnknown,
+    base: Omit<SettlementInput, 'outcome' | 'reused'>,
+  ): Result<AttemptRunReport> {
+    return fail(
+      new MyWorkError('ADAPTER_UNAVAILABLE', run.reason, {
+        details: {
+          reason: ATTEMPT_END_UNKNOWN,
+          attemptId: attempt.id,
+          taskId: attempt.taskId,
+          runId: run.runId,
+          ...(run.sessionId === undefined ? {} : { sessionId: run.sessionId }),
+          artifactRefs: Object.freeze([...base.artifactRefs, ...run.artifactRefs]),
+        },
+      }),
+      base.meta,
+    )
+  }
+
   /** One completion path keeps the head, gate evidence and settlement identical after run and resume. */
   async function finishRun(
     attempt: AttemptRecord,
@@ -1420,7 +1459,7 @@ export function createWorker(deps: WorkerDeps): Worker {
     prompt: string,
     meta: OperationMeta,
     options: WorkerRunOptions,
-  ): Promise<Result<AttemptRunOutcome>> {
+  ): Promise<Result<AttemptRunAnswer>> {
     return call('runtime.run', meta, () =>
       runtime.run({ runId, attemptId: attempt.id, worktree, frozen, scope, prompt }, meta, callOptions(options)),
     )
@@ -1450,7 +1489,7 @@ export function createWorker(deps: WorkerDeps): Worker {
     context: { readonly frozen: FrozenContext; readonly rendered: RenderedContext },
     meta: OperationMeta,
     options: WorkerRunOptions,
-  ): Promise<{ readonly ran: Result<AttemptRunOutcome>; readonly payload: ContextPayloadRecord }> {
+  ): Promise<{ readonly ran: Result<AttemptRunAnswer>; readonly payload: ContextPayloadRecord }> {
     const status = await call('runtime.status', meta, () => runtime.status(runId, meta, callOptions(options)))
     if (!status.ok) {
       return { ran: fail(status.error, meta), payload: payloadRecord(context.frozen, context.rendered) }
@@ -1585,6 +1624,7 @@ export function createWorker(deps: WorkerDeps): Worker {
         options,
       )
       if (!ran.ok) return refuse(shown, ran.error)
+      if (isAttemptRunStateUnknown(ran.value)) return unknownEnd(attempt, ran.value, shown)
       return finishRun(attempt, worktree, ran.value, shown)
     },
 
@@ -1656,6 +1696,7 @@ export function createWorker(deps: WorkerDeps): Worker {
       )
       const shown = { ...withSnapshot, contextPayload: adopted.payload }
       if (!adopted.ran.ok) return refuse(shown, adopted.ran.error)
+      if (isAttemptRunStateUnknown(adopted.ran.value)) return unknownEnd(attempt, adopted.ran.value, shown)
       return finishRun(attempt, worktree, adopted.ran.value, shown)
     },
   })

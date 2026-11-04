@@ -366,6 +366,7 @@ test('the §39 agent-runtime suite covers create, resume, stop, status, late eve
       'resume',
       'stop',
       'status',
+      'turn end',
       'late event',
       'cancellation',
       'process restart',

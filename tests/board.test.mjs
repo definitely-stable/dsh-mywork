@@ -640,6 +640,10 @@ test('the panel states and needs-attention catalogue are closed and exhaustive',
     // order for the same reason: a stored card names one of them by value.
     'claim-recovery-refused',
     'attempt-recovery-refused',
+    // Appended by stage 5 (T05-B): a run stopped, but no turn end of that run says
+    // how it ended, so the attempt stays live and a human decides. Appended for the
+    // same reason as the values above: a stored card names one of them by value.
+    'attempt-end-unknown',
   ])
   for (const reason of contracts.NEEDS_ATTENTION_REASONS) {
     assert.equal(typeof reason, 'string')
