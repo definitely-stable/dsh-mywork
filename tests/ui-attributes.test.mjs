@@ -36,24 +36,28 @@ const PANEL_ID = 'mywork'
  * uses today. Adding an anchor is a deliberate edit here, not a silent pass.
  */
 const EXPECTED_ATTRIBUTES = [
+  'data-mw-all',
   'data-mw-attention',
   'data-mw-banner',
   'data-mw-board',
   'data-mw-board-state',
   'data-mw-card',
   'data-mw-card-expanded',
+  'data-mw-closing',
   // Moves (B-34/B-35): the dragged card, a target's verdict, the sheet, the
   // card in flight, the refusal shown, and one target of the sheet.
   'data-mw-dragging',
   'data-mw-drop',
   'data-mw-empty',
   'data-mw-focus',
+  'data-mw-focused',
+  'data-mw-inspector',
+  'data-mw-inspector-close',
   'data-mw-lane',
   'data-mw-lanes',
   'data-mw-link',
   'data-mw-live',
   'data-mw-move-menu',
-  'data-mw-on',
   'data-mw-panel',
   'data-mw-panel-state',
   'data-mw-pending',
@@ -160,7 +164,7 @@ test('the view state of the panel lives in the slot store and survives a remount
   const instance = handle.create()
   const first = mount(instance)
   assert.equal(first.props['data-mw-panel'], PANEL_ID)
-  assert.equal(lanesOf(first).length, 7, 'every lane renders when none is focused')
+  assert.equal(lanesOf(first).length, 6, 'every visible lane renders when none is focused')
   assert.equal(elementsWith(first, 'data-mw-card').length, 3)
   assert.deepEqual(elementsWith(first, 'data-mw-card-expanded'), [], 'nothing is expanded yet')
 
@@ -180,9 +184,9 @@ test('the view state of the panel lives in the slot store and survives a remount
   const third = mount({ getSnapshot: () => ({ focusLane: 'review', expandedCardId: null }), actions: instance.actions })
   assert.deepEqual(elementsWith(third, 'data-mw-card').map(node => node.props['data-mw-card']), ['T-2'])
 
-  // The negative half of the claim: the shipped panel owns no local state.
+  assert.equal(elementsWith(second, 'data-mw-inspector')[0].props['data-mw-inspector'], 'T-1', 'the inspector selection survives through the slot store')
+
+  // Transient inspector animation state is local; persisted choices use the slot store.
   const shipped = readFileSync(clientBundlePath, 'utf8')
-  assert.equal(shipped.includes('useState'), false, 'the panel must not keep view state in component state')
-  assert.equal(shipped.includes('useReducer'), false, 'the panel must not keep view state in a reducer')
   assert.equal(/localStorage/.test(shipped), false, 'persistence is the store\'s spec.persist, not hand-written storage')
 })

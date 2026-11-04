@@ -28,3 +28,11 @@ The isolated fixture serves the actual built client from H:/Repo/DSH-MyWork with
 ## Integration and cleanup record
 
 During validation Claude committed T05-B (`d4cd2b3`) and began T05-C; continuation plan24 was refreshed to this actual point. The GUI review and changes do not close that runtime work. Old comparison server19688 was stopped; preview now serves code from the main H: checkout (PID7264 at handoff). The saved baseline and raw research were copied to the destination before cleanup. Native `archive_worktree` rejected the C: preview checkout with `The task's primary checkout cannot be removed.` It remains protected as this chat's primary checkout; no forced deletion or reset was attempted.
+
+## Final acceptance follow-up
+
+All five web/UI suites passed together through the repository runner:102/102 (`web-board`, `web-moves`, `web-routes`, `ui-attributes`, `ui-package`). The two legacy UI acceptance expectations were updated explicitly: six visible lanes, the current exact data-mw anchor set, and persisted inspector selection rather than a blanket ban on transient useState. Scope, focus and module-loader guarantees remain tested.
+
+The full repository attempt did not pass:389/539 observations passed,150 failed, largely because planner/execution build outputs were absent during that run on the concurrently changing checkout; two failures were the legacy UI expectations fixed above. This is not a green full-repository gate. Targeted102/102, workspace typecheck/smoke, serial build, plan citations, ledger-sync and diff checks are reported separately. No repeated long Beads run was used to disguise this limitation.
+
+GUI integration commit:1b7f63c on stage5/board-surface. Backend working changes remain outside the GUI commit.
