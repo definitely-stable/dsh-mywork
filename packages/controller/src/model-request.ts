@@ -50,13 +50,19 @@ import {
   type SessionId,
 } from '@dsh-mywork/contracts'
 import { addAmounts, decideBudgetAdmission, knownAmount, readCallTokens, systemClock, unknownAmount } from '@dsh-mywork/core'
-import type { Migration, MigrationContext, MyWorkStore, MyWorkTransaction, SqlRow } from '@dsh-mywork/storage'
+import type { Migration, MigrationContext, MyWorkStore, MyWorkTransaction, SqlReader, SqlRow } from '@dsh-mywork/storage'
 
 /** Journal name of the migration that creates the request tables. */
 export const MODEL_REQUEST_SCHEMA_NAME = 'model-request'
 
 /** Key the composition root requests the version under. */
 export const MODEL_REQUEST_ALLOCATION_KEY = 'model-request'
+
+/** Journal name of the migration that makes usage reports idempotent per event (T05-C review). */
+export const MODEL_REQUEST_EVENTS_SCHEMA_NAME = 'model-request-events'
+
+/** Key the composition root requests that version under. */
+export const MODEL_REQUEST_EVENTS_ALLOCATION_KEY = 'model-request-events'
 
 /** Sessions a MyWork attempt runs in, registered before their prompt. */
 export const MODEL_SESSION_TABLE = 'model_session'
@@ -121,6 +127,35 @@ export function createModelRequestMigration(version: number): Migration {
   })
 }
 
+/**
+ * The second request DDL: the position of the last session event a row
+ * applied, so a report delivered twice is applied once while a later call of
+ * the same step still counts; and whether any report of the row left a token
+ * count unknown, which keeps the row's charge unknown for good.
+ */
+const MODEL_REQUEST_EVENTS_DDL = `
+ALTER TABLE ${MODEL_REQUEST_TABLE} ADD COLUMN last_event_seq INTEGER CHECK (last_event_seq IS NULL OR last_event_seq >= 0);
+ALTER TABLE ${MODEL_REQUEST_TABLE} ADD COLUMN usage_unknown INTEGER NOT NULL DEFAULT 0 CHECK (usage_unknown IN (0, 1));
+`
+
+/**
+ * Build the event-position migration for the version the allocator handed out.
+ * @param version - the allocated version.
+ * @throws {TypeError} when the version is not a positive integer.
+ */
+export function createModelRequestEventsMigration(version: number): Migration {
+  if (!Number.isSafeInteger(version) || version < 1) {
+    throw new TypeError(`dsh-mywork: the model-request-events migration needs a positive allocated version, received ${String(version)}`)
+  }
+  return Object.freeze({
+    version,
+    name: MODEL_REQUEST_EVENTS_SCHEMA_NAME,
+    up(context: MigrationContext): void {
+      context.exec(MODEL_REQUEST_EVENTS_DDL)
+    },
+  })
+}
+
 /** One step DSH proposes or settles, as its events name it. */
 export interface ModelRequestStep {
   /** Session that makes the request. */
@@ -132,6 +167,12 @@ export interface ModelRequestStep {
    * request is charged to the registered session it descends from.
    */
   readonly lineage?: readonly SessionId[]
+  /**
+   * Position of the session event that reports on the step. A report at or
+   * below the last position the row applied is a duplicate; without a position
+   * only the first report of a step is applied.
+   */
+  readonly seq?: number
 }
 
 /** What the guard answers for one proposed step. */
@@ -144,14 +185,18 @@ export type ModelRequestVerdict =
   | { readonly kind: 'reject'; readonly reason: string; readonly decision?: BudgetDecision }
 
 /** What one settlement report did. */
-export type ModelUsageSettlement = 'settled' | 'already-settled' | 'retry-counted' | 'not-guarded'
+export type ModelUsageSettlement = 'settled' | 'duplicate' | 'retry-counted' | 'not-guarded'
 
 /** Everything the ledger reads. */
 export interface ModelRequestLedgerDeps {
   /** The open controller store; absent while this controller does not lead. */
   readonly store: () => MyWorkStore | undefined
-  /** The declared §30 limits of one workspace; `undefined` when none can be read. */
-  readonly limits: (workspaceId: string) => BudgetLimits | undefined | Promise<BudgetLimits | undefined>
+  /**
+   * The declared §30 limits of one workspace, read inside the transaction that
+   * reserves the step, so a limit changed concurrently is never decided on a
+   * stale copy; `undefined` when the workspace declares none that can be read.
+   */
+  readonly limits: (workspaceId: string, reader: SqlReader) => BudgetLimits | undefined
   /** Time source of the rows and of the day window. */
   readonly clock?: ClockPort
 }
@@ -174,7 +219,10 @@ export interface ModelRequestLedger {
   register(sessionId: SessionId, attemptId: AttemptId): void
   /** Decide one proposed step and reserve its estimate when it is admitted. */
   preStep(step: ModelRequestStep, estimate: ModelRequestEstimate): Promise<ModelRequestVerdict>
-  /** Replace a step's reservation with the usage its provider reported. */
+  /**
+   * Record the usage one call of a step reported: the first replaces the
+   * reservation, a later call of the same step adds to it.
+   */
   settle(step: ModelRequestStep, usage: unknown): ModelUsageSettlement
   /** Count one provider call of a step that committed no message. */
   retried(step: ModelRequestStep): ModelUsageSettlement
@@ -189,7 +237,7 @@ export function modelRequestKey(step: ModelRequestStep): string {
 const DAY_MS = 86_400_000
 
 /** The columns every charge is computed from. */
-const CHARGE_COLUMNS = 'request_key, attempt_id, state, reserved_tokens, retried_calls, input_tokens, output_tokens'
+const CHARGE_COLUMNS = 'request_key, attempt_id, state, reserved_tokens, retried_calls, input_tokens, output_tokens, usage_unknown'
 
 /** A non-negative integer column, or `undefined` for `NULL` or garbage. */
 function countOf(value: unknown): number | undefined {
@@ -202,6 +250,9 @@ function countOf(value: unknown): number | undefined {
  * estimate nobody took is unknown wherever it is needed.
  */
 function chargeOf(row: SqlRow): BudgetAmount {
+  if (row['usage_unknown'] === 1) {
+    return unknownAmount(`request "${String(row['request_key'])}" reported a usage without both token counts`)
+  }
   const reserved = countOf(row['reserved_tokens'])
   const retries = countOf(row['retried_calls']) ?? 0
   const reservation = (times: number): BudgetAmount => {
@@ -279,6 +330,20 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
    */
   const registered = new Set<string>()
   const known = (chain: readonly string[]): boolean => chain.some(id => registered.has(id))
+  /**
+   * Whether the sessions of live attempts were read back from the book. A
+   * restarted controller registers nobody itself, so without this a session
+   * it inherited would pass whenever the book is briefly closed.
+   */
+  let hydrated = false
+  function hydrate(store: MyWorkStore): void {
+    if (hydrated) return
+    const rows = store.read(reader => reader.all(
+      `SELECT s.session_id FROM ${MODEL_SESSION_TABLE} s JOIN attempt a ON a.attempt_id = s.attempt_id WHERE a.settled_at IS NULL`,
+    ))
+    for (const row of rows) registered.add(String(row['session_id']))
+    hydrated = true
+  }
 
   function ownerOf(read: (sql: string, ...params: string[]) => SqlRow | undefined, chain: readonly string[]): SqlRow | undefined {
     for (const id of chain) {
@@ -288,14 +353,26 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
     return undefined
   }
 
-  /** Apply one settlement statement to a recorded step; shared by usage and retries. */
-  function onRow(step: ModelRequestStep, body: (tx: MyWorkTransaction, row: SqlRow, key: string) => ModelUsageSettlement): ModelUsageSettlement {
+  /**
+   * Apply one report to a recorded step; shared by usage and retries. A report
+   * at or below the last event position the row applied is a duplicate.
+   */
+  function onRow(
+    step: ModelRequestStep,
+    body: (tx: MyWorkTransaction, row: SqlRow, key: string, seq: number | null) => ModelUsageSettlement,
+  ): ModelUsageSettlement {
     const store = deps.store()
     if (store === undefined || !isStep(step)) return 'not-guarded'
     const key = modelRequestKey(step)
+    const seq = countOf(step.seq) ?? null
     return store.transaction(tx => {
-      const row = tx.get(`SELECT state FROM ${MODEL_REQUEST_TABLE} WHERE request_key = ?`, key)
-      return row === undefined ? 'not-guarded' : body(tx, row, key)
+      const row = tx.get(
+        `SELECT state, last_event_seq, input_tokens, output_tokens FROM ${MODEL_REQUEST_TABLE} WHERE request_key = ?`, key,
+      )
+      if (row === undefined) return 'not-guarded'
+      const last = countOf(row['last_event_seq'])
+      if (seq !== null && last !== undefined && seq <= last) return 'duplicate'
+      return body(tx, row, key, seq)
     })
   }
 
@@ -332,6 +409,7 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
       }
       let owner: SqlRow | undefined
       try {
+        hydrate(store)
         owner = store.read(reader => ownerOf((sql, ...params) => reader.get(sql, ...params), chain))
       } catch (error) {
         return known(chain) ? reject(`the model-request book cannot be read: ${describe(error)}`) : PASS
@@ -344,15 +422,10 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
       const attemptId = String(owner['attempt_id'])
       const taskId = String(owner['task_id'])
       const workspaceId = String(owner['workspace_id'])
-      // Every read that awaits happens here, before the transaction: a SQLite
+      registered.add(ownerSessionId)
+      registered.add(step.sessionId)
+      // The one read that awaits happens here, before the transaction: a SQLite
       // transaction never spans I/O.
-      let limits: BudgetLimits | undefined
-      try {
-        limits = await deps.limits(workspaceId)
-      } catch (error) {
-        return reject(`the declared limits of workspace "${workspaceId}" could not be read: ${describe(error)}`)
-      }
-      if (limits === undefined) return reject(`the declared limits of workspace "${workspaceId}" cannot be read`)
       let amount: BudgetAmount
       try {
         amount = await estimate()
@@ -365,21 +438,29 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
       const dayStart = now - (now % DAY_MS)
       try {
         return store.transaction(tx => {
-          if (tx.get(`SELECT request_key FROM ${MODEL_REQUEST_TABLE} WHERE request_key = ?`, key) !== undefined) {
-            return Object.freeze({ kind: 'enter', repeated: true })
-          }
           // A settled attempt has no more work to pay for: a session that outlived
-          // its attempt is stopped at its next step instead of spending on its own.
+          // its attempt is stopped at its next step — a repeated one included —
+          // instead of spending on its own.
           const attempt = tx.get('SELECT settled_at FROM attempt WHERE attempt_id = ?', attemptId)
           if (attempt === undefined || attempt['settled_at'] !== null) {
             return reject(`attempt "${attemptId}" of the session is ${attempt === undefined ? 'unknown' : 'already settled'}`)
           }
+          if (tx.get(`SELECT request_key FROM ${MODEL_REQUEST_TABLE} WHERE request_key = ?`, key) !== undefined) {
+            return Object.freeze({ kind: 'enter', repeated: true })
+          }
+          let limits: BudgetLimits | undefined
+          try {
+            limits = deps.limits(workspaceId, tx)
+          } catch (error) {
+            return reject(`the declared limits of workspace "${workspaceId}" could not be read: ${describe(error)}`)
+          }
+          if (limits === undefined) return reject(`the declared limits of workspace "${workspaceId}" cannot be read`)
           const task = tx.all(`SELECT ${CHARGE_COLUMNS} FROM ${MODEL_REQUEST_TABLE} WHERE task_id = ?`, taskId)
           const day = tx.all(
             `SELECT ${CHARGE_COLUMNS} FROM ${MODEL_REQUEST_TABLE} WHERE workspace_id = ? AND reserved_at >= ?`, workspaceId, dayStart,
           )
           const decision = decideBudgetAdmission({
-            limits: limits!,
+            limits,
             ledgers: [ledgerOf('task', task, attemptId), ledgerOf('workspace-day', day, attemptId)],
             request: { kind: 'step', tokens: amount },
           })
@@ -393,6 +474,15 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
             key, step.sessionId, ownerSessionId, attemptId, taskId, workspaceId, step.turn, step.step, 'reserved',
             amount.kind === 'known' ? Math.ceil(amount.value) : null, now,
           )
+          // A subagent is bound to the attempt the first time it is seen, so its
+          // own subagents stay guarded after it leaves the host's session table.
+          if (step.sessionId !== ownerSessionId) {
+            tx.run(
+              `INSERT OR IGNORE INTO ${MODEL_SESSION_TABLE} (session_id, attempt_id, task_id, workspace_id, registered_at)`
+                + ' VALUES (?, ?, ?, ?, ?)',
+              step.sessionId, attemptId, taskId, workspaceId, now,
+            )
+          }
           return Object.freeze({ kind: 'enter', repeated: false })
         })
       } catch (error) {
@@ -401,20 +491,32 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
     },
 
     settle(step: ModelRequestStep, usage: unknown): ModelUsageSettlement {
-      return onRow(step, (tx, row, key) => {
-        if (row['state'] === 'settled') return 'already-settled'
+      return onRow(step, (tx, row, key, seq) => {
+        // Without an event position only the first report is known to be new.
+        if (seq === null && row['state'] === 'settled') return 'duplicate'
         const tokens = readCallTokens(usage)
         const record = (usage !== null && typeof usage === 'object' ? usage : {}) as {
           readonly cacheReadTokens?: unknown
           readonly cacheWriteTokens?: unknown
         }
+        const add = (before: unknown, value: number | null): number | null =>
+          value === null ? (countOf(before) ?? null) : (countOf(before) ?? 0) + value
+        const input = tokens.input.kind === 'known' ? tokens.input.value : null
+        const output = tokens.output.kind === 'known' ? tokens.output.value : null
+        // A report that leaves either count unknown makes the row's charge
+        // unknown for good: the known half is not the whole call.
+        const incomplete = input === null || output === null ? 1 : 0
         tx.run(
-          `UPDATE ${MODEL_REQUEST_TABLE} SET state = 'settled', input_tokens = ?, output_tokens = ?, cache_read_tokens = ?,`
-            + ' cache_write_tokens = ?, settled_at = ? WHERE request_key = ? AND state = \'reserved\'',
-          tokens.input.kind === 'known' ? tokens.input.value : null,
-          tokens.output.kind === 'known' ? tokens.output.value : null,
-          countOf(record.cacheReadTokens) ?? null,
-          countOf(record.cacheWriteTokens) ?? null,
+          `UPDATE ${MODEL_REQUEST_TABLE} SET state = 'settled', input_tokens = ?, output_tokens = ?,`
+            + ' cache_read_tokens = COALESCE(cache_read_tokens, 0) + ?, cache_write_tokens = COALESCE(cache_write_tokens, 0) + ?,'
+            + ' usage_unknown = MAX(usage_unknown, ?), last_event_seq = COALESCE(?, last_event_seq), settled_at = ?'
+            + ' WHERE request_key = ?',
+          add(row['input_tokens'], input),
+          add(row['output_tokens'], output),
+          countOf(record.cacheReadTokens) ?? 0,
+          countOf(record.cacheWriteTokens) ?? 0,
+          incomplete,
+          seq,
           clock.now(),
           key,
         )
@@ -423,8 +525,12 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
     },
 
     retried(step: ModelRequestStep): ModelUsageSettlement {
-      return onRow(step, (tx, _row, key) => {
-        tx.run(`UPDATE ${MODEL_REQUEST_TABLE} SET retried_calls = retried_calls + 1 WHERE request_key = ?`, key)
+      return onRow(step, (tx, _row, key, seq) => {
+        tx.run(
+          `UPDATE ${MODEL_REQUEST_TABLE} SET retried_calls = retried_calls + 1, last_event_seq = COALESCE(?, last_event_seq)`
+            + ' WHERE request_key = ?',
+          seq, key,
+        )
         return 'retry-counted'
       })
     },
@@ -473,19 +579,35 @@ function lineageOf(header: SessionHeaderView | undefined, sessionById: ((id: str
     const parent = current.parentSession as SessionId
     if (lineage.includes(parent)) break
     lineage.push(parent)
-    current = sessionById === undefined ? undefined : headerOf(sessionById(parent))
+    try {
+      current = sessionById === undefined ? undefined : headerOf(sessionById(parent))
+    } catch {
+      // A parent the host cannot hand out ends the walk; what was read is kept.
+      current = undefined
+    }
   }
   return lineage
 }
 
 /** The turn and step a settlement event carries, or `undefined`. */
-function positionOf(event: unknown): { readonly type: string; readonly turn: number; readonly step: number; readonly usage: unknown } | undefined {
-  const record = event as { readonly type?: unknown; readonly data?: { readonly turn?: unknown; readonly step?: unknown; readonly usage?: unknown } } | null
+function positionOf(event: unknown): {
+  readonly type: string
+  readonly turn: number
+  readonly step: number
+  readonly usage: unknown
+  readonly seq?: number
+} | undefined {
+  const record = event as {
+    readonly type?: unknown
+    readonly seq?: unknown
+    readonly data?: { readonly turn?: unknown; readonly step?: unknown; readonly usage?: unknown }
+  } | null
   if (record === null || typeof record !== 'object' || typeof record.type !== 'string') return undefined
   const data = record.data
   if (data === null || typeof data !== 'object') return undefined
   if (typeof data.turn !== 'number' || typeof data.step !== 'number') return undefined
-  return { type: record.type, turn: data.turn, step: data.step, usage: data.usage }
+  const seq = countOf(record.seq)
+  return { type: record.type, turn: data.turn, step: data.step, usage: data.usage, ...(seq === undefined ? {} : { seq }) }
 }
 
 /**
@@ -500,35 +622,55 @@ function positionOf(event: unknown): { readonly type: string; readonly turn: num
  * @param deps - the step estimate, the session resolver, the warning sink.
  */
 export function mountModelRequestGuard(host: ModelRequestHost, ledger: ModelRequestLedger, deps: ModelRequestMountDeps): void {
-  const warn = deps.warn ?? (() => {})
+  // A warning sink that throws must not take the host's waterfall down with it.
+  const warn = (message: string): void => {
+    try { deps.warn?.(message) } catch { /* the refusal itself still stands */ }
+  }
   host.on('agent/pre-step', async (payload, next) => {
+    // The rest of the waterfall's own failures are its own: they propagate.
     const decision = await next()
     if (decision?.kind !== 'enter') return decision
     const record = payload as { readonly agent?: { readonly session?: unknown }; readonly turn?: unknown; readonly step?: unknown } | null
     const session = record?.agent?.session
     const header = headerOf(session)
-    const verdict = await ledger.preStep(
-      {
-        sessionId: header?.id as SessionId,
-        turn: record?.turn as number,
-        step: record?.step as number,
-        lineage: lineageOf(header, deps.sessionById),
-      },
-      () => deps.estimate(session),
-    )
+    let verdict: ModelRequestVerdict
+    try {
+      verdict = await ledger.preStep(
+        {
+          sessionId: header?.id as SessionId,
+          turn: record?.turn as number,
+          step: record?.step as number,
+          lineage: lineageOf(header, deps.sessionById),
+        },
+        () => deps.estimate(session),
+      )
+    } catch (error) {
+      // The ledger answers every doubt itself; a throw here is a defect, and a
+      // step nobody could check does not reach the provider.
+      verdict = reject(`the step could not be checked: ${describe(error)}`)
+    }
     if (verdict.kind !== 'reject') return decision
     warn(`dsh-mywork: a model step of session "${String(header?.id)}" was refused: ${verdict.reason}`)
     return Object.freeze({ kind: 'reject' })
   })
   host.on('session/event', (session, event) => {
-    const position = positionOf(event)
-    if (position === undefined || (position.type !== 'assistant/message' && position.type !== 'assistant/attempt')) return
-    const step = { sessionId: headerOf(session)?.id as SessionId, turn: position.turn, step: position.step }
     try {
-      if (position.type === 'assistant/message') ledger.settle(step, position.usage)
-      else ledger.retried(step)
-    } catch (error) {
-      warn(`dsh-mywork: the usage of step ${modelRequestKey(step)} could not be recorded: ${describe(error)}`)
+      const position = positionOf(event)
+      if (position === undefined || (position.type !== 'assistant/message' && position.type !== 'assistant/attempt')) return
+      const step = {
+        sessionId: headerOf(session)?.id as SessionId,
+        turn: position.turn,
+        step: position.step,
+        ...(position.seq === undefined ? {} : { seq: position.seq }),
+      }
+      try {
+        if (position.type === 'assistant/message') ledger.settle(step, position.usage)
+        else ledger.retried(step)
+      } catch (error) {
+        warn(`dsh-mywork: the usage of step ${modelRequestKey(step)} could not be recorded: ${describe(error)}`)
+      }
+    } catch {
+      // An event this guard cannot read is not the host's problem.
     }
   })
 }

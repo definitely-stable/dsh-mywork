@@ -68,7 +68,8 @@ import {
   type AttemptRunSessionBook,
 } from './attempt-run.ts'
 import { createModelRequestLedger, mountModelRequestGuard, type ModelRequestHost } from './model-request.ts'
-import { createTeamStateStore } from './team-state.ts'
+import { workspaceFromRow } from './team-state.ts'
+import { TEAM_WORKSPACE_FIELDS, TEAM_WORKSPACE_TABLE } from './team-state-schema.ts'
 import { createMyWorkApplication } from './app.ts'
 import { createBoardCommandService, type BoardCommandService } from './board-commands.ts'
 import { BOARD_FRESH_MS, BOARD_READ_TIMEOUT_MS, BOARD_TIMER_MAX_MS, createBoardReadService, isTimerBudget } from './board-read.ts'
@@ -393,9 +394,12 @@ export {
 /** The per-request §30 guard of MyWork sessions (T05-C). */
 export {
   MODEL_REQUEST_ALLOCATION_KEY,
+  MODEL_REQUEST_EVENTS_ALLOCATION_KEY,
+  MODEL_REQUEST_EVENTS_SCHEMA_NAME,
   MODEL_REQUEST_SCHEMA_NAME,
   MODEL_REQUEST_TABLE,
   MODEL_SESSION_TABLE,
+  createModelRequestEventsMigration,
   createModelRequestLedger,
   createModelRequestMigration,
   modelRequestKey,
@@ -839,10 +843,14 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   const modelRequests = createModelRequestLedger({
     store: () => app.store,
     clock,
-    limits: workspaceId => {
-      const store = app.store
-      if (store === undefined) return undefined
-      return createTeamStateStore(store).workspaces().find(workspace => workspace.workspaceId === workspaceId)?.budget
+    // One workspace's row, read inside the reservation: an unrelated malformed
+    // declaration does not stop every workspace, and a limit changed meanwhile
+    // is not decided on a stale copy.
+    limits: (workspaceId, reader) => {
+      const row = reader.get(
+        `SELECT ${TEAM_WORKSPACE_FIELDS.join(', ')} FROM ${TEAM_WORKSPACE_TABLE} WHERE workspace_id = ?`, workspaceId,
+      )
+      return row === undefined ? undefined : workspaceFromRow(row).budget
     },
   })
   const liveRun = attemptRuntimeEnabled(config)

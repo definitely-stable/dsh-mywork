@@ -49,14 +49,20 @@ async function openBook(name) {
   mkdirSync(dir, { recursive: true })
   const registry = await storage.openStore({ path: join(dir, 'registry.sqlite'), migrations: baseMigrations })
   let version
+  let eventsVersion
   try {
-    version = controller.createMigrationAllocator(registry).allocate({ key: controller.MODEL_REQUEST_ALLOCATION_KEY })
+    const allocator = controller.createMigrationAllocator(registry)
+    version = allocator.allocate({ key: controller.MODEL_REQUEST_ALLOCATION_KEY })
+    eventsVersion = allocator.allocate({ key: controller.MODEL_REQUEST_EVENTS_ALLOCATION_KEY })
   } finally {
     registry.close()
   }
   return storage.openStore({
     path: join(dir, 'controller.sqlite'),
-    migrations: storage.canonicalMigrations([baseMigrations, [controller.createModelRequestMigration(version)]]),
+    migrations: storage.canonicalMigrations([
+      baseMigrations,
+      [controller.createModelRequestMigration(version), controller.createModelRequestEventsMigration(eventsVersion)],
+    ]),
   })
 }
 
@@ -87,7 +93,8 @@ test('the request book is an allocated migration, and the application lists it l
   assert.equal(migration.name, controller.MODEL_REQUEST_SCHEMA_NAME)
   let next = controller.MYWORK_DATABASE_MIGRATIONS.at(-1).version
   const schema = controller.myworkDatabaseMigrations({ allocate: () => (next += 1) })
-  assert.equal(schema.at(-1).name, 'model-request')
+  assert.deepEqual(schema.slice(-2).map(migration => migration.name), ['model-request', 'model-request-events'])
+  assert.throws(() => controller.createModelRequestEventsMigration(-1), TypeError)
 })
 
 test('a session is registered to one attempt, and only to an attempt that exists', async () => {
@@ -124,7 +131,8 @@ test('a step reserves its estimate, a repeat reserves nothing, and usage replace
     assert.equal(refused.decision.refusal.limit, 'maxTokensPerTask')
 
     assert.equal(ledger.settle({ sessionId: 's-1', turn: 1, step: 0 }, { inputTokens: 150, outputTokens: 50, cacheReadTokens: 100 }), 'settled')
-    assert.equal(ledger.settle({ sessionId: 's-1', turn: 1, step: 0 }, { inputTokens: 900, outputTokens: 900 }), 'already-settled')
+    assert.equal(ledger.settle({ sessionId: 's-1', turn: 1, step: 0 }, { inputTokens: 900, outputTokens: 900 }), 'duplicate',
+      'without an event position a second report of the step is not known to be new')
     assert.equal(ledger.settle({ sessionId: 's-1', turn: 9, step: 0 }, { inputTokens: 1, outputTokens: 1 }), 'not-guarded')
     assert.equal((await ledger.preStep({ sessionId: 's-1', turn: 1, step: 1 }, () => known(600))).kind, 'enter',
       'the reported 200 tokens replaced the 600 reserved')
@@ -401,4 +409,164 @@ test('the DSH runtime binds the session before the prompt and admits none when t
     beforePrompt: () => { throw new Error('the book is closed') },
   }), /the book is closed/)
   assert.equal(state.prompts, 1, 'a session that could not be bound is never prompted')
+})
+
+test('a report is applied once per event position, and a later call of the same step adds to it', async () => {
+  const store = await openBook('event-seq')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const ledger = ledgerOver(store, { maxTokensPerTask: 1_000 })
+    ledger.register('s-1', 'attempt-1')
+    await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0 }, () => known(300))
+    const at = seq => ({ sessionId: 's-1', turn: 1, step: 0, seq })
+    assert.equal(ledger.retried(at(10)), 'retry-counted')
+    assert.equal(ledger.retried(at(10)), 'duplicate', 'the same retry event delivered twice counts once')
+    assert.equal(ledger.settle(at(11), { inputTokens: 60, outputTokens: 40 }), 'settled')
+    assert.equal(ledger.settle(at(11), { inputTokens: 60, outputTokens: 40 }), 'duplicate')
+    assert.equal(ledger.retried(at(9)), 'duplicate', 'an older event is not applied after a newer one')
+    assert.equal(ledger.settle(at(12), { inputTokens: 500, outputTokens: 0 }), 'settled', 'a later call of the step')
+    const [row] = rows(store)
+    assert.deepEqual([row.input_tokens, row.output_tokens, row.retried_calls], [560, 40, 1])
+    // 600 reported + 300 for the retried call = 900; 101 more passes 1 000.
+    const refused = await ledger.preStep({ sessionId: 's-1', turn: 1, step: 1 }, () => known(101))
+    assert.deepEqual(refused.decision.refusal.used, known(900))
+  } finally {
+    store.close()
+  }
+})
+
+test('a usage report with one count missing leaves the step unknown, not charged at its estimate', async () => {
+  const store = await openBook('partial-usage')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const ledger = ledgerOver(store, { maxTokensPerTask: 1_000 })
+    ledger.register('s-1', 'attempt-1')
+    await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0 }, () => known(100))
+    ledger.settle({ sessionId: 's-1', turn: 1, step: 0, seq: 5 }, { inputTokens: 5_000 })
+    const refused = await ledger.preStep({ sessionId: 's-1', turn: 1, step: 1 }, () => known(1))
+    assert.equal(refused.decision.refusal.reason, 'limit-unverifiable', 'the known 5 000 is not replaced by the 100 reserved')
+  } finally {
+    store.close()
+  }
+})
+
+test('a restarted controller guards the sessions it inherited, even while its book is closed', async () => {
+  const store = await openBook('restart')
+  try {
+    insertAttempt(store, 'attempt-1')
+    insertAttempt(store, 'attempt-old', 'task-old', 'W-1', 100)
+    const first = ledgerOver(store, {})
+    first.register('s-1', 'attempt-1')
+    first.register('s-old', 'attempt-old')
+    let open = true
+    const restarted = controller.createModelRequestLedger({ store: () => (open ? store : undefined), limits: () => ({}) })
+    assert.equal((await restarted.preStep({ sessionId: 'foreign', turn: 1, step: 0 }, () => known(1))).kind, 'pass')
+    open = false
+    assert.equal((await restarted.preStep({ sessionId: 's-1', turn: 1, step: 0 }, () => known(1))).kind, 'reject',
+      'the live attempt session was read back from the book')
+    assert.equal((await restarted.preStep({ sessionId: 's-old', turn: 1, step: 0 }, () => known(1))).kind, 'pass',
+      'a session of a settled attempt is not held against the host')
+  } finally {
+    store.close()
+  }
+})
+
+test('a repeated step of a settled attempt is refused, not entered for free', async () => {
+  const store = await openBook('settled-repeat')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const ledger = ledgerOver(store, {})
+    ledger.register('s-1', 'attempt-1')
+    assert.equal((await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0 }, () => known(1))).kind, 'enter')
+    store.transaction(tx => tx.run("UPDATE attempt SET state = 'failed', settled_at = 5 WHERE attempt_id = 'attempt-1'"))
+    assert.equal((await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0 }, () => known(1))).kind, 'reject')
+  } finally {
+    store.close()
+  }
+})
+
+test('a subagent is bound on first sight, so its own subagent stays guarded without the host session table', async () => {
+  const store = await openBook('subagent-bound')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const ledger = ledgerOver(store, { maxTokensPerTask: 100 })
+    ledger.register('w', 'attempt-1')
+    await ledger.preStep({ sessionId: 's1', turn: 1, step: 0, lineage: ['w'] }, () => known(60))
+    // The grandchild knows only its parent, which the host no longer resolves.
+    const refused = await ledger.preStep({ sessionId: 's2', turn: 1, step: 0, lineage: ['s1'] }, () => known(60))
+    assert.equal(refused.decision.refusal.limit, 'maxTokensPerTask')
+  } finally {
+    store.close()
+  }
+})
+
+test('two steps racing for the last of the budget: one enters, one is refused', async () => {
+  const store = await openBook('race')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const ledger = ledgerOver(store, { maxTokensPerTask: 100 })
+    ledger.register('s-1', 'attempt-1')
+    const slow = () => new Promise(resolve => setTimeout(() => resolve(known(60)), 20))
+    const answers = await Promise.all([
+      ledger.preStep({ sessionId: 's-1', turn: 1, step: 0 }, slow),
+      ledger.preStep({ sessionId: 's-1', turn: 1, step: 1 }, slow),
+    ])
+    assert.deepEqual(answers.map(answer => answer.kind).sort(), ['enter', 'reject'])
+    assert.equal(rows(store).length, 1)
+  } finally {
+    store.close()
+  }
+})
+
+test('a throw in the host surface stays out of the host waterfall and emit', async () => {
+  const store = await openBook('mount-throws')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const ledger = ledgerOver(store, {})
+    ledger.register('s-1', 'attempt-1')
+    const host = recordingHost()
+    controller.mountModelRequestGuard(host, ledger, {
+      estimate: () => known(1),
+      sessionById: () => { throw new Error('the session table is gone') },
+      warn: () => { throw new Error('the logger is gone') },
+    })
+    const entered = { kind: 'enter', messages: [] }
+    const sub = { header: { id: 'sub', origin: 'subagent', parentSession: 's-1' } }
+    assert.equal(await host.listeners.get('agent/pre-step')({ agent: { session: sub }, turn: 1, step: 0 }, async () => entered), entered,
+      'the parent read before the walk failed still binds the subagent')
+    assert.doesNotThrow(() => host.listeners.get('session/event')(null, { get type() { throw new Error('bad event') } }))
+  } finally {
+    store.close()
+  }
+})
+
+test('a resumed run is bound to its attempt before adoption, and one that cannot be bound is not adopted', async () => {
+  const saved = new Map()
+  const checkpoints = { load: runId => saved.get(runId), save: (runId, checkpoint) => { saved.set(runId, structuredClone(checkpoint)) } }
+  const host = new adapterTesting.FakeAgentHost()
+  const runtime = new adapterTesting.FakeAgentRuntime({ host })
+  const clock = new adapterTesting.FakeClock(0)
+  const bound = []
+  let refuse = false
+  const sessions = {
+    register(sessionId, attemptId) {
+      if (refuse) throw new Error('the book is closed')
+      bound.push([sessionId, attemptId])
+    },
+  }
+  const first = controller.createAttemptRunPort({ runtime, clock, checkpoints, sessions })
+  const pending = first.run(runRequest('attempt-resume'), meta())
+  await new Promise(resolve => setImmediate(resolve))
+  const [sessionId] = host.sessionIds
+  host.settle(sessionId)
+  await clock.advance(controller.ATTEMPT_RUN_POLL_MS)
+  await pending
+  const request = { runId: contracts.attemptRunId('attempt-resume'), attemptId: 'attempt-resume', sessionId, scope: { agentPreset: 'worker' } }
+  const restarted = controller.createAttemptRunPort({ runtime, clock, checkpoints, sessions })
+  assert.equal((await restarted.resume(request, meta())).value.outcome, 'completed')
+  assert.deepEqual(bound, [[sessionId, 'attempt-resume'], [sessionId, 'attempt-resume']])
+  refuse = true
+  const unbound = await controller.createAttemptRunPort({ runtime, clock, checkpoints, sessions }).resume(request, meta())
+  assert.equal(contracts.isAttemptRunStateUnknown(unbound.value), true)
+  assert.match(unbound.value.reason, /could not be bound/)
 })

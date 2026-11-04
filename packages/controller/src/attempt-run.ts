@@ -590,6 +590,21 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
         || !isDeepStrictEqual(placed.scope, request.scope)) {
         return fail(new MyWorkError('TASK_CONFLICT', 'dsh-mywork: the resume request contradicts its started checkpoint'), meta)
       }
+      // A resumed session is bound to its attempt again before it is adopted:
+      // a checkpoint older than the request book has no binding yet, and a
+      // session that cannot be bound must not be run on unguarded.
+      if (options.sessions !== undefined) {
+        try {
+          await options.sessions.register(request.sessionId, request.attemptId)
+        } catch (error) {
+          return ok(unknownOf({
+            runId: request.runId,
+            attemptId: request.attemptId,
+            sessionId: request.sessionId,
+            reason: `dsh-mywork: run "${request.runId}" could not be bound to its attempt, so it was not adopted: ${describe(error)}`,
+          }), meta)
+        }
+      }
       let adopted: AgentRuntimeHandle
       try {
         adopted = await owner.resume(

@@ -210,7 +210,14 @@ import {
   CONFIG_LAYER_SCHEMA_NAME,
   createConfigLayerMigration,
 } from './config-layer-schema.ts'
-import { MODEL_REQUEST_ALLOCATION_KEY, MODEL_REQUEST_SCHEMA_NAME, createModelRequestMigration } from './model-request.ts'
+import {
+  MODEL_REQUEST_ALLOCATION_KEY,
+  MODEL_REQUEST_EVENTS_ALLOCATION_KEY,
+  MODEL_REQUEST_EVENTS_SCHEMA_NAME,
+  MODEL_REQUEST_SCHEMA_NAME,
+  createModelRequestEventsMigration,
+  createModelRequestMigration,
+} from './model-request.ts'
 import { createAttemptContextResolver, type AttemptContextResolver } from './attempt-context-resolver.ts'
 import {
   TEAM_STATE_ALLOCATION_KEY,
@@ -383,11 +390,18 @@ const ALLOCATED_MIGRATIONS: readonly {
     journalName: CONFIG_LAYER_SCHEMA_NAME,
     create: (version: number) => createConfigLayerMigration(version),
   }),
-  // The per-request §30 book of MyWork sessions (T05-C). Newest, so last.
+  // The per-request §30 book of MyWork sessions (T05-C).
   Object.freeze({
     key: MODEL_REQUEST_ALLOCATION_KEY,
     journalName: MODEL_REQUEST_SCHEMA_NAME,
     create: (version: number) => createModelRequestMigration(version),
+  }),
+  // The event position and the unknown-usage mark of a request row (T05-C
+  // review). Newest, so last.
+  Object.freeze({
+    key: MODEL_REQUEST_EVENTS_ALLOCATION_KEY,
+    journalName: MODEL_REQUEST_EVENTS_SCHEMA_NAME,
+    create: (version: number) => createModelRequestEventsMigration(version),
   }),
 ])
 

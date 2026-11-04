@@ -398,6 +398,7 @@ export class FakeAgentRuntime implements AgentRuntimePort {
     const run = this.#host.open(request)
     const turnFloor = run.turns
     await options.beforePrompt?.({ sessionId: run.sessionId })
+    refuseIfAborted(options.signal, `starting run "${request.runId}"`)
     this.#host.assertScope(run.sessionId, request.scope)
     this.#host.admit(run.sessionId)
     return { ...handleOf(run), turnFloor }
