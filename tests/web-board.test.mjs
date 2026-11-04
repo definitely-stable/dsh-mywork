@@ -38,14 +38,14 @@ const styles = await source('styles.ts')
 
 // ---------------------------------------------------------------- B-04 / B-05
 
-test('B-04: seven lanes in flow order, and every one of the sixteen states lands in exactly one', () => {
-  assert.deepEqual([...lanes.BOARD_LANES], ['queue', 'ready', 'active', 'review', 'error', 'done', 'closed'])
+test('B-04: six visible lanes, with cancelled and superseded kept in the semantic mapping', () => {
+  assert.deepEqual([...lanes.BOARD_LANES], ['queue', 'ready', 'active', 'review', 'error', 'done'])
   assert.equal(contracts.TASK_STATES.length, 16, 'guard: the state corpus is the full sixteen')
   assert.deepEqual(Object.keys(lanes.LANE_BY_STATE).sort(), [...contracts.TASK_STATES].sort(), 'the table is total')
-  const counts = Object.fromEntries(lanes.BOARD_LANES.map(lane => [lane, 0]))
+  const counts = Object.fromEntries(Object.keys(lanes.LANE_TONES).map(lane => [lane, 0]))
   for (const state of contracts.TASK_STATES) {
     const lane = lanes.laneOfState(state)
-    assert.ok(lanes.BOARD_LANES.includes(lane), `${state} renders in a real lane`)
+    assert.ok(Object.hasOwn(counts, lane), `${state} retains its semantic grouping`)
     counts[lane] += 1
   }
   assert.deepEqual(counts, { queue: 3, ready: 1, active: 2, review: 4, error: 3, done: 1, closed: 2 })
@@ -66,9 +66,9 @@ test('B-04: needs-attention is an exception and blocked is queued work (ADR-030 
   assert.deepEqual(split, ['blocked'], 'blocked is the one zone that splits across lanes')
 })
 
-test('B-05: the lanes cover exactly the nine contract zones minus ideas', () => {
+test('B-05: visible lanes exclude ideas and the closed history without changing contract zones', () => {
   const covered = new Set(lanes.BOARD_LANES.flatMap(lane => lanes.zonesOfLane(lane, contracts.ZONE_BY_STATE)))
-  assert.deepEqual([...covered].sort(), contracts.BOARD_ZONES.filter(zone => zone !== 'ideas').sort())
+  assert.deepEqual([...covered].sort(), contracts.BOARD_ZONES.filter(zone => zone !== 'ideas' && zone !== 'cancelled').sort())
   assert.equal(covered.has('ideas'), false, 'ideas hold Idea entities, never task cards')
   // Flow and exits partition the lanes.
   assert.deepEqual([...lanes.FLOW_LANES, ...lanes.EXIT_LANES].sort(), [...lanes.BOARD_LANES].sort())
@@ -240,15 +240,16 @@ function page(state, options = {}) {
     type: main.component,
     props: { useStore: selector => selector(instance.getSnapshot()), actions: instance.actions, ...main.options.inject() },
   })
-  return { tree, feed, context, cleanups, instance }
+  return { tree, feed, context, cleanups, instance, redraw: () => render({ type: main.component, props: { useStore: selector => selector(instance.getSnapshot()), actions: instance.actions, ...main.options.inject() } }) }
 }
 
 test('B-31: every card renders once, in its lane, with its exact state as a machine word', () => {
   const states = contracts.TASK_STATES.map((state, index) => [`T-${index}`, state])
   const { tree } = page({ link: 'live', now: 2_000_000, snapshot: snapshotWith(states) })
   const cards = elementsWith(tree, 'data-mw-card')
-  assert.equal(cards.length, 16)
-  assert.equal(new Set(cards.map(card => card.props['data-mw-card'])).size, 16, 'no card renders twice')
+  assert.equal(cards.length, 14)
+  assert.equal(new Set(cards.map(card => card.props['data-mw-card'])).size, 14, 'no visible card renders twice')
+  assert.ok(cards.every(card => !['cancelled', 'superseded'].includes(card.props['data-mw-state'])))
   for (const laneNode of elementsWith(tree, 'data-mw-lane').filter(node => node.type === 'section')) {
     for (const card of elementsWith(laneNode, 'data-mw-card')) {
       assert.equal(lanes.laneOfState(card.props['data-mw-state']), laneNode.props['data-mw-lane'])
@@ -392,5 +393,87 @@ test('review NIT: a persisted focus that names no lane shows every lane', () => 
     type: main.component,
     props: { useStore: selector => selector({ focusLane: 'backlog', expandedCardId: null }), actions: {}, ...main.options.inject() },
   })
-  assert.equal(elementsWith(tree, 'data-mw-lane').filter(node => node.type === 'section').length, 7)
+  assert.equal(elementsWith(tree, 'data-mw-lane').filter(node => node.type === 'section').length, 6)
+})
+
+
+test('GUI preview: all-status control clears a focused lane without changing cards', () => {
+  const p = page({ link: 'live', now: 1, snapshot: snapshotWith([['T-1', 'ready'], ['T-2', 'executing']]) })
+  p.instance.actions.focusLane('ready')
+  const focused = p.redraw()
+  const all = elementsWith(focused, 'data-mw-all')[0]
+  assert.ok(all, 'all statuses is an explicit control')
+  assert.equal(all.props['aria-pressed'], 'false')
+  all.props.onClick()
+  assert.equal(p.instance.getSnapshot().focusLane, null)
+  assert.equal(elementsWith(p.redraw(), 'data-mw-card').length, 2)
+})
+
+test('GUI adoption: a persisted closed lane falls back to all visible tasks and honest counts', () => {
+  const snapshot = snapshotWith([['T-1', 'ready'], ['T-2', 'cancelled'], ['T-3', 'superseded']])
+  const before = JSON.stringify(snapshot)
+  const p = page({ link: 'live', now: 1, snapshot })
+  p.instance.actions.focusLane('closed')
+  p.instance.actions.toggleCard('T-2')
+  const tree = p.redraw()
+  assert.equal(elementsWith(tree, 'data-mw-lane').filter(node => node.type === 'section').length, 6)
+  assert.deepEqual(elementsWith(tree, 'data-mw-card').map(node => node.props['data-mw-card']), ['T-1'])
+  const all = elementsWith(tree, 'data-mw-all')[0]
+  assert.equal(all.props['aria-pressed'], 'true')
+  assert.equal(textOf(all), 'All statuses1')
+  assert.equal(elementsWith(tree, 'data-mw-inspector').length, 0)
+  assert.equal(JSON.stringify(snapshot), before, 'hidden history stays in the server snapshot')
+})
+
+test('GUI adoption: closed-only history shows a board empty state without claiming the graph is empty', () => {
+  const { tree } = page({ link: 'live', now: 1, snapshot: snapshotWith([['T-1', 'cancelled']]) })
+  assert.equal(elementsWith(tree, 'data-mw-board-state')[0]?.props['data-mw-board-state'], 'empty')
+  assert.doesNotMatch(textOf(tree), /graph is connected and empty/)
+})
+
+test('GUI preview: selected task opens an independent inspector; its close preserves lane focus', () => {
+  const p = page({ link: 'live', now: 1, snapshot: snapshotWith([['T-1', 'ready', { assignee: 'Agent One', dependsOn: ['T-2'] }], ['T-2', 'ready']]) })
+  p.instance.actions.focusLane('ready')
+  p.instance.actions.toggleCard('T-1')
+  const tree = p.redraw()
+  const inspector = elementsWith(tree, 'data-mw-inspector')[0]
+  assert.ok(inspector, 'details have a dedicated inspector')
+  assert.match(textOf(inspector), /Agent One/)
+  assert.equal(elementsWith(elementsWith(tree, 'data-mw-card')[0], 'data-mw-inspector').length, 0)
+  elementsWith(inspector, 'data-mw-inspector-close')[0].props.onClick()
+  assert.equal(p.instance.getSnapshot().expandedCardId, null)
+  assert.equal(p.instance.getSnapshot().focusLane, 'ready')
+})
+
+
+test('GUI preview: inspector retains the concrete attention trigger', () => {
+  const p = page({ link: 'live', now: 1, snapshot: snapshotWith([['T-1', 'needs-attention', { attention: { reason: 'attempt-stalled', originState: 'executing' } }]]) })
+  p.instance.actions.toggleCard('T-1')
+  assert.match(textOf(elementsWith(p.redraw(), 'data-mw-inspector')[0]), /stopped making progress/)
+})
+
+
+test('GUI adoption: an externally removed inspector restores only its own focus', () => {
+  for (const inside of [true, false]) {
+    const p = page({ link: 'live', now: 1, snapshot: snapshotWith([['T-1', 'ready']]) })
+    p.instance.actions.toggleCard('T-1')
+    const tree = p.redraw()
+    const seat = elementsWith(tree, 'className').find(node => node.props.className === 'mw-inspector-seat')
+    const control = {}
+    seat.props.ref.current = { contains: node => node === control }
+    const original = globalThis.document
+    let restored = false
+    globalThis.document = {
+      activeElement: inside ? control : {},
+      removeEventListener() {},
+      querySelector: selector => selector === '[data-mw-all]' ? { focus: () => { restored = true } } : null,
+    }
+    try {
+      for (const cleanup of [...p.cleanups].reverse()) cleanup()
+      assert.equal(restored, inside, 'external removal preserves unrelated focus')
+    } finally {
+      if (original === undefined) delete globalThis.document
+      else globalThis.document = original
+    }
+  }
 })

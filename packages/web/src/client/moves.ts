@@ -342,11 +342,12 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
     }
     // A card the new board no longer shows takes its sheet with it, whatever the answer.
     const vanished = landed !== undefined && cardOf(landed, card.taskId) === undefined
-    const keepSheet = code !== undefined && sheet !== undefined && !STALE_REFUSALS.has(code) && !vanished
+    const otherSheet = state.sheet !== undefined && state.sheet.taskId !== card.taskId
+    const keepSheet = code !== undefined && sheet !== undefined && state.sheet?.taskId === card.taskId && !STALE_REFUSALS.has(code) && !vanished
     publish({
       pending: Object.freeze(state.pending.filter(id => id !== card.taskId)),
       sheet: keepSheet && code !== undefined ? Object.freeze({ ...sheet, sending: false, error: code }) : (state.sheet?.taskId === card.taskId ? undefined : state.sheet),
-      ...(options.returnTo === undefined || keepSheet ? {} : { returnFocus: card.taskId, returnTo: options.returnTo }),
+      ...(options.returnTo === undefined || keepSheet || otherSheet ? {} : { returnFocus: card.taskId, returnTo: options.returnTo }),
     })
     // A refusal the open sheet shows (as an alert, beside the typed reason) is
     // not shown a second time below the lanes.
@@ -483,7 +484,7 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
     },
     dismiss() {
       const notice = state.notice
-      if (notice !== undefined) publish({ notice: undefined, returnFocus: notice.taskId, returnTo: 'toggle' })
+      if (notice !== undefined) publish({ notice: undefined, ...(state.sheet === undefined ? { returnFocus: notice.taskId, returnTo: 'toggle' } : {}) })
     },
     focusReturned() {
       if (state.returnFocus !== undefined) publish({ returnFocus: undefined, returnTo: undefined })

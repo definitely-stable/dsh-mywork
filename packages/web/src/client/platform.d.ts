@@ -33,7 +33,9 @@ declare module 'react' {
   export const Fragment: unknown
   export function useSyncExternalStore<T>(subscribe: (onChange: () => void) => () => void, getSnapshot: () => T): T
   export function useEffect(effect: () => void | (() => void), deps?: readonly unknown[]): void
+  export function useLayoutEffect(effect: () => void | (() => void), deps?: readonly unknown[]): void
   export function useRef<T>(initial: T): MutableRefObject<T>
+  export function useState<T>(initial: T): [T, (value: T) => void]
   export function useMemo<T>(factory: () => T, deps: readonly unknown[]): T
 }
 

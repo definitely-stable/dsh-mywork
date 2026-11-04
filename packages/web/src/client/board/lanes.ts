@@ -1,9 +1,10 @@
 /**
- * The seven semantic lanes: the board's presentation vocabulary (D02 = C,
+ * Six visible lanes and the retained closed-history mapping (D02 = C,
  * ADR-030, B-04).
  *
  * The contract keeps nine zones (`packages/contracts/src/board.ts`); the UI
- * groups the sixteen task states into seven lanes a person reads as a flow.
+ * groups task states into six visible lanes. Cancelled and superseded tasks
+ * retain their `closed` mapping for commands but are not shown on this board.
  * The translation is a pure function of the **exact state**, not of the zone,
  * because exactly one zone splits: `blocked` holds both `blocked` (a task
  * waiting on something — it is still queued work) and `needs-attention` (a task
@@ -20,7 +21,7 @@ import type { BoardZone, TaskState } from '@dsh-mywork/contracts'
 /** A semantic lane, in flow order. */
 export type BoardLane = 'queue' | 'ready' | 'active' | 'review' | 'error' | 'done' | 'closed'
 
-/** Every lane in reading order: the flow first, then its two exits. */
+/** Visible lanes in reading order; closed history stays outside the board. */
 export const BOARD_LANES: readonly BoardLane[] = Object.freeze([
   'queue',
   'ready',
@@ -28,7 +29,6 @@ export const BOARD_LANES: readonly BoardLane[] = Object.freeze([
   'review',
   'error',
   'done',
-  'closed',
 ])
 
 /**
@@ -102,4 +102,4 @@ export const LANE_TONES: Readonly<Record<BoardLane, LaneTone>> = Object.freeze({
 export const FLOW_LANES: readonly BoardLane[] = Object.freeze(['queue', 'ready', 'active', 'review', 'done'])
 
 /** Lanes that leave the flow. */
-export const EXIT_LANES: readonly BoardLane[] = Object.freeze(['error', 'closed'])
+export const EXIT_LANES: readonly BoardLane[] = Object.freeze(['error'])

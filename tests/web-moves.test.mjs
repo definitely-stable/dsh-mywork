@@ -19,7 +19,6 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 
-import { contracts, core } from './lib/fixtures.mjs'
 import {
   baselineRequire,
   elementsWith,
@@ -27,11 +26,14 @@ import {
   fakeFeed,
   loadClientBundle,
   render,
+  repoRoot,
   snapshotWith,
   textOf,
   webDir,
 } from './lib/web-bundle.mjs'
 
+const contracts = await import(pathToFileURL(join(repoRoot, 'packages/contracts/lib/index.js')).href)
+const core = await import(pathToFileURL(join(repoRoot, 'packages/core/lib/index.js')).href)
 const source = path => import(pathToFileURL(join(webDir, 'src', 'client', path)).href)
 const lanes = await source('board/lanes.ts')
 const decide = await source('board/moves.ts')
@@ -83,7 +85,7 @@ function page(state, env = fakeEnv()) {
     type: main.component,
     props: { useStore: selector => selector(instance.getSnapshot()), actions: instance.actions, ...main.options.inject() },
   })
-  return { draw, feed, moves, env }
+  return { draw, feed, moves, env, instance }
 }
 
 /** A drag event stand-in. */
@@ -122,6 +124,80 @@ const laneSections = tree => elementsWith(tree, 'data-mw-lane').filter(node => n
 const laneNamed = (tree, lane) => laneSections(tree).find(node => node.props['data-mw-lane'] === lane)
 const cardNode = (tree, taskId) => elementsWith(tree, 'data-mw-card').find(node => node.props['data-mw-card'] === taskId)
 
+for (const outcome of ['moved', 'refused']) {
+  test(`GUI review: a late ${outcome} answer cannot replace another card's draft or take its focus`, async () => {
+    const snapshot = writable([['T-1', 'ready'], ['T-2', 'ready']])
+    const env = fakeEnv()
+    let finish
+    env.post = () => new Promise(resolve => { finish = resolve })
+    const { moves } = page({ link: 'live', now: 1, snapshot }, env)
+    const [first, second] = snapshot.zones.flatMap(zone => zone.cards)
+    moves.openMenu(first)
+    moves.choose('blocked')
+    moves.setReason('first request')
+    moves.confirm()
+    assert.deepEqual(moves.getState().pending, ['T-1'])
+    moves.openMenu(second)
+    moves.choose('cancelled')
+    moves.setReason('keep my second draft')
+    finish(outcome === 'moved'
+      ? { status: 200, body: { ok: true, value: {} } }
+      : { status: 409, body: { ok: false, error: { code: 'TASK_CONFLICT' } } })
+    await settle()
+    assert.equal(moves.getState().sheet.taskId, 'T-2')
+    assert.equal(moves.getState().sheet.reason, 'keep my second draft')
+    assert.equal(moves.getState().returnFocus, undefined, 'the active draft keeps keyboard focus')
+    moves.stop()
+  })
+}
+
+test('GUI review: ending a drag before its first animation frame cannot leave lanes dimmed', () => {
+  const previous = globalThis.requestAnimationFrame
+  let paint
+  globalThis.requestAnimationFrame = callback => { paint = callback; return 1 }
+  try {
+    const { draw, moves } = page({ link: 'live', now: 1, snapshot: writable([['T-1', 'ready']]) })
+    const card = cardNode(draw(), 'T-1')
+    card.props.onDragStart(dragEvent())
+    card.props.onDragEnd()
+    paint()
+    assert.equal(moves.getState().dragging, undefined)
+    moves.stop()
+  } finally {
+    if (previous === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = previous
+  }
+})
+
+test('GUI review: an earlier refusal stays inside the active move dialog instead of covering its actions', async () => {
+  const snapshot = writable([['T-1', 'ready'], ['T-2', 'ready']])
+  const { draw, moves } = page({ link: 'live', now: 1, snapshot }, fakeEnv({
+    status: 409, body: { ok: false, error: { code: 'TASK_CONFLICT' } },
+  }))
+  const cards = snapshot.zones.flatMap(zone => zone.cards)
+  moves.step(cards[0], cards, 1)
+  await settle()
+  moves.focusReturned()
+  moves.openMenu(cards[1])
+  moves.choose('blocked')
+  moves.setReason('keep this reason visible')
+  const tree = draw()
+  const dialog = elementsWith(tree, 'data-mw-move-menu')[0]
+  assert.equal(elementsWith(dialog, 'data-mw-refusal').length, 1, 'the notice belongs to the dialog flow while it is open')
+  assert.equal(elementsWith(tree, 'data-mw-refusal').length, 1, 'the refusal is shown once')
+  assert.equal(moves.getState().sheet.reason, 'keep this reason visible')
+  let focused = false
+  const close = elementsWith(dialog, 'aria-label').find(node => node.props['aria-label'] === 'Dismiss')
+  close.props.onClick({ currentTarget: { closest: selector => {
+    assert.equal(selector, '[data-mw-move-menu]')
+    return { querySelector: query => query.startsWith('textarea') ? { focus: () => { focused = true } } : null }
+  } } })
+  assert.equal(focused, true, 'dismissing the nested alert returns focus inside the current form')
+  assert.equal(moves.getState().returnFocus, undefined)
+  assert.equal(moves.getState().sheet.taskId, 'T-2')
+  moves.stop()
+})
+
 // ---------------------------------------------------------------- B-35
 
 test('B-35 (а): while a card is dragged, exactly the lanes the server allows are lit — for all 16 states', () => {
@@ -134,7 +210,7 @@ test('B-35 (а): while a card is dragged, exactly the lanes the server allows ar
       .map(node => node.props['data-mw-lane'])
       .sort()
     const expected = [...new Set([lanes.laneOfState(state), ...MOVES.rezoneTargets[state].map(lanes.laneOfState)])].sort()
-    assert.deepEqual(lit, expected, state)
+    assert.deepEqual(lit, expected.filter(lane => lanes.BOARD_LANES.includes(lane)), state)
     // Every other lane refuses, and says why before the card is let go.
     for (const node of laneSections(tree).filter(entry => entry.props['data-mw-drop'] === 'refused')) {
       assert.ok(elementsWith(node, 'className').some(entry => entry.props.className === 'mw-drop-note'), `${state}: refused lane explains`)
@@ -198,10 +274,10 @@ test('B-35 (в): a drop into blocked without a reason opens the reason step and 
   assert.equal(confirmButton.props.disabled, true)
 })
 
-test('B-35 (г): with a reason the move is sent as a rezone carrying it', async () => {
+test('B-35 (г): cancellation remains available from the menu after removing the closed column', async () => {
   const { draw, moves, env } = page({ link: 'live', now: 1, snapshot: writable([['T-1', 'ready']]) })
-  moves.beginDrag('T-1')
-  laneSections(draw()).find(node => node.props['data-mw-lane'] === 'closed').props.onDrop(dragEvent())
+  moves.openMenu({ taskId: 'T-1', exactState: 'ready', zone: 'ready' })
+  elementsWith(draw(), 'data-mw-target').find(node => node.props['data-mw-target'] === 'cancelled').props.onClick()
   moves.setReason('  duplicate of T-9 ')
   moves.confirm()
   await settle()
@@ -663,5 +739,110 @@ test('delta review: "unknown" and "internal" answers are unknown outcomes the ne
     laneNamed(draw(), 'ready').props.onDrop(laneEvent(['T-1', 'T-2'], 5))
     await settle()
     assert.equal(moves.getState().notice?.code, 'offline', body.error.code)
+  }
+})
+
+
+test('GUI preview: inspector M opens the selected task move menu', () => {
+  const p = page({ link: 'live', now: 1, snapshot: writable([['T-1', 'ready']]) })
+  p.instance.actions.toggleCard('T-1')
+  elementsWith(p.draw(), 'data-mw-inspector')[0].props.onKeyDown(keyEvent('m', { code: 'KeyM' }))
+  assert.equal(p.moves.getState().sheet?.taskId, 'T-1')
+  assert.equal(p.instance.getSnapshot().expandedCardId, null)
+  p.moves.stop()
+})
+
+test('GUI preview: inspector Alt+Down preserves keyboard reorder', () => {
+  const p = page({ link: 'live', now: 1, snapshot: writable([['T-1', 'ready'], ['T-2', 'ready']]) })
+  p.instance.actions.toggleCard('T-1')
+  elementsWith(p.draw(), 'data-mw-inspector')[0].props.onKeyDown(keyEvent('ArrowDown', { altKey: true }))
+  assert.equal(p.env.posts.length, 1)
+  assert.equal(p.env.posts[0].body.intent.taskId, 'T-1')
+  assert.equal(p.env.posts[0].body.intent.afterTaskId, 'T-2')
+  p.moves.stop()
+})
+
+test('GUI preview: a late reorder answer leaves another inspector focused', async () => {
+  const snapshot = writable([['T-1', 'ready'], ['T-2', 'ready']])
+  const env = fakeEnv()
+  let finish
+  env.post = () => new Promise(resolve => { finish = resolve })
+  const p = page({ link: 'live', now: 1, snapshot }, env)
+  const cards = snapshot.zones.flatMap(zone => zone.cards)
+  p.moves.step(cards[0], cards, 1)
+  p.instance.actions.toggleCard('T-2')
+  finish({ status: 200, body: { ok: true, value: {} } })
+  await settle()
+  const original = globalThis.document
+  const focused = []
+  globalThis.document = { addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [{ getAttribute: () => 'T-1', querySelector: () => ({ focus: () => focused.push('T-1') }) }] }
+  try {
+    p.draw()
+    assert.deepEqual(focused, [])
+    assert.equal(p.moves.getState().returnFocus, undefined)
+  } finally {
+    if (original === undefined) delete globalThis.document
+    else globalThis.document = original
+    p.moves.stop()
+  }
+})
+
+
+test('GUI review: a move out of a focused lane returns focus to all statuses', async () => {
+  const env = fakeEnv()
+  const state = { link: 'live', now: 1, snapshot: writable([['T-1', 'ready']]) }
+  const p = page(state, env)
+  p.instance.actions.focusLane('ready')
+  const card = p.feed.getState().snapshot.zones.flatMap(zone => zone.cards)[0]
+  env.post = async () => {
+    state.snapshot = writable([['T-1', 'blocked']], { boardRevision: 2 })
+    state.now = 2
+    return { status: 200, body: { ok: true, value: {} } }
+  }
+  p.moves.openMenu(card)
+  p.moves.choose('blocked')
+  p.moves.setReason('waiting for external input')
+  p.moves.confirm()
+  await settle()
+  assert.equal(p.moves.getState().notice?.kind, 'moved')
+  assert.equal(p.moves.getState().returnFocus, 'T-1')
+  const original = globalThis.document
+  let focused = false
+  globalThis.document = { addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [], querySelector: selector => selector === '[data-mw-all]' ? { focus: () => { focused = true } } : null }
+  try {
+    p.draw()
+    assert.equal(focused, true)
+    assert.equal(p.instance.getSnapshot().focusLane, 'ready', 'the chosen lane remains selected')
+    assert.equal(p.moves.getState().returnFocus, undefined)
+  } finally {
+    if (original === undefined) delete globalThis.document
+    else globalThis.document = original
+    p.moves.stop()
+  }
+})
+
+
+test('GUI adoption: a hidden closed inspector does not swallow a visible task focus return', async () => {
+  const snapshot = writable([['T-1', 'ready'], ['T-2', 'ready'], ['OLD', 'cancelled']])
+  const p = page({ link: 'live', now: 1, snapshot })
+  p.instance.actions.toggleCard('OLD')
+  const cards = snapshot.zones.flatMap(zone => zone.cards)
+  p.moves.step(cards.find(card => card.taskId === 'T-1'), cards, 1)
+  await settle()
+  assert.equal(p.moves.getState().returnFocus, 'T-1')
+  const original = globalThis.document
+  let focused = false
+  globalThis.document = {
+    addEventListener() {}, removeEventListener() {},
+    querySelectorAll: () => [{ getAttribute: () => 'T-1', querySelector: () => ({ focus: () => { focused = true } }) }],
+  }
+  try {
+    p.draw()
+    assert.equal(focused, true)
+    assert.equal(p.moves.getState().returnFocus, undefined)
+  } finally {
+    if (original === undefined) delete globalThis.document
+    else globalThis.document = original
+    p.moves.stop()
   }
 })

@@ -27,6 +27,12 @@ export interface Dictionary {
   readonly 'status.offline': string
   readonly 'status.revision': string
   readonly 'status.updated': string
+  readonly 'flow.all': string
+  readonly 'flow.previous': string
+  readonly 'flow.next': string
+  readonly 'card.priority.short': string
+  readonly 'details.title': string
+  readonly 'details.move': string
   readonly 'flow.label': string
   readonly 'flow.total': string
   readonly 'flow.exits': string
@@ -129,13 +135,19 @@ export type WordKey = keyof Words
 const en: Words = {
   'entry.label': 'My Work',
   'board.title': 'My Work',
-  'board.subtitle': 'Where every task stands, straight from the task graph',
+  'board.subtitle': 'Tasks, progress and decisions',
   'status.live': 'Live',
   'status.connecting': 'Connecting',
   'status.reconnecting': 'Reconnecting',
   'status.offline': 'Not reachable',
   'status.revision': 'Revision {n}',
   'status.updated': 'Updated {t}',
+  'flow.all': 'All statuses',
+  'flow.previous': 'Scroll to previous columns',
+  'flow.next': 'Scroll to next columns',
+  'card.priority.short': 'Priority {n}',
+  'details.title': 'Task details',
+  'details.move': 'Change status',
   'flow.label': 'Task flow',
   'flow.total': '{n} tasks',
   'flow.exits': 'Off the flow',
@@ -172,8 +184,8 @@ const en: Words = {
   'state.unavailable.body': 'MyWork is running, but no task-graph adapter is registered for this workspace. Connect Beads and the board fills in on its own.',
   'state.offline.title': 'The board cannot reach MyWork',
   'state.offline.body': 'The controller did not answer. Check that the MyWork plugin is enabled, then retry.',
-  'state.empty.title': 'No tasks yet',
-  'state.empty.body': 'The task graph is connected and empty. Tasks you create in Beads appear here as they move.',
+  'state.empty.title': 'No tasks on this board',
+  'state.empty.body': 'The task graph is connected. Cancelled and replaced tasks stay in its history; other tasks appear here.',
   'time.now': 'just now',
   'time.minutes': '{n} min ago',
   'time.hours': '{n} h ago',
@@ -226,7 +238,7 @@ const en: Words = {
   'lane.ready': 'Ready',
   'lane.active': 'In progress',
   'lane.review': 'Review',
-  'lane.error': 'Needs a fix',
+  'lane.error': 'Needs attention',
   'lane.done': 'Done',
   'lane.closed': 'Closed',
   'lane.queue.hint': 'Planned or waiting on another task',
@@ -268,13 +280,19 @@ const en: Words = {
 const ru: Words = {
   'entry.label': 'Моя работа',
   'board.title': 'Моя работа',
-  'board.subtitle': 'Где стоит каждая задача — прямо из графа задач',
+  'board.subtitle': 'Задачи, ход работы и решения',
   'status.live': 'В эфире',
   'status.connecting': 'Подключение',
   'status.reconnecting': 'Переподключение',
   'status.offline': 'Нет связи',
   'status.revision': 'Ревизия {n}',
   'status.updated': 'Обновлено {t}',
+  'flow.all': 'Все статусы',
+  'flow.previous': 'Прокрутить к предыдущим колонкам',
+  'flow.next': 'Прокрутить к следующим колонкам',
+  'card.priority.short': 'Приоритет {n}',
+  'details.title': 'Детали задачи',
+  'details.move': 'Изменить статус',
   'flow.label': 'Поток задач',
   'flow.total': 'Задач: {n}',
   'flow.exits': 'Вне потока',
@@ -311,8 +329,8 @@ const ru: Words = {
   'state.unavailable.body': 'MyWork работает, но для этого рабочего пространства не зарегистрирован адаптер графа задач. Подключите Beads — доска заполнится сама.',
   'state.offline.title': 'Доска не достучалась до MyWork',
   'state.offline.body': 'Контроллер не ответил. Проверьте, что плагин MyWork включён, и повторите.',
-  'state.empty.title': 'Задач пока нет',
-  'state.empty.body': 'Граф задач подключён и пуст. Задачи, созданные в Beads, появятся здесь и будут двигаться по полосам.',
+  'state.empty.title': 'На доске пока нет задач',
+  'state.empty.body': 'Граф задач подключён. Отменённые и заменённые задачи остаются в его истории; остальные появляются здесь.',
   'time.now': 'только что',
   'time.minutes': '{n} мин назад',
   'time.hours': '{n} ч назад',
@@ -362,11 +380,11 @@ const ru: Words = {
   'refusal.offline': 'MyWork не ответил, поэтому неизвестно, прошло ли перемещение. Доска перечитана.',
   'refusal.other': 'Перемещение отклонено.',
   'lane.queue': 'Очередь',
-  'lane.ready': 'Готово к старту',
+  'lane.ready': 'К запуску',
   'lane.active': 'В работе',
   'lane.review': 'Проверка',
-  'lane.error': 'Нужна правка',
-  'lane.done': 'Готово',
+  'lane.error': 'Требует внимания',
+  'lane.done': 'Завершено',
   'lane.closed': 'Закрыто',
   'lane.queue.hint': 'Запланировано или ждёт другую задачу',
   'lane.ready.hint': 'Можно начинать',

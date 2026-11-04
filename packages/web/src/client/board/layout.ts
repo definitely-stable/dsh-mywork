@@ -25,6 +25,9 @@ export const BOARD_STRIP_MAX_WIDTH_PX = 1100
 /** Width below which the strip itself is too narrow and the lanes stack. */
 export const BOARD_LIST_MAX_WIDTH_PX = 640
 
+/** Keep a full-width columns area beside the 360 px inspector. */
+export const BOARD_INSPECTOR_MIN_WIDTH_PX = BOARD_STRIP_MAX_WIDTH_PX + 360
+
 /**
  * The layout a given panel width selects.
  * @param width - the board root's inline size in CSS pixels.

@@ -4,9 +4,8 @@
  * The page reads three sources and owns none — the server's snapshot through
  * the feed, the view state (focused lane, expanded card) through the slot
  * store's `useStore`/`actions` (D18, B-28), and the transient interaction (the
- * drag, the move sheet, the last answer) through the moves store. No component
- * keeps state of its own, which is what lets the layout unmount the board when
- * another panel is selected and remount it without losing a thing.
+ * drag, the move sheet, the last answer) through the moves store. Persistent choices live in the slot store; local state only manages the
+ * inspector presentation, so remounting preserves the selected task.
  *
  * A move is never written here: a drop or a menu choice is handed to the moves
  * store, which sends an intent and waits for the server's snapshot. While a
@@ -18,9 +17,10 @@
  * @module
  */
 
-import { createElement as h, useEffect, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
 import type { BoardCard, BoardMoves, BoardSnapshot, BoardZone, EpochMs, RezoneTarget } from '@dsh-mywork/contracts'
-import { BOARD_LANES, EXIT_LANES, FLOW_LANES, LANE_TONES, laneOfState, type BoardLane, type LaneTone } from './board/lanes.ts'
+import { BOARD_LANES, LANE_TONES, laneOfState, type BoardLane, type LaneTone } from './board/lanes.ts'
+import { BOARD_INSPECTOR_MIN_WIDTH_PX } from './board/layout.ts'
 import { gapAt, isFinal, laneVerdict, needsReason, stepPoint, type DropVerdict, type LaneSlot } from './board/moves.ts'
 import type { BoardFeed, FeedLink, FeedState } from './feed.ts'
 import { glyph } from './icons.ts'
@@ -89,9 +89,8 @@ export interface LaneGroup {
 }
 
 /**
- * Fold a snapshot's zones into the seven lanes. Pure: the same snapshot gives
- * the same groups, and every card lands in exactly one lane because the lane is
- * a function of the card's exact state.
+ * Fold the snapshot into visible lanes, leaving closed history in the snapshot.
+ * Each visible card appears once, according to its exact state.
  * @param snapshot - the server's snapshot.
  */
 export function groupByLane(snapshot: BoardSnapshot): readonly LaneGroup[] {
@@ -162,6 +161,10 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
   const state = useSyncExternalStore(feed.subscribe, feed.getState)
   const interaction = useSyncExternalStore(moves.subscribe, moves.getState)
   const view = props.useStore(snapshot => snapshot)
+  const snapshot = state.snapshot
+  const groups = snapshot === undefined ? [] : groupByLane(snapshot)
+  const visibleCards = groups.flatMap(group => group.cards)
+  const selected = visibleCards.find(card => card.taskId === view.expandedCardId)
   useEffect(() => feed.retain(), [feed])
   // The end of a drag reaches the document in most browsers even when its card
   // unmounted mid-way; where it does not, the moves store ends the drag itself
@@ -186,15 +189,21 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
   const returnTo = interaction.returnTo
   useEffect(() => {
     if (returnFocus === undefined || typeof document === 'undefined') return
+    // A later answer must not pull the person out of another task's inspector.
+    if (selected !== undefined && selected.taskId !== returnFocus) {
+      moves.focusReturned()
+      return
+    }
     const card = [...document.querySelectorAll<HTMLElement>('[data-mw-card]')].find(node => node.getAttribute('data-mw-card') === returnFocus)
     const move = card?.querySelector<HTMLElement>('.mw-card-move')
     const toggle = card?.querySelector<HTMLElement>('.mw-card-toggle')
-    const target = returnTo === 'move' ? move ?? toggle : toggle ?? move
+    const control = returnTo === 'move' ? move ?? toggle : toggle ?? move
+    // The moved task may have left the focused lane and no longer have a node.
+    const target = control ?? document.querySelector<HTMLElement>('[data-mw-all]')
     target?.focus()
     moves.focusReturned()
-  }, [returnFocus, returnTo, moves])
+  }, [returnFocus, returnTo, moves, selected?.taskId])
 
-  const snapshot = state.snapshot
   // `offline` is the panel's own word: the controller did not answer at all,
   // which is not the contract's `unavailable` (answered, but no task graph).
   const panelState = snapshot?.panelState ?? (state.link === 'offline' ? 'offline' : 'loading')
@@ -218,25 +227,30 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
   } else if (snapshot.panelState === 'unavailable') {
     children.push(h(BoardState, { key: 'state', kind: 'unavailable', t, onRetry: () => void feed.refresh() }))
   } else {
+    const sheet = interaction.sheet
+    const sheetCard = sheet === undefined ? undefined : allCards.find(card => card.taskId === sheet.taskId)
+    const empty = snapshot.panelState === 'empty' || (snapshot.panelState === 'ready' && visibleCards.length === 0)
+    const visibleSheet = !empty && sheetCard !== undefined
     const banner = bannerOf(snapshot, state.now, t)
     if (banner !== undefined) children.push(h(Banner, { key: 'banner', ...banner, t, onRetry: () => void feed.refresh() }))
     // The polite region is always in the document, so a screen reader announces
     // the text put into it rather than missing a region that arrived with it.
     children.push(h(Announcer, { key: 'announce', notice: interaction.notice, snapshot, t }))
-    if (interaction.notice?.kind === 'refused') {
+    if (interaction.notice?.kind === 'refused' && !visibleSheet) {
       children.push(h(Notice, { key: 'notice', notice: interaction.notice, snapshot, moves, t }))
     }
-    if (snapshot.panelState === 'empty') {
+    if (empty) {
       children.push(h(BoardState, { key: 'state', kind: 'empty', t }))
     } else {
-      const cards = allCards
-      const groups = groupByLane(snapshot)
-      children.push(h(Lanes, { key: 'lanes', groups, view, actions, t, now: state.now, context }))
-      const sheet = interaction.sheet
-      const sheetCard = sheet === undefined ? undefined : cards.find(card => card.taskId === sheet.taskId)
+      children.push(h('div', { key: 'workspace', className: 'mw-workspace' },
+        h(Lanes, { groups, view, actions, t, now: state.now, context }),
+        selected === undefined ? null : h(Inspector, {
+          card: selected, laneCards: groups.find(group => group.lane === laneOfState(selected.exactState))?.cards ?? [], t, context,
+          onClose: () => actions.toggleCard(selected.taskId),
+        })))
       if (sheet !== undefined && sheetCard !== undefined) {
         const laneCards = groups.find(group => group.lane === laneOfState(sheetCard.exactState))?.cards ?? []
-        children.push(h(MoveSheetView, { key: 'sheet', card: sheetCard, laneCards, context, t }))
+        children.push(h(MoveSheetView, { key: 'sheet', card: sheetCard, laneCards, context, snapshot, t }))
       }
     }
   }
@@ -296,8 +310,7 @@ function Status(props: {
 }
 
 /**
- * The flow rail: every lane as a segment whose width follows its count, the
- * forward flow as one track and the two exits beside it. Each segment is a
+ * Status navigation: stable, fully labelled controls with exact counts. Each segment is a
  * toggle that narrows the board to its lane.
  */
 function FlowRail(props: {
@@ -334,7 +347,6 @@ function FlowRail(props: {
       'aria-pressed': pressed ? 'true' : 'false',
       'aria-label': `${t('lane.count', { n: count, lane: t(`lane.${lane}`) })}. ${pressed ? t('lane.unfocus') : t('lane.focus', { lane: t(`lane.${lane}`) })}`,
       title: t(`lane.${lane}.hint`),
-      style: { '--mw-weight': String(Math.max(1, count)) },
       onClick: () => actions.focusLane(pressed ? null : lane),
       onDragOver: (event: BoardDragEvent) => {
         if (target === undefined) return
@@ -349,12 +361,14 @@ function FlowRail(props: {
     },
     h('span', { className: 'mw-seg-top' },
       h('span', { className: 'mw-seg-label' }, t(`lane.${lane}`)),
-      h('span', { className: 'mw-seg-count' }, String(count))),
-    h('span', { className: 'mw-seg-bar' }))
+      h('span', { className: 'mw-seg-count' }, String(count))))
   }
   return h('nav', { className: 'mw-rail', 'aria-label': t('flow.label'), 'data-mw-focus': focus ?? undefined },
-    h('div', { className: 'mw-rail-track' }, ...FLOW_LANES.map(segment)),
-    h('div', { className: 'mw-rail-exits', 'aria-label': t('flow.exits'), role: 'group' }, ...EXIT_LANES.map(segment)))
+    h('button', {
+      type: 'button', className: 'mw-seg mw-all', 'data-mw-all': '',
+      'aria-pressed': focus === null || !BOARD_LANES.includes(focus) ? 'true' : 'false', onClick: () => actions.focusLane(null),
+    }, t('flow.all'), h('span', { className: 'mw-seg-count' }, String(groups.reduce((n, group) => n + group.cards.length, 0)))),
+    ...BOARD_LANES.map(segment))
 }
 
 /** What a banner says, derived from the snapshot (B-33). */
@@ -421,11 +435,21 @@ function Lanes(props: {
   // must not hide the whole board.
   const focus = view.focusLane !== null && BOARD_LANES.includes(view.focusLane) ? view.focusLane : null
   const shown = focus === null ? groups : groups.filter(group => group.lane === focus)
-  return h('div', {
-    className: 'mw-lanes',
+  const laneRoot = useRef<HTMLDivElement | null>(null)
+  return h('div', { className: 'mw-lane-area', 'data-mw-focused': focus === null ? undefined : '' }, h('div', {
+    className: 'mw-lanes', ref: laneRoot, id: 'mw-lanes',
+    role: 'group',
+    'aria-label': t('board.title'),
+    tabIndex: 0,
     'data-mw-lanes': '',
     style: { '--mw-lane-count': String(shown.length) },
-  }, ...shown.map(group => h(Lane, { key: group.lane, group, view, actions, t, now, context })))
+  }, ...shown.map(group => h(Lane, { key: group.lane, group, view, actions, t, now, context }))),
+  focus !== null ? null : h('div', { className: 'mw-scroll-controls' },
+    ...([-1, 1] as const).map(direction => h('button', {
+      key: direction, type: 'button', className: 'mw-icon-button', 'aria-controls': 'mw-lanes',
+      'aria-label': t(direction < 0 ? 'flow.previous' : 'flow.next'),
+      onClick: () => laneRoot.current?.scrollBy({ left: direction * 276 }),
+    }, direction < 0 ? '‹' : '›'))))
 }
 
 /** A drag event, as much of it as the board uses (named apart from the DOM's own `DragEvent`). */
@@ -531,7 +555,7 @@ function Lane(props: {
   h('header', { className: 'mw-lane-head' },
     h('span', { className: 'mw-lane-glyph' }, glyph(group.lane)),
     h('h2', { className: 'mw-lane-label', id: headingId }, t(`lane.${group.lane}`)),
-    h('span', { className: 'mw-lane-count', 'aria-label': t('lane.count', { n: group.cards.length, lane: t(`lane.${group.lane}`) }) }, String(group.cards.length)),
+    h('span', { className: 'mw-lane-count' }, String(group.cards.length)),
     // The lane's meaning is the rail segment's tooltip; under the header only
     // the fact that changes how the cards should be read: they are stale.
     group.stale ? h('span', { className: 'mw-lane-hint' }, glyph('clock', 12), t('lane.stale')) : null,
@@ -540,7 +564,7 @@ function Lane(props: {
       : verdict?.kind === 'rezone'
         ? h('span', { className: 'mw-drop-note' }, glyph('move', 12), verdict.states.map(state => t(`state.${state}`)).join(' · '))
         : null),
-  h('div', { className: 'mw-lane-body', role: 'list' },
+  h('div', { className: 'mw-lane-body', role: 'list', 'aria-labelledby': headingId, tabIndex: 0 },
     group.cards.length === 0 && lineAt === undefined
       ? h('p', { className: 'mw-lane-empty' }, t('lane.empty'))
       : body))
@@ -550,7 +574,7 @@ function Lane(props: {
 const PRIORITY_MAX = 4
 
 /**
- * Priority as four bars. MyWork orders priority higher-first (`Task.priority`,
+ * Priority as an explicit value; larger means more urgent. MyWork orders priority higher-first (`Task.priority`,
  * ADR023: Beads `P0` arrives as `4`), so the bar count is the value itself and
  * the top value is marked urgent.
  */
@@ -561,7 +585,7 @@ function Priority(props: { readonly priority: number; readonly t: Translate }): 
     role: 'img',
     'aria-label': props.t('card.priority', { n: level, max: PRIORITY_MAX }),
     'data-mw-urgent': level >= PRIORITY_MAX ? '' : undefined,
-  }, ...[0, 1, 2, 3].map(index => h('i', { key: index, 'data-mw-on': index < level ? '' : undefined })))
+  }, props.t('card.priority.short', { n: level }))
 }
 
 /** A key event, as much of it as a card uses. */
@@ -588,12 +612,23 @@ function Card(props: {
 }): ReactElement {
   const { card, laneCards, expanded, onToggle, t, now, context } = props
   const { moves, interaction, allowed, dragged } = context
+  const scheduledDrag = useRef<(() => void) | undefined>(undefined)
+  useEffect(() => () => { scheduledDrag.current = undefined }, [])
+  const confirmation = useRef<HTMLSpanElement | null>(null)
+  const answer = interaction.notice
+  useEffect(() => {
+    if (answer?.kind !== 'moved' || answer.taskId !== card.taskId || Date.now() - answer.at > 1000) return
+    if (typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const animation = confirmation.current?.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 190, easing: 'ease-out' })
+    return () => animation?.cancel()
+  }, [answer?.at, card.taskId])
   const pending = interaction.pending.includes(card.taskId)
   const movable = allowed !== undefined && !pending
   // Where a dragged card lands is the lane's to decide, from the pointer's gap
   // between cards (`Lane`); a card is not a drop target of its own.
-  const detailsId = `mw-card-details-${card.taskId}`
+  const detailsId = `mw-inspector-${card.taskId}`
   const meta: ReactNode[] = [h('span', { key: 'id', className: 'mw-card-id' }, card.taskId)]
+  if (card.priority !== undefined) meta.push(h(Priority, { key: 'priority', priority: card.priority, t }))
   if (card.roleId !== undefined) meta.push(h('span', { key: 'role', className: 'mw-meta-item' }, glyph('role', 12), card.roleId))
   if (card.attemptCount !== undefined && card.attemptCount > 0) {
     meta.push(h('span', { key: 'attempts', className: 'mw-meta-item' }, glyph('attempt', 12), t('card.attempts', { n: card.attemptCount })))
@@ -604,14 +639,14 @@ function Card(props: {
   }
   const title = card.title === '' ? card.taskId : card.title
 
-  return h('article', {
+  return h('div', {
     className: 'mw-card',
     role: 'listitem',
     'data-mw-card': card.taskId,
     'data-mw-state': card.exactState,
     'data-mw-tone': toneOfCard(card),
     'data-mw-card-expanded': expanded ? '' : undefined,
-    'data-mw-live': isLive(card) ? '' : undefined,
+    'data-mw-live': isLive(card) && !pending ? '' : undefined,
     'data-mw-attention': card.attention?.reason,
     'data-mw-pending': pending ? '' : undefined,
     'data-mw-dragging': dragged?.taskId === card.taskId ? '' : undefined,
@@ -624,11 +659,19 @@ function Card(props: {
       if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
       // The browser takes the drag image after this handler returns; marking the
       // card as dragged (it dims) right now would put the dimmed card in it.
-      const begin = (): void => moves.beginDrag(card.taskId)
+      const begin = (): void => {
+        if (scheduledDrag.current !== begin) return
+        scheduledDrag.current = undefined
+        moves.beginDrag(card.taskId)
+      }
+      scheduledDrag.current = begin
       if (typeof globalThis.requestAnimationFrame === 'function') globalThis.requestAnimationFrame(begin)
       else globalThis.setTimeout(begin, 0)
     },
-    onDragEnd: () => moves.endDrag(),
+    onDragEnd: () => {
+      scheduledDrag.current = undefined
+      moves.endDrag()
+    },
     onKeyDown: (event: KeyEvent) => {
       if (!movable || event.ctrlKey || event.metaKey) return
       // By the physical key as well as the character: on a Russian layout the
@@ -643,10 +686,12 @@ function Card(props: {
       }
     },
   },
+  h('span', { ref: confirmation, className: 'mw-confirmation', 'aria-hidden': 'true' }),
   h('div', { className: 'mw-card-top' },
-    h('span', { className: 'mw-chip' }, h('span', { className: 'mw-chip-dot', 'aria-hidden': 'true' }), t(`state.${card.exactState}`)),
+    h('span', { className: 'mw-chip', title: t(`state.${card.exactState}`) },
+      h('span', { className: 'mw-chip-dot', 'aria-hidden': 'true' }),
+      h('span', { className: 'mw-chip-label' }, t(`state.${card.exactState}`))),
     h('span', { className: 'mw-card-tools' },
-      card.priority === undefined ? null : h(Priority, { priority: card.priority, t }),
       movable
         ? h('button', {
           type: 'button',
@@ -665,7 +710,7 @@ function Card(props: {
       type: 'button',
       className: 'mw-card-toggle',
       'aria-expanded': expanded ? 'true' : 'false',
-      'aria-controls': detailsId,
+      'aria-controls': expanded ? detailsId : undefined,
       'aria-describedby': movable ? MOVE_KEYS_ID : undefined,
       'aria-keyshortcuts': movable ? 'M Alt+ArrowUp Alt+ArrowDown' : undefined,
       title: expanded ? t('card.collapse') : t('card.expand'),
@@ -680,11 +725,97 @@ function Card(props: {
   card.moveReason === undefined
     ? null
     : h('p', { className: 'mw-move-reason' }, h('span', { className: 'mw-move-reason-label' }, t('card.reason')), card.moveReason),
-  h('div', { className: 'mw-card-meta' }, ...meta),
-  expanded ? h(CardDetails, { card, id: detailsId, t }) : null)
+  h('div', { className: 'mw-card-meta' }, ...meta))
 }
 
-/** The facts behind a card, shown when it is expanded. */
+/** Responsive inspector: native dialog provides focus trapping on narrow panels. */
+function Inspector(props: {
+  readonly card: BoardCard; readonly laneCards: readonly BoardCard[]; readonly t: Translate; readonly context: MoveContext; readonly onClose: () => void
+}): ReactElement {
+  const { card, t, context, onClose } = props
+  const seat = useRef<HTMLDivElement | null>(null)
+  const dialog = useRef<HTMLDialogElement | null>(null)
+  const [overlay, setOverlay] = useState(false)
+  const [closing, setClosing] = useState(false)
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  // Layout cleanup runs before a removed inspector loses its focused node.
+  useLayoutEffect(() => () => {
+    if (typeof document !== 'undefined' && seat.current?.contains(document.activeElement)) {
+      if (dialog.current?.open) dialog.current.close()
+      document.querySelector<HTMLElement>('[data-mw-all]')?.focus({ preventScroll: true })
+    }
+  }, [])
+  useEffect(() => {
+    const board = seat.current?.closest('[data-mw-board]')
+    if (board === undefined || board === null || typeof ResizeObserver === 'undefined') return
+    const measure = (): void => setOverlay(board.getBoundingClientRect().width < BOARD_INSPECTOR_MIN_WIDTH_PX)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(board)
+    return () => observer.disconnect()
+  }, [])
+  useEffect(() => {
+    if (overlay) dialog.current?.showModal()
+    else seat.current?.querySelector<HTMLElement>('[data-mw-inspector-close]')?.focus({ preventScroll: true })
+    return () => { if (dialog.current?.open) dialog.current.close() }
+  }, [overlay, card.taskId])
+  useEffect(() => {
+    setClosing(false)
+    return () => clearTimeout(closeTimer.current)
+  }, [card.taskId])
+  const close = (restore = true, animate = false): void => {
+    if (closing) return
+    const finish = (): void => {
+      if (dialog.current?.open) dialog.current.close()
+      onClose()
+      if (!restore || typeof document === 'undefined') return
+      const source = [...document.querySelectorAll<HTMLElement>('[data-mw-card]')].find(node => node.getAttribute('data-mw-card') === card.taskId)
+      const target = source?.querySelector<HTMLElement>('.mw-card-toggle') ?? document.querySelector<HTMLElement>('[data-mw-all]')
+      target?.focus({ preventScroll: true })
+    }
+    if (animate && typeof matchMedia !== 'undefined' && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setClosing(true)
+      closeTimer.current = setTimeout(finish, 150)
+    } else finish()
+  }
+  const id = `mw-inspector-${card.taskId}`
+  const contents = [
+    h('header', { key: 'head', className: 'mw-inspector-head' },
+      h('div', null, h('span', { className: 'mw-inspector-eyebrow' }, t('details.title')), h('span', { className: 'mw-card-id' }, card.taskId)),
+      h('button', { type: 'button', className: 'mw-icon-button', 'data-mw-inspector-close': '', 'aria-label': t('card.collapse'),
+        onClick: (event?: { readonly detail?: number }) => close(true, (event?.detail ?? 0) > 0),
+      }, glyph('close', 16))),
+    h('div', { key: 'body', className: 'mw-inspector-scroll' },
+      h('h2', { id: `${id}-title`, className: 'mw-inspector-title' }, card.title || card.taskId),
+      card.attention === undefined ? null : h('div', { className: 'mw-attention', 'data-mw-tone': 'danger' }, glyph('alert', 14), t(`attention.${card.attention.reason}`)),
+      card.moveReason === undefined ? null : h('p', { className: 'mw-inspector-reason' }, h('strong', null, t('card.reason')), card.moveReason),
+      h(CardDetails, { card, id: `${id}-facts`, t })),
+    context.allowed === undefined || context.interaction.pending.includes(card.taskId) ? null : h('footer', { key: 'actions', className: 'mw-inspector-actions' },
+      h('button', { type: 'button', className: 'mw-button', onClick: () => { close(false); context.moves.openMenu(card) } }, glyph('move', 14), t('details.move'))),
+  ]
+  return h('div', { className: 'mw-inspector-seat', ref: seat, 'data-mw-closing': closing ? '' : undefined },
+    h(overlay ? 'dialog' : 'aside', {
+      ref: overlay ? dialog : undefined, className: 'mw-inspector', id, 'data-mw-inspector': card.taskId,
+      'aria-labelledby': `${id}-title`,
+      onCancel: (event: { preventDefault(): void }) => { event.preventDefault(); close() },
+      onKeyDown: (event: KeyEvent) => {
+        if (!overlay && event.key === 'Escape') { event.preventDefault(); close(); return }
+        if (context.allowed === undefined || context.interaction.pending.includes(card.taskId) || event.ctrlKey || event.metaKey) return
+        const isM = event.code === 'KeyM' || event.key === 'm' || event.key === 'M'
+        if (isM && !event.altKey && !event.shiftKey) {
+          event.preventDefault(); close(false); context.moves.openMenu(card)
+        } else if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+          event.preventDefault(); close(false); context.moves.step(card, props.laneCards, event.key === 'ArrowUp' ? -1 : 1)
+        }
+      },
+      onClick: overlay ? (event: { readonly target: EventTarget; readonly currentTarget: HTMLDialogElement; readonly clientX: number; readonly clientY: number }) => {
+        const box = event.currentTarget.getBoundingClientRect()
+        if (event.target === event.currentTarget && (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom)) close(true, true)
+      } : undefined,
+    }, ...contents))
+}
+
+/** The facts behind the selected card. */
 function CardDetails(props: { readonly card: BoardCard; readonly id: string; readonly t: Translate }): ReactElement {
   const { card, id, t } = props
   const rows: ReactNode[] = []
@@ -744,7 +875,14 @@ function Notice(props: {
     h('div', null,
       h('div', { className: 'mw-banner-title' }, t(notice.code === 'partial' ? 'notice.partial' : 'notice.refused', { title: name })),
       h('div', { className: 'mw-banner-body' }, reason)),
-    h('button', { type: 'button', className: 'mw-icon-button', 'aria-label': t('notice.dismiss'), onClick: () => moves.dismiss() }, glyph('close', 14)))
+    h('button', {
+      type: 'button', className: 'mw-icon-button', 'aria-label': t('notice.dismiss'),
+      onClick: (event: { readonly currentTarget: HTMLElement }) => {
+        const dialog = event.currentTarget.closest<HTMLElement>('[data-mw-move-menu]')
+        moves.dismiss()
+        dialog?.querySelector<HTMLElement>('textarea:not(:disabled), [data-mw-target]:not(:disabled), .mw-sheet-actions button:not(:disabled)')?.focus()
+      },
+    }, glyph('close', 14)))
 }
 
 /**
@@ -756,6 +894,7 @@ function MoveSheetView(props: {
   readonly card: BoardCard
   readonly laneCards: readonly BoardCard[]
   readonly context: MoveContext
+  readonly snapshot: BoardSnapshot
   readonly t: Translate
 }): ReactElement {
   const { card, laneCards, context, t } = props
@@ -765,6 +904,9 @@ function MoveSheetView(props: {
   const title = card.title === '' ? card.taskId : card.title
   const sending = sheet?.sending === true
   const body: ReactNode[] = []
+  if (context.interaction.notice?.kind === 'refused') {
+    body.push(h(Notice, { key: 'notice', notice: context.interaction.notice, snapshot: props.snapshot, moves, t }))
+  }
   // A refusal of this sheet's move is shown here, where the typed reason still
   // is, instead of closing the sheet and losing it.
   if (sheet?.error !== undefined) {

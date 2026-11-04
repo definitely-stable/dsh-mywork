@@ -1,0 +1,35 @@
+[
+  {
+    "topic": "design",
+    "session": "ses_e5cc4ab6affeuAIP553fPmdsRN",
+    "model": {
+      "id": "deepseek-v4.1-flash",
+      "providerID": "opencode-go",
+      "variant": "max"
+    },
+    "webfetch_success": 21,
+    "exit": "0"
+  },
+  {
+    "topic": "motion",
+    "session": "ses_e5cc4ab5affeRaTrxL79R1JPye",
+    "model": {
+      "id": "deepseek-v4.1-flash",
+      "providerID": "opencode-go",
+      "variant": "max"
+    },
+    "webfetch_success": 24,
+    "exit": "0"
+  },
+  {
+    "topic": "usability",
+    "session": "ses_e5cc4ab42ffe15QJoYsTOAvoxX",
+    "model": {
+      "id": "deepseek-v4.1-flash",
+      "providerID": "opencode-go",
+      "variant": "max"
+    },
+    "webfetch_success": 13,
+    "exit": "0"
+  }
+]

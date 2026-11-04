@@ -36,7 +36,7 @@ export const clientBundlePath = join(webDir, 'lib', 'client.js')
 export function loadClientBundle() {
   assert.ok(
     existsSync(clientBundlePath),
-    `the built browser half is missing: ${clientBundlePath} — run "corepack pnpm -r run build"`,
+    `the built browser half is missing: ${clientBundlePath} вЂ” run "corepack pnpm -r run build"`,
   )
   const registrations = []
   const pageWindow = { __ModuleLoader__: { load: registration => registrations.push(registration) } }
@@ -64,6 +64,11 @@ export function baselineRequire() {
       const cleanup = effect()
       if (typeof cleanup === 'function') cleanups.push(cleanup)
     },
+    useLayoutEffect: effect => {
+      const cleanup = effect()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+    },
+    useState: initial => [initial, () => {}],
     useRef: initial => ({ current: initial }),
     useMemo: factory => factory(),
   }
@@ -219,7 +224,7 @@ export function fakeFeed(state) {
   }
 }
 
-/** The contract's state → zone table, restated for fixtures. */
+/** The contract's state в†’ zone table, restated for fixtures. */
 const ZONE_OF = {
   draft: 'backlog', planned: 'backlog', ready: 'ready', assigned: 'in-progress', executing: 'in-progress',
   'awaiting-review': 'review', reviewing: 'review', approved: 'review', integrating: 'review', done: 'done',
