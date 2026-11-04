@@ -48,6 +48,7 @@ import {
   type SchedulerAgent,
   type SessionId,
   type TaskGraphPort,
+  type WorkspaceId,
   type WorktreePort,
 } from '@dsh-mywork/contracts'
 import { MyWorkError, defineOperationMeta, fail, systemClock } from '@dsh-mywork/core'
@@ -83,11 +84,14 @@ import {
   createStallEscalator,
   createWorker,
   detectStalls,
+  readAttempt,
+  readAttemptWorktree,
   liveStallAttempts,
   stallEscalationRequest,
   type AttemptContextPort,
   type ClaimSaga,
   type ClaimSagaDeps,
+  type IntegrationApprovalPort,
   type IntegrationCommand,
   type IntegrationFinalizeCommand,
   type IntegrationOutcome,
@@ -193,7 +197,16 @@ import {
   type IntegrationRecord,
   type IntegrationStats,
 } from './integration.ts'
+import { createIntegrationApproval } from './integration-approval.ts'
+import { createIntegrationAttention } from './integration-attention.ts'
+import {
+  createIntegrationContinuation,
+  type IntegrationContinuation,
+  type IntegrationContinuationRecord,
+  type IntegrationContinuationStats,
+} from './integration-continuation.ts'
 import { createTeamStateStore, type TeamStateStore } from './team-state.ts'
+import { createHumanDecisionCommands, type HumanDecisionCommands } from './human-decision-commands.ts'
 import { createTeamDeclarationWriter, type TeamDeclarationWriter } from './team-declarations.ts'
 import {
   TEAM_DECLARATION_ALLOCATION_KEY,
@@ -658,16 +671,34 @@ export interface MyWorkApplicationOptions {
    */
   readonly gateHeadReader?: HeadReader
   /**
-   * The carrier an integration escalates through when it cannot finish (`E-29`).
+   * The carrier an integration escalates through when it cannot finish (`E-29`),
+   * and the human approval gate it files before any Git effect (`T05-D2a`).
    *
-   * Injected, never invented here: the project's own rule is that a fabric the
-   * deployment did not provide must not have one made up for it
-   * ({@link MyWorkApplicationOptions.attemptContext}). Absent means this root
-   * composes no integrator at all, and {@link MyWorkApplicationSurface.integration}
-   * names `'attention'` as the missing seam rather than running integrations that
-   * cannot report a conflict.
+   * The two are **one pair** and are injected as one: a conflict record and the
+   * release gate are the same escalation policy, and a deployment that replaces
+   * one half must say what the other half is. When neither is given, this root
+   * composes the production pair — {@link createIntegrationAttention} and
+   * {@link createIntegrationApproval} over the controller store and the durable
+   * T07-C decision records — so the embedded deployment ships with the gate
+   * instead of reporting `'attention'` as a missing seam. Given only one half,
+   * the integration is **not** composed and the missing half is named
+   * (`'attention'` or `'approval'`): pairing an injected carrier with a production
+   * gate the deployment did not state would be the invented fabric this option
+   * family exists to prevent.
+   *
+   * Absent **and** {@link MyWorkApplicationOptions.integrationApproval} absent
+   * means the production pair; absent alone means an incomplete pair.
    */
   readonly integrationAttention?: IntegrationAttentionWriter
+  /**
+   * The human approval gate of the integration (`T05-D2a`), for deployments that
+   * replace the pair.
+   *
+   * Required whenever {@link MyWorkApplicationOptions.integrationAttention} is
+   * given and vice versa: see the carrier's documentation. Absent with the carrier
+   * absent composes the production gate over the T07-C decision store.
+   */
+  readonly integrationApproval?: IntegrationApprovalPort
   /**
    * The evidence package a review is admitted on (`E-22`).
    *
@@ -740,10 +771,23 @@ export interface MyWorkAttemptsSurface {
  * whether it exists at all — and, when it does not, which seam it is missing.
  */
 export interface MyWorkIntegrationSurface {
-  /** True when the deployment named the carrier an escalation is written through. */
+  /** True when every seam the integration needs is composed. */
   readonly composed: boolean
   /** The seams this deployment did not provide, in the order the integrator reads them. */
   readonly missing: readonly string[]
+  /**
+   * The human approval gate the integrator reads before any Git effect (`T05-D2a`).
+   *
+   * `composed` is a fact of the **pair**: the production gate is part of every
+   * deployment that injects neither half, and an injected pair is reported only
+   * when both halves were given. It is `false` when the pair is incomplete even if
+   * the rest of the integration is composed — a deployment whose gate is not the
+   * one it declared must not read as approved.
+   */
+  readonly approval: {
+    /** Whether a complete approval pair was composed (production or injected). */
+    readonly composed: boolean
+  }
   /** The retained integration records, oldest first. */
   entries(): readonly IntegrationRecord[]
   /** A frozen snapshot of the integration counters. */
@@ -801,6 +845,26 @@ export interface MyWorkReviewPathSurface {
    * @returns the path's record, or the typed refusal this root stands for.
    */
   rule(request: ReviewRuleRequest): Promise<Result<ReviewLaunchRecord>>
+}
+
+/**
+ * The reconciliation pass that starts approved reviews and resumes open integration
+ * operations (`T05-D2a`).
+ *
+ * The same shape as {@link MyWorkApplication.reviewRunner} and for the same reason:
+ * the continuation is what makes an approved review reachable by the integrator,
+ * so a deployment must be able to read whether it exists and what its passes did.
+ * It carries no verb: the pass is run by this root's own ticks
+ * (safety tick, activation, `resumeAdmission`), never by a caller — a second
+ * scheduler outside the §16.2 tick would be a second owner of the same state.
+ */
+export interface MyWorkIntegrationContinuationSurface {
+  /** Whether the continuation is composed in this leadership. */
+  composed(): boolean
+  /** The retained pass outcomes, oldest first. */
+  entries(): readonly IntegrationContinuationRecord[]
+  /** A frozen snapshot of the counters, or `undefined` when nothing is composed. */
+  stats(): IntegrationContinuationStats | undefined
 }
 
 /**
@@ -912,6 +976,8 @@ export interface MyWorkApplication {
    * does not lead, because the store it writes does not exist yet.
    */
   readonly declarations: TeamDeclarationWriter | undefined
+  /** Durable owner decisions (T07-C), resolved against the current leadership per call. */
+  readonly humanDecisions: HumanDecisionCommands
   /**
    * The configuration layer writer (T05-A): the one way the documents the §6.3
    * resolver overlays are written. `undefined` while this controller does not
@@ -1041,6 +1107,11 @@ export interface MyWorkApplication {
     /** A frozen snapshot of the counters, or `undefined` when nothing is composed. */
     stats(): ReviewRunStats | undefined
   }
+  /**
+   * T05-D2a: the continuation that starts the integration of approved reviews and
+   * resumes the open operations a crash or a human gate left behind.
+   */
+  readonly integrationContinuation: MyWorkIntegrationContinuationSurface
   /** Bring everything up; idempotent. */
   start(): Promise<void>
   /** Take everything down; idempotent and safe to call twice. */
@@ -1157,7 +1228,21 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     evicted: 0,
     byCode: Object.freeze({}),
   })
-  // Step 7: an integrator without a carrier must not run — a conflict it cannot
+  // T05-D2a: the integration's human gate is a **pair** — the carrier an
+  // escalation is written through, and the approval the integrator files before
+  // any Git effect — and a deployment states it as one. Injecting half of it does
+  // not entitle this root to invent the other half from its own store: that would
+  // pair a declared fabric with an undeclared one, which is the fabricated-fabric
+  // failure the review path's `evidence` seam already refuses. When neither half
+  // is injected, the production pair is composed below.
+  const integrationGateInjected =
+    options.integrationAttention !== undefined || options.integrationApproval !== undefined
+  const integrationGateMissing: readonly string[] = Object.freeze(
+    integrationGateInjected && (options.integrationAttention === undefined || options.integrationApproval === undefined)
+      ? [options.integrationAttention === undefined ? 'attention' : 'approval']
+      : [],
+  )
+  // Step 7: an integrator without its gate must not run — a conflict it cannot
   // report is exactly the silent loss `E-29` exists to prevent. The isolation is
   // the second seam for the same reason: the landing needs a checkout and the
   // registrations the attempt was cut through. The gates are the third, and they
@@ -1166,7 +1251,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   // on every call, so a surface that called itself composed would be promising a
   // landing it cannot verify.
   const integrationMissingSeams: readonly string[] = Object.freeze([
-    ...(options.integrationAttention === undefined ? ['attention'] : []),
+    ...integrationGateMissing,
     ...(options.attemptIsolation === undefined ? ['isolation'] : []),
     ...(options.attemptGates !== undefined || options.gatePolicies !== undefined ? [] : ['gates']),
   ])
@@ -1174,6 +1259,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   const EMPTY_INTEGRATION_STATS: IntegrationStats = Object.freeze({
     integrated: 0,
     finalized: 0,
+    waiting: 0,
     refused: 0,
     deferred: 0,
     failed: 0,
@@ -1236,6 +1322,8 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   let rejectContinuation: RejectContinuation | undefined
   /** T05-D1: the autonomous reviewer; composed beside the review path it rules through. */
   let reviewRunner: ReviewRunner | undefined
+  /** The runner of the last composition, whose records outlive its teardown. */
+  let retiredReviewRunner: ReviewRunner | undefined
   /**
    * Step 9 (`R-80`): what the last §49 pass did about half-finished bindings.
    *
@@ -1248,9 +1336,34 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     headsHealed: 0,
     headsUnwitnessed: 0,
   })
-  /** Step 7: the integrator, composed only where the deployment named a carrier. */
+  /** Step 7: the integrator, composed where the deployment's gate pair and isolation exist. */
   let integration: IntegrationComposition | undefined
+  /** T05-D2a: the pass that starts approved work and resumes waiting operations. */
+  let integrationContinuation: IntegrationContinuation | undefined
+  /** The continuation of the last composition, whose counters outlive its teardown. */
+  let retiredIntegrationContinuation: IntegrationContinuation | undefined
   let teamState: TeamStateStore | undefined
+  const humanDecisions = createHumanDecisionCommands({
+    store: () => controller,
+    currentEpoch: () => runtime?.lifecycle.holdsLease() === true ? runtime.info().epoch : undefined,
+    clock,
+    readHead: async decision => {
+      const store = controller
+      if (store === undefined || options.gateHeadReader === undefined) return undefined
+      const attemptId = decision.bindings.attemptId
+      let path: string | undefined
+      if (attemptId !== undefined) {
+        path = store.transaction(tx => {
+          const attempt = readAttempt(tx, attemptId)
+          if (attempt?.taskId !== decision.bindings.taskId || attempt.workspaceId !== decision.workspaceId) return undefined
+          return readAttemptWorktree(tx, attemptId)?.path
+        })
+      } else {
+        path = teamState?.workspaces().find(workspace => workspace.workspaceId === decision.workspaceId)?.root
+      }
+      return path === undefined ? undefined : options.gateHeadReader(path)
+    },
+  })
   let instanceBindings: InstanceBindingStore | undefined
   let declarations: TeamDeclarationWriter | undefined
   let configLayers: ConfigLayerWriter | undefined
@@ -1488,6 +1601,55 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
       return resolved?.ok === true ? resolved.adapter : undefined
     },
   })
+  /**
+   * T05-D2a: the production human gate of the integration, built once per
+   * composition over resolvers.
+   *
+   * The store does not exist until `start()` opens it, and a later leadership
+   * rebuilds it: a captured instance would be a handle to a database the next
+   * leadership already closed, so both carriers read the current one through
+   * `store: () => controller` — exactly as `humanDecisions` above does.
+   *
+   * They are composed **only when the deployment injected neither half** of the
+   * pair (`MyWorkApplicationOptions.integrationAttention` documents why): a
+   * deployment that named one half has not named the other, and this root must not
+   * pair it with a production fabric it never asked for.
+   *
+   * The approval is bound to the workspace's declared configuration revision when
+   * the deployment can resolve one (`§6.3`/`§35`): a configuration changed after
+   * the question was asked makes the answer stale. A resolution this root cannot
+   * perform leaves the decision unbound — the gate is still a release gate, it is
+   * simply not a configuration gate, and that limit is stated rather than hidden.
+   */
+  const integrationGateEpoch = (): ControllerEpoch | undefined =>
+    runtime?.lifecycle.holdsLease() === true ? runtime.info().epoch : undefined
+  const integrationGateConfigRevision = (workspaceId: WorkspaceId): number | undefined => {
+    const resolved = workspaceConfig.resolve(workspaceId, defineOperationMeta({
+      operationId: `integration-approval:config-revision:${String(workspaceId)}`,
+      correlationId: 'integration',
+    }))
+    return resolved.ok ? resolved.value.configRevision : undefined
+  }
+  const productionIntegrationAttention: IntegrationAttentionWriter | undefined = integrationGateInjected
+    ? undefined
+    : createIntegrationAttention({
+        store: () => controller,
+        clock,
+        currentEpoch: integrationGateEpoch,
+      })
+  const productionIntegrationApproval: IntegrationApprovalPort | undefined = integrationGateInjected
+    ? undefined
+    : createIntegrationApproval({
+        store: () => controller,
+        clock,
+        currentEpoch: integrationGateEpoch,
+        configRevision: integrationGateConfigRevision,
+      })
+  /** The pair the integration is composed with: the injected half wins, production when none was. */
+  const integrationAttentionPort: IntegrationAttentionWriter | undefined =
+    options.integrationAttention ?? productionIntegrationAttention
+  const integrationApprovalPort: IntegrationApprovalPort | undefined =
+    options.integrationApproval ?? productionIntegrationApproval
   const composedInstanceSource: InstanceSchedulerSource | undefined = options.agentLiveness === undefined
     ? undefined
     : createInstanceSchedulerSource({
@@ -1772,14 +1934,35 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
    *
    * The order inside one tick is the design (§4.4): the §16.2 compensation of the
    * arming first — it closes the bindings of sessions that disappeared, which is
-   * state the detector's own read must see — and the §50 pass second. One timer,
-   * one owner, one place where a refusal is counted, which is also why the
-   * detector has no timer of its own (R-62 names that as the price).
+   * state the detector's own read must see — and the §50 pass second. After both,
+   * the owner-decision expiry sweep settles every gate whose deadline passed, and
+   * only then the two continuations run (T05-D1 reviewer, then T05-D2a integration)
+   * so neither reads a decision the sweep is about to close. One timer, one owner,
+   * one place where a refusal is counted, which is also why the detector has no
+   * timer of its own (R-62 names that as the price).
    */
   const safetyForward: SchedulerSafetyPort = {
     reconcile: async () => {
       await arming?.safety.reconcile()
       await detectStallPass()
+      humanDecisions.expire(defineOperationMeta({ operationId: 'human-decisions:expire', correlationId: 'human-decisions' }))
+      // T05-D1: the same tick retries the review runs a passing cause stopped — a
+      // verdict whose ruling was refused, a run that never reached its session.
+      // Tracked rather than awaited: an adopted session may still be thinking, and
+      // the runner's own in-flight set keeps a second pass off a run under way.
+      const openRunner = reviewRunner
+      if (openRunner !== undefined && runtime !== undefined) {
+        runtime.trackWork(openRunner.reconcile({ admitting: runtime.admitting }))
+      }
+      // T05-D2a: and the same tick carries the integration of what the review line
+      // left approved. It runs after the expiry sweep and after the review runner —
+      // a gate that expired in this tick is settled before the continuation reads
+      // it, and a verdict the runner ruled in this tick is at worst picked up by the
+      // next one. Tracked, never awaited: an integration may run gate processes.
+      const openContinuation = integrationContinuation
+      if (openContinuation !== undefined && runtime !== undefined) {
+        runtime.trackWork(openContinuation.reconcile({ admitting: runtime.admitting }))
+      }
     },
   }
 
@@ -1982,8 +2165,14 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     saga = undefined
     reviewQueue = undefined
     reviewLaunch = undefined
+    retiredReviewRunner = reviewRunner ?? retiredReviewRunner
     reviewRunner = undefined
     integration = undefined
+    // The continuation drives the composition this call is forgetting, so it is
+    // dropped with it; its counters survive as the evidence of what it did, like
+    // the review runner's records above.
+    retiredIntegrationContinuation = integrationContinuation ?? retiredIntegrationContinuation
+    integrationContinuation = undefined
     teamState = undefined
     instanceBindings = undefined
     declarations = undefined
@@ -2126,6 +2315,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     },
     admissionJournal,
     admissionRouting,
+    humanDecisions,
     attempts: Object.freeze({
       composed: attemptsComposed,
       missing: missingAttemptSeams,
@@ -2143,14 +2333,29 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     // attempts surface's do; only the "is it composed" answer follows the composition.
     reviewRunner: Object.freeze({
       composed: () => reviewRunner !== undefined && reviewLaunch !== undefined,
-      entries: (): readonly ReviewRunRecord[] => reviewRunner?.entries() ?? Object.freeze([]),
-      stats: (): ReviewRunStats | undefined => (reviewRunner !== undefined ? reviewRunner.stats() : undefined),
+      entries: (): readonly ReviewRunRecord[] => (reviewRunner ?? retiredReviewRunner)?.entries() ?? Object.freeze([]),
+      stats: (): ReviewRunStats | undefined => (reviewRunner ?? retiredReviewRunner)?.stats(),
     }),
     rejectContinuation: Object.freeze({
       composed: () => rejectContinuation !== undefined && reviewLaunch !== undefined,
       entries: (): readonly RejectContinuationRecord[] => rejectContinuation?.entries() ?? Object.freeze([]),
       stats: (): RejectContinuationStats | undefined =>
         rejectContinuation !== undefined && reviewLaunch !== undefined ? rejectContinuation.stats() : undefined,
+    }),
+    /**
+     * T05-D2a: the continuation that carries approved reviews into the integrator.
+     *
+     * The same retention rule as `reviewRunner`: the records and counters of the
+     * last composition survive its teardown as evidence of what the deployment did,
+     * while `composed()` follows the live composition so a stopped controller never
+     * claims a pass it cannot run.
+     */
+    integrationContinuation: Object.freeze({
+      composed: () => integrationContinuation !== undefined && integration !== undefined,
+      entries: (): readonly IntegrationContinuationRecord[] =>
+        (integrationContinuation ?? retiredIntegrationContinuation)?.entries() ?? Object.freeze([]),
+      stats: (): IntegrationContinuationStats | undefined =>
+        (integrationContinuation ?? retiredIntegrationContinuation)?.stats(),
     }),
     // Step 9 (`R-80`): the head repairs of the last §49 pass. It is not folded into
     // `lease.reconcileReport` on purpose — that shape belongs to the lease lifecycle and
@@ -2170,6 +2375,12 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
         return integration !== undefined && integrationMissingSeams.length === 0
       },
       missing: Object.freeze(integrationMissingSeams),
+      // The gate pair is a composition fact, not a counter: `true` exactly when both
+      // halves are available to the integrator — the production pair in a deployment
+      // that injected neither, or the injected pair when both were given.
+      approval: Object.freeze({
+        composed: integrationAttentionPort !== undefined && integrationApprovalPort !== undefined,
+      }),
       entries: (): readonly IntegrationRecord[] => integration?.entries() ?? Object.freeze([]),
       stats: (): IntegrationStats => integration?.stats() ?? EMPTY_INTEGRATION_STATS,
       // `R-77`: the verb, not just the reading. Delegation is deliberate — the
@@ -2436,17 +2647,23 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                       const task = await graph.get(taskId)
                       return { title: task.title, ...(task.description === undefined ? {} : { description: task.description }) }
                     },
+                    // §30: a rejection reopens the task only within its declared review loops.
+                    budget: workspaceId => teamState?.workspaces().find(workspace => workspace.workspaceId === workspaceId)?.budget,
+                    ...(options.gateHeadReader === undefined ? {} : { readHead: options.gateHeadReader }),
                     controllerEpoch: () => (runtime?.lifecycle.isWriter() === true ? runtime.info().epoch : undefined),
                     leaseMs: options.attemptLeaseMs ?? DEFAULT_ATTEMPT_LEASE_MS,
                     clock,
                   })
-              // Step 7: the integrator, composed where the deployment named the
-              // carrier it escalates through. It is rebuilt per leadership like
-              // every other subsystem, and it is the **only** path to `done`
-              // (`core/src/task.ts:59`). Without a carrier nothing is composed:
-              // an integration that cannot report a conflict must not run, so its
-              // absence is reported rather than repaired.
-              integration = options.integrationAttention === undefined || seamIsolation === undefined
+              // Step 7 / T05-D2a: the integrator, composed where the deployment's
+              // human-gate pair and its isolation exist. It is rebuilt per leadership
+              // like every other subsystem, and it is the **only** path to `done`
+              // (`core/src/task.ts:59`). A missing half of the gate or the checkout
+              // means nothing is composed: an integration that cannot report a
+              // conflict, or land through a checkout it does not have, must not run,
+              // so its absence is reported rather than repaired.
+              integration = seamIsolation === undefined
+                || integrationAttentionPort === undefined
+                || integrationApprovalPort === undefined
                 ? undefined
                 : createIntegrationComposition({
                     store: () => controller,
@@ -2454,7 +2671,8 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                     queue: () => reviewQueue,
                     git: () => seamIsolation.git,
                     gates: () => composedGates,
-                    attention: options.integrationAttention,
+                    attention: integrationAttentionPort,
+                    approval: integrationApprovalPort,
                     clock,
                     // The number the allocator handed this schema in this database,
                     // read back rather than typed: the migration list above is what
@@ -2464,6 +2682,23 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                     // registrations its worktree was cut through (`E-26`).
                     checkout: seamIsolation.repository,
                     worktrees: seamIsolation.worktrees,
+                    ...(diagnostics ? { diagnostics: true } : {}),
+                  })
+              // T05-D2a: the reconciliation pass that carries an approved review
+              // into the integrator and resumes the operations a human gate or a
+              // crash left open. Composed beside the four things it reads — the
+              // store, the graph, the review queue and the integration — and dropped
+              // with them in `clearComposition`; its counters are the evidence a
+              // deployment reads to see that the pass ran (`integrationContinuation`).
+              integrationContinuation = integration === undefined || reviewQueue === undefined
+                ? undefined
+                : createIntegrationContinuation({
+                    store: () => controller,
+                    graph,
+                    queue: () => reviewQueue,
+                    integration: () => integration,
+                    clock,
+                    controllerEpoch: integrationGateEpoch,
                     ...(diagnostics ? { diagnostics: true } : {}),
                   })
               // The team state the scheduler projection reads workspaces and
@@ -2578,6 +2813,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
 
         const info = await runtime.activate()
         if (info.phase === 'active') {
+          humanDecisions.expire(defineOperationMeta({ operationId: 'human-decisions:expire', correlationId: 'human-decisions' }))
           scheduler = createScheduler({ state, admit, clock, safety: safetyForward })
           up.set('planner', subsystem('planner', () => undefined))
           up.set('execution', subsystem('execution', () => undefined))
@@ -2605,12 +2841,22 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
           publish()
           await armingRuntime.arm()
           // T05-D1: the review runs a previous process left are finished — a bound
-          // session is adopted, a recorded verdict is ruled, and an unbound one is
-          // failed rather than started a second time. Their reviews are no longer
-          // queued, so no admission would ever reach them. Tracked, not awaited: an
-          // adopted session may still be thinking.
+          // session is adopted, a recorded verdict is ruled, and one that never
+          // bound its session (so never prompted the model) is started again. Their
+          // reviews are no longer queued, so no admission would ever reach them.
+          // Under an admission hold no new session starts; `resumeAdmission` runs
+          // the pass again. Tracked, not awaited: an adopted session may still be
+          // thinking.
           const openRunner = reviewRunner
-          if (openRunner !== undefined && runtime.admitting) runtime.trackWork(openRunner.reconcile())
+          if (openRunner !== undefined) runtime.trackWork(openRunner.reconcile({ admitting: runtime.admitting }))
+          // T05-D2a: and the integrations a previous process left waiting (or the
+          // approved reviews this deployment may now start) are picked up by the
+          // same tracked pass. Its activation run is the reason an approval filed
+          // before a restart is read again without waiting for the first tick.
+          const openContinuation = integrationContinuation
+          if (openContinuation !== undefined) {
+            runtime.trackWork(openContinuation.reconcile({ admitting: runtime.admitting }))
+          }
         }
       } catch (error) {
         // A start that failed halfway must not leave a lease, a store handle, or
@@ -2674,6 +2920,17 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
       }
       const info = await runtime.resumeAdmission()
       openHold = undefined
+      // The review runs a hold deferred start now, not at the next safety tick.
+      const openRunner = reviewRunner
+      if (openRunner !== undefined && runtime.admitting) runtime.trackWork(openRunner.reconcile({ admitting: true }))
+      // T05-D2a: the same for the integration continuation — the hold deferred both
+      // the starts of approved reviews and the resume of waiting operations; one
+      // pass now is the tick that would otherwise have done it. Only starts are
+      // gated by admission, which the pass itself reads from `admitting`.
+      const openContinuation = integrationContinuation
+      if (openContinuation !== undefined && runtime.admitting) {
+        runtime.trackWork(openContinuation.reconcile({ admitting: true }))
+      }
       return info
     },
   }

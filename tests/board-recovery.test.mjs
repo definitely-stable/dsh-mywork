@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { core } from './lib/fixtures.mjs'
+import { core, storage } from './lib/fixtures.mjs'
 import { boardOver, controller, dropOf, manualClock, memoryGraph, openState, task, tempDir, zoneIds } from './lib/board-state.mjs'
 
 /** A wired board over a fresh store; `options` reach `boardOver`. */
@@ -153,10 +153,37 @@ test('F2: move records older than the retention window are pruned', async () => 
     assert.equal(first.ok, true)
     assert.ok(h.persistence.operation('op-old') !== undefined)
     clock.advance(3_600_001)
+    h.state.store.transaction(tx => {
+      tx.outbox.markDelivered('board.placement:op-old')
+      storage.pruneOutbox(tx, { olderThan: Number.MAX_SAFE_INTEGER })
+    })
     const again = await h.board.fresh()
     await h.commands.move({ ...dropOf(again, 'T-1', { beforeTaskId: 'T-2' }), operationId: 'op-new' })
     assert.equal(h.persistence.operation('op-old'), undefined, 'the old record is gone')
     assert.ok(h.persistence.operation('op-new') !== undefined, 'the new one stays')
+  } finally {
+    h.close()
+  }
+})
+
+test('board events: an expired move key stays reserved while its outbox event exists', async () => {
+  const clock = manualClock()
+  const h = await harness([task('T-1')], { clock, commandOptions: { retentionMs: 1000 } })
+  try {
+    const intent = blockOf(await h.board.fresh(), 'T-1', 'op-reserved')
+    const first = await h.commands.move(intent)
+    assert.equal(first.ok, true)
+    h.graph.put(task('T-1', 'ready', { revision: 3 }))
+    clock.advance(3_600_001)
+    const changed = blockOf(await h.board.fresh(), 'T-1', 'op-reserved', 'another reason')
+    const reused = await h.commands.move(changed)
+    assert.equal(reused.ok, false, 'a retained event must not suppress a newly accepted state change')
+    assert.equal(reused.error.code, 'idempotency-key-reused')
+    const replay = await h.commands.move(intent)
+    assert.equal(replay.ok && replay.value.replayed, true, 'the event keeps its original replay record')
+    assert.deepEqual(h.graph.transitions, [{ id: 'T-1', to: 'blocked' }])
+    assert.equal((await h.graph.get('T-1')).state, 'ready')
+    assert.equal(h.state.store.outbox.pending().length, 1)
   } finally {
     h.close()
   }
@@ -274,6 +301,10 @@ test('S5-01: retention deletes only finished records; pending and unreadable one
     assert.deepEqual(h.commands.unresolved(), [], 'nothing is past the window yet')
 
     clock.advance(3_600_001)
+    h.state.store.transaction(tx => {
+      tx.outbox.markDelivered('board.placement:op-done')
+      storage.pruneOutbox(tx, { olderThan: Number.MAX_SAFE_INTEGER })
+    })
     // Exactly at the cutoff: a finished record written now minus the window stays.
     h.state.store.transaction(tx => {
       tx.run(`INSERT INTO board_operation (operation_id, view_id, task_id, fingerprint, outcome_json, recorded_at)
@@ -432,6 +463,59 @@ test('S5-01: writing over a corrupt record of the same key fails no statement an
     h.persistence.updateOperation(outcome)
     const raw = h.state.store.read(reader => reader.get("SELECT outcome_json FROM board_operation WHERE operation_id = 'op-corrupt'"))
     assert.equal(raw.outcome_json, '{not json', 'the corrupt row is left for the operator, not overwritten')
+  } finally {
+    h.close()
+  }
+})
+
+test('board events: an unreadable operation blocks a move until the operator discards it', async () => {
+  const h = await harness([task('T-1')])
+  try {
+    rawRecord(h.state.store, 'op-unreadable', '{not json', 1, 'old-fingerprint')
+    const intent = blockOf(await h.board.fresh(), 'T-1', 'op-unreadable')
+    const refused = await h.commands.move(intent)
+    assert.equal(refused.ok, false, 'an unreadable record is not an unused key')
+    assert.deepEqual(h.graph.transitions, [], 'nothing changes before the unreadable record is resolved')
+    assert.equal(h.persistence.placements('default').size, 0)
+    assert.equal(h.state.store.outbox.pending().length, 0)
+    const raw = h.state.store.read(reader => reader.get("SELECT outcome_json FROM board_operation WHERE operation_id = 'op-unreadable'"))
+    assert.equal(raw.outcome_json, '{not json')
+    const discarded = await h.commands.resolve({ operationId: 'op-unreadable', fingerprint: 'old-fingerprint', decision: 'discard' })
+    assert.equal(discarded.ok && discarded.value.decision, 'discarded')
+    const moved = await h.commands.move(intent)
+    assert.equal(moved.ok, true, JSON.stringify(moved))
+    assert.deepEqual(h.graph.transitions, [{ id: 'T-1', to: 'blocked' }])
+    assert.equal(h.state.store.outbox.pending().length, 1)
+  } finally {
+    h.close()
+  }
+})
+
+test('board events: a corrupt result blocks an exact retry even with its original fingerprint', async () => {
+  const h = await harness([task('T-1')])
+  try {
+    const intent = blockOf(await h.board.fresh(), 'T-1', 'op-corrupt-result')
+    assert.equal((await h.commands.move(intent)).ok, true)
+    h.graph.put(task('T-1', 'ready', { revision: 3 }))
+    h.state.store.transaction(tx => tx.run(
+      'UPDATE board_operation SET outcome_json = ? WHERE operation_id = ?',
+      '{not json', intent.operationId,
+    ))
+    const refused = await h.commands.move(intent)
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.code, 'ADAPTER_UNAVAILABLE')
+    assert.equal(refused.error.details.stateUnknown, true)
+    assert.deepEqual(h.graph.transitions, [{ id: 'T-1', to: 'blocked' }], 'the corrupt result cannot be mistaken for a new request')
+    assert.equal((await h.graph.get('T-1')).state, 'ready')
+    const fingerprint = h.persistence.operation(intent.operationId).fingerprint
+    const discarded = await h.commands.resolve({ operationId: intent.operationId, fingerprint, decision: 'discard' })
+    assert.equal(discarded.ok, false, 'an existing event must keep its key reserved even when the result is corrupt')
+    assert.ok(h.persistence.operation(intent.operationId) !== undefined)
+    h.state.store.transaction(tx => {
+      tx.outbox.markDelivered('board.placement:op-corrupt-result')
+      storage.pruneOutbox(tx, { olderThan: Number.MAX_SAFE_INTEGER })
+    })
+    assert.equal((await h.commands.resolve({ operationId: intent.operationId, fingerprint, decision: 'discard' })).ok, true)
   } finally {
     h.close()
   }
@@ -775,18 +859,23 @@ test('delta review: a finished record is never overwritten, by a pending one or 
     const done = await h.commands.move(intent)
     assert.equal(done.ok, true)
     const before = h.persistence.operation('op-done')
+    const placement = h.persistence.placements('default').get('T-1')
     h.persistence.beginOperation('default', {
       fingerprint: before.fingerprint,
       pending: { operationId: 'op-done', taskId: 'T-1', fromState: 'ready', toState: 'cancelled', zone: 'cancelled' },
       at: 99,
     })
-    h.persistence.writePlacements('default', [], {
+    h.persistence.writePlacements('default', [{
+      taskId: 'T-1', zone: 'cancelled', exactState: 'cancelled', order: 'changed',
+      columnRevision: 99, boardRevision: 99,
+    }], {
       fingerprint: before.fingerprint,
       outcome: { ...before.outcome, toState: 'cancelled', zone: 'cancelled' },
       at: 99,
     })
     assert.deepEqual(h.persistence.operation('op-done').outcome, before.outcome, 'the first finished outcome stays the answer')
     assert.equal(h.persistence.operation('op-done').pending, undefined)
+    assert.deepEqual(h.persistence.placements('default').get('T-1'), placement, 'a rejected duplicate finish cannot rewrite the placement')
   } finally {
     h.close()
   }

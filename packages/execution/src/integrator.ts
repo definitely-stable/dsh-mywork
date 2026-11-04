@@ -15,15 +15,22 @@
  *    attempt's diff; compare all of it with what was approved. Nothing is
  *    written — no ledger row, no commit, no graph move — so a refusal leaves the
  *    world exactly as it was.
- * 2. **Landing.** Bring the approved revision into the target checkout *staged*,
+ * 2. **Human approval.** Git has no effect before a durable human decision names
+ *    this exact operation (T05-D2a): the operation row records the decision
+ *    marker, a pending decision answers with a successful outcome and no write,
+ *    and a rejection, expiry, or cancellation settles the operation as
+ *    `needs-attention` with a typed refusal. The gate lives here rather than in a
+ *    caller because the operation row only exists once this layer has admitted
+ *    the integration.
+ * 3. **Landing.** Bring the approved revision into the target checkout *staged*,
  *    then create the integration commit through {@link GitPort.commit} so the
  *    `Refs: mw-<hash>` trailer is written by MyWork and not by a git hook (the
  *    acceptance criterion of the card). A conflict aborts the landing and asks a
  *    human; it is never resolved with a strategy flag.
- * 3. **Gates, again.** A successful merge is not acceptance: the workspace's gate
+ * 4. **Gates, again.** A successful merge is not acceptance: the workspace's gate
  *    policy runs against the *new* head with `strict`, and a verdict that belongs
  *    to another head is discarded.
- * 4. **Idempotent finalize.** The graph moves to `done` once, guarded by the
+ * 5. **Idempotent finalize.** The graph moves to `done` once, guarded by the
  *    revision the caller observed; a repeat of the same `operationId` replays the
  *    recorded outcome instead of creating a second commit or a second transition.
  *
@@ -95,6 +102,12 @@ export type IntegrationRefusalReason =
   | 'review-not-approved'
   /** The task is not in `approved`, so there is nothing to integrate. */
   | 'task-not-approved'
+  /** The human approval of the integration was answered `reject`. */
+  | 'approval-rejected'
+  /** The human approval passed its deadline before it was answered. */
+  | 'approval-expired'
+  /** The human approval was withdrawn or replaced before it was answered. */
+  | 'approval-cancelled'
   /** The approval no longer describes the attempt's head or diff. */
   | 'stale-approval'
   /** The target branch moved away from the head the integration was decided on. */
@@ -126,6 +139,9 @@ export type IntegrationRefusalReason =
 export const INTEGRATION_REFUSAL_REASONS: readonly IntegrationRefusalReason[] = Object.freeze([
   'review-not-approved',
   'task-not-approved',
+  'approval-rejected',
+  'approval-expired',
+  'approval-cancelled',
   'stale-approval',
   'stale-base',
   'target-dirty',
@@ -163,6 +179,9 @@ export function staleApprovalCode(): MyWorkErrorCode {
 export const INTEGRATION_REFUSAL_CODES: Readonly<Record<IntegrationRefusalReason, MyWorkErrorCode>> = Object.freeze({
   'review-not-approved': 'TASK_CONFLICT',
   'task-not-approved': 'TASK_CONFLICT',
+  'approval-rejected': 'GATE_CANCELLED',
+  'approval-expired': 'GATE_EXPIRED',
+  'approval-cancelled': 'GATE_CANCELLED',
   'stale-approval': staleApprovalCode(),
   'stale-base': 'STALE_REVISION',
   'target-dirty': 'TASK_CONFLICT',
@@ -376,6 +395,54 @@ export interface IntegrationEscalationPort {
   requestDecision(request: IntegrationDecisionRequest, meta: OperationMeta, options?: GitCallOptions): Promise<Result<string>>
 }
 
+/**
+ * Where the human approval of one integration operation stands.
+ *
+ * The vocabulary is the `HumanDecision` one (`D14`/`MW-030`): the decision is
+ * `pending` until a human answers, and an answer is `approved` or `rejected`.
+ * The two closed states that are neither an answer nor a wait — `expired` and
+ * `cancelled` — are carried here rather than folded into the refusal, so the
+ * integrator can settle the operation with the reason the decision actually
+ * closed for.
+ */
+export type IntegrationApprovalState = 'pending' | 'approved' | 'rejected' | 'expired' | 'cancelled'
+
+/** The human approval of one integration operation, as the port read it. */
+export interface IntegrationApproval {
+  /** Identity of the durable decision that carries the approval. */
+  readonly decisionId: string
+  /** Where the decision stands. */
+  readonly state: IntegrationApprovalState
+}
+
+/**
+ * Where the integrator files and reads the human approval of one operation.
+ *
+ * The gate is a durable decision, never a blocking prompt (§28, ADR-034): the
+ * port files a request and later reads its state, so an integration can wait for
+ * a human across restarts without holding a session or a stack frame open. Both
+ * methods are idempotent per operation — the request derives its decision id from
+ * the operation, and the read only observes — because `resume` may replay either
+ * of them after a crash.
+ */
+export interface IntegrationApprovalPort {
+  /**
+   * File the approval of `operation`; idempotent per operation.
+   * @param operation - the admitted operation the decision is bound to.
+   * @param meta - operation identity carried by the result.
+   * @param options - caller-owned cancellation.
+   * @returns the id of the durable decision, stable across retries.
+   */
+  request(operation: IntegrationOperationRecord, meta: OperationMeta, options?: GitCallOptions): Promise<Result<string>>
+  /**
+   * Read the approval named by the operation's recorded decision marker.
+   * @param operation - the admitted operation, carrying its decision marker.
+   * @param meta - operation identity carried by the result.
+   * @param options - caller-owned cancellation.
+   */
+  read(operation: IntegrationOperationRecord, meta: OperationMeta, options?: GitCallOptions): Promise<Result<IntegrationApproval>>
+}
+
 /** One integration run. */
 export interface IntegrationCommand {
   /** Attempt whose approved result is integrated. */
@@ -441,6 +508,14 @@ export interface IntegrationOutcome {
   readonly gates: readonly GateResult[]
   /** The escalation this operation settled with. */
   readonly escalation: IntegrationEscalation | null
+  /**
+   * The human approval the run read; `null` when the run did not read one.
+   *
+   * A replay of a settled operation reads only the ledger and reports `null`;
+   * every run that actually reached the gate reports the decision it saw — a
+   * pending one in a waiting outcome, the approved one in a finished outcome.
+   */
+  readonly approval: IntegrationApproval | null
   /** Clock reading of the last write of the operation. */
   readonly at: EpochMs
 }
@@ -459,6 +534,14 @@ export interface IntegratorDeps {
   readonly gates: IntegrationGatePort
   /** Where `needs-attention` and the human decision request are recorded. */
   readonly escalation: IntegrationEscalationPort
+  /**
+   * Where the human approval of the landing is filed and read.
+   *
+   * Required, not optional: there is no integration without a human gate in this
+   * build (T05-D2a), so a composition that forgets the port fails where it is
+   * wired instead of landing Git work nobody approved.
+   */
+  readonly approval: IntegrationApprovalPort
   /** Time source; a fake clock keeps the integrator deterministic in tests. */
   readonly clock: ClockPort
   /**
@@ -571,7 +654,7 @@ function gatesAllPass(results: readonly GateResult[] | undefined): boolean {
  * @throws {ExecutionError} `schema-missing` when the store lacks a schema this layer writes through.
  */
 export function createIntegrator(deps: IntegratorDeps): Integrator {
-  const { store, git, graph, records, gates, escalation } = deps
+  const { store, git, graph, records, gates, escalation, approval } = deps
   store.transaction(tx =>
     assertClaimSchema(tx, [
       { version: CLAIM_SAGA_SCHEMA_VERSION, name: CLAIM_SAGA_SCHEMA_NAME },
@@ -639,7 +722,10 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
   }
 
   /** Rebuild the frozen outcome of a ledger row. */
-  function toOutcome(record: IntegrationOperationRecord): IntegrationOutcome {
+  function toOutcome(
+    record: IntegrationOperationRecord,
+    approval: IntegrationApproval | null = null,
+  ): IntegrationOutcome {
     const escalationState =
       record.attentionReason === null || record.attentionMarker === null
         ? null
@@ -663,6 +749,7 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
       graphRevision: record.graphRevision,
       gates: parseGates(record.gates) ?? Object.freeze([]),
       escalation: escalationState,
+      approval,
       at: record.updatedAt,
     })
   }
@@ -769,6 +856,109 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
       )
     }
     return ok(subject.value, meta)
+  }
+
+  /**
+   * File the operation's human approval once, then read where it stands.
+   *
+   * The request is filed on the first pass and its decision id is recorded on the
+   * operation row under the row's own state guard, so a crash between filing and
+   * recording replays the request (the port is idempotent per operation) instead
+   * of filing a second decision. Once the marker is recorded, a retry only reads;
+   * a pending decision therefore costs nothing and changes nothing.
+   */
+  async function ensureApproval(
+    record: IntegrationOperationRecord,
+    meta: OperationMeta,
+  ): Promise<Result<IntegrationApproval>> {
+    let current = record
+    if (current.decisionMarker === null) {
+      const requested = await approval.request(current, meta)
+      if (!requested.ok) return fail(requested.error, meta)
+      const stored = store.transaction(tx =>
+        advanceIntegrationOperation(tx, current.operationId, current.state, {
+          decisionMarker: requested.value,
+          at: now(),
+        }),
+      )
+      const next = readRow(current.operationId)
+      if (next === undefined) {
+        throw new ExecutionError(
+          'not-found',
+          `dsh-mywork: the integration operation "${current.operationId}" disappeared`,
+          { details: { operationId: current.operationId } },
+        )
+      }
+      current = next
+      if (!stored && current.decisionMarker === null) {
+        throw new ExecutionError(
+          'conflict',
+          `dsh-mywork: the integration operation "${current.operationId}" moved while recording its approval request`,
+          { details: { operationId: current.operationId } },
+        )
+      }
+    }
+    return approval.read(current, meta)
+  }
+
+  /**
+   * Re-read the approved substrate after the human answered.
+   *
+   * The decision is bound to the artifact the reviewer approved, and the gate may
+   * be answered hours later: the review may have been withdrawn and the attempt
+   * may have moved. Landing is therefore admitted only while the recorded head,
+   * the recorded diff, and the approved review still describe the same artifact.
+   * Nothing is written — no commit, no graph move — so a refusal leaves the world
+   * exactly as it was.
+   */
+  async function revalidateApprovedSubstrate(
+    record: IntegrationOperationRecord,
+    subject: IntegrationSubject,
+    meta: OperationMeta,
+  ): Promise<Result<IntegrationSubject>> {
+    const review = await records.reviewOf(record.attemptId, meta)
+    if (!review.ok) return fail(review.error, meta)
+    if (review.value === undefined || review.value.state !== 'approved') {
+      return refuse(
+        'review-not-approved',
+        `attempt "${record.attemptId}" has no approved review (state: ${review.value?.state ?? 'none'})`,
+        { reviewId: review.value?.id ?? null, state: review.value?.state ?? null },
+        meta,
+      )
+    }
+    const approved: ReviewedArtifact = Object.freeze({
+      headSha: record.approvedHeadSha,
+      diffHash: record.approvedDiffHash,
+    })
+    if (!isReviewApprovalCurrent(review.value, approved)) {
+      return refuse(
+        'stale-approval',
+        `review "${review.value.id}" no longer approves the artifact of attempt "${record.attemptId}"`,
+        { reviewId: review.value.id, reviewed: review.value.artifact ?? null, current: approved },
+        meta,
+      )
+    }
+    const attemptHead = await git.resolveHead(subject.attemptPath, meta)
+    if (!attemptHead.ok) return fail(attemptHead.error, meta)
+    if (attemptHead.value !== record.approvedHeadSha) {
+      return refuse(
+        'stale-approval',
+        `attempt "${record.attemptId}" moved from "${record.approvedHeadSha}" to "${attemptHead.value}" while the approval was pending`,
+        { reviewed: record.approvedHeadSha, current: attemptHead.value },
+        meta,
+      )
+    }
+    const diffNow = await git.diffHash(subject.attemptPath, record.baseSha, attemptHead.value, meta)
+    if (!diffNow.ok) return fail(diffNow.error, meta)
+    if (diffNow.value !== record.approvedDiffHash) {
+      return refuse(
+        'stale-approval',
+        `the diff of attempt "${record.attemptId}" is "${diffNow.value}", not the approved "${record.approvedDiffHash}"`,
+        { reviewed: record.approvedDiffHash, current: diffNow.value },
+        meta,
+      )
+    }
+    return ok(subject, meta)
   }
 
   /** Ensure the graph holds the task in `integrating`; report the revision it observed. */
@@ -977,6 +1167,62 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     return fail(error, meta)
   }
 
+  /**
+   * Settle an operation whose human approval closed without an answer of `approve`.
+   *
+   * The graph moves to `needs-attention`, the escalation is raised, and the
+   * operation row is settled with the refusal that names the closed decision.
+   * Unlike {@link settleWithHuman} no new decision is requested: the decision
+   * already exists and is terminal, so asking again would reopen the gate the
+   * human (or the deadline) closed. Expiry carries the catalogue's existing
+   * `human-gate-deadline-exceeded` reason (ADR-034 §7); a rejection or
+   * cancellation has no dedicated catalogue member and is carried by the
+   * integrator's existing escalation reason.
+   */
+  async function settleApproval(
+    record: IntegrationOperationRecord,
+    closed: IntegrationApproval,
+    reason: IntegrationRefusalReason,
+    meta: OperationMeta,
+  ): Promise<Result<IntegrationOutcome>> {
+    const attentionReason: NeedsAttentionReason =
+      reason === 'approval-expired' ? 'human-gate-deadline-exceeded' : 'reconciliation-divergence'
+    const detail = reason === 'approval-expired'
+      ? `the human approval "${closed.decisionId}" of integration "${record.operationId}" expired before it was answered`
+      : `the human approval "${closed.decisionId}" of integration "${record.operationId}" was ${closed.state}`
+    const observed = await ensureIntegrating(record, meta)
+    const moved = observed.ok
+      ? await transition(record.taskId, 'needs-attention', observed.value, meta)
+      : observed
+    const raised = await escalation.raise(
+      { taskId: record.taskId, attemptId: record.attemptId, reason: attentionReason, detail, at: now() },
+      meta,
+    )
+    let escalationFailure: string | undefined
+    if (!raised.ok) escalationFailure = raised.error.code
+    const error = new MyWorkError(INTEGRATION_REFUSAL_CODES[reason], `dsh-mywork: ${detail}`, {
+      details: Object.freeze({
+        reason,
+        approvalState: closed.state,
+        decisionId: closed.decisionId,
+        taskMoved: moved.ok,
+        ...(moved.ok ? {} : { taskMoveFailure: moved.error.code }),
+        ...(escalationFailure === undefined ? {} : { escalationFailure }),
+      }),
+    })
+    store.transaction(tx =>
+      advanceIntegrationOperation(tx, record.operationId, record.state, {
+        state: 'needs-attention',
+        refusal: serializeRefusal(error),
+        attentionReason,
+        ...(raised.ok ? { attentionMarker: raised.value } : {}),
+        decisionMarker: closed.decisionId,
+        at: now(),
+      }),
+    )
+    return fail(error, meta)
+  }
+
   /** Run the workspace's gates against the integrated head. */
   async function runGates(
     record: IntegrationOperationRecord,
@@ -1129,7 +1375,17 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     return ok(toOutcome(next), meta)
   }
 
-  /** Finish an operation that already exists: resume the landing, the gates, and the move. */
+  /**
+   * Finish an operation that already exists: read the human gate, resume the
+   * landing, the gates, and the move.
+   *
+   * The order is the whole contract: replay a settled operation first (a retry
+   * never re-reads a gate it already consumed), then read the subject, then the
+   * human approval. While the approval is pending the operation is *waiting*: the
+   * outcome is successful, the ledger stays in `landing`, and neither the graph
+   * nor the repository is touched. Only an `approved` decision proceeds — and it
+   * must still describe the artifact the reviewer approved.
+   */
   async function resume(
     record: IntegrationOperationRecord,
     meta: OperationMeta,
@@ -1139,6 +1395,27 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     if (replayed !== undefined) return replayed
     const subject = await records.read(record.attemptId, meta)
     if (!subject.ok) return fail(subject.error, meta)
+
+    const verdict = await ensureApproval(record, meta)
+    if (!verdict.ok) return fail(verdict.error, meta)
+    if (verdict.value.state === 'pending') {
+      // Waiting is a successful, non-terminal outcome: the operation row stays in
+      // `landing` and the task stays `approved`, so nothing a human has not
+      // approved is visible as progress.
+      return ok(Object.freeze({ ...toOutcome(record), approval: verdict.value }), meta)
+    }
+    if (verdict.value.state !== 'approved') {
+      const reason: IntegrationRefusalReason =
+        verdict.value.state === 'expired'
+          ? 'approval-expired'
+          : verdict.value.state === 'cancelled'
+            ? 'approval-cancelled'
+            : 'approval-rejected'
+      return settleApproval(record, verdict.value, reason, meta)
+    }
+
+    const revalidated = await revalidateApprovedSubstrate(record, subject.value, meta)
+    if (!revalidated.ok) return fail(revalidated.error, meta)
 
     const observed = await ensureIntegrating(record, meta)
     if (!observed.ok) return fail(observed.error, meta)
@@ -1157,18 +1434,22 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
         }),
       )
       const settled = readRow(record.operationId)
-      if (settled !== undefined) return ok(toOutcome(settled), meta)
+      if (settled !== undefined) {
+        return ok(Object.freeze({ ...toOutcome(settled), approval: verdict.value }), meta)
+      }
     }
 
     let current = record
     if (current.landedHeadSha === null) {
-      const landed = await land(current, subject.value, meta, summary)
+      const landed = await land(current, revalidated.value, meta, summary)
       if (!landed.ok) return fail(landed.error, meta)
       current = landed.value
     }
-    const gated = await runGates(current, subject.value, meta)
+    const gated = await runGates(current, revalidated.value, meta)
     if (!gated.ok) return fail(gated.error, meta)
-    return finalizeRow(gated.value, observed.value, meta)
+    const finalized = await finalizeRow(gated.value, observed.value, meta)
+    if (!finalized.ok) return fail(finalized.error, meta)
+    return ok(Object.freeze({ ...finalized.value, approval: verdict.value }), meta)
   }
 
   return Object.freeze({

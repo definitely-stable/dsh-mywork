@@ -848,6 +848,36 @@ function attentionWriter() {
 }
 
 /**
+ * The deployment's `IntegrationApprovalPort`: the release gate of the integration
+ * (`T05-D2a`).
+ *
+ * Allow-all on purpose: this suite's claims are about the composition path — the
+ * §9 saga, the pinned gates, the review line and the integrator's own walk — and
+ * the production gate's pending → answer → land walk belongs to the composed
+ * acceptance test (`tests/integration-gate-continuation.test.mjs`). The pair is
+ * injected as the pair it is; the production pair is what an undeclared deployment
+ * gets (`tests/integration-production.test.mjs` names that fact).
+ */
+function approvalPort() {
+  const requested = []
+  return {
+    requested,
+    port: {
+      async request(operation, meta) {
+        requested.push(operation.operationId)
+        return core.ok(`gate-${operation.operationId}`, meta)
+      },
+      async read(operation, meta) {
+        return core.ok(
+          { decisionId: operation.decisionMarker ?? `gate-${operation.operationId}`, state: 'approved' },
+          meta,
+        )
+      },
+    },
+  }
+}
+
+/**
  * The §6.3 resolution of the workspace the attempt runs in, built by the canon
  * resolver — never by hand (`R-70`).
  *
@@ -896,6 +926,7 @@ function fixture(options = {}) {
   const worktrees = worktreeFixture(worktreesRoot, git, () => app)
   const graph = graphFixture(options)
   const attention = attentionWriter()
+  const approval = approvalPort()
   const run = runFixture(git)
   // `R-70`: the **production** context seam, over a resolution the canon resolver
   // built. A fixture snapshot here would make the `workflow` revision a number this
@@ -918,6 +949,7 @@ function fixture(options = {}) {
     run,
     context,
     attention,
+    approval,
     evidenceCalls,
     /** The last package the evidence seam assembled, for a replay of the admission. */
     lastEvidence: undefined,
@@ -1056,7 +1088,12 @@ function application(home, pieces, options = {}) {
     }),
     attemptContext: pieces.context,
     reviewEvidence: pieces.evidence,
+    // T05-D2a: the escalation carrier and the human approval gate are one pair; a
+    // scenario states it whole. The production pair is what this application
+    // composes when neither half is injected, and that is the acceptance test's
+    // subject — here both fakes stand in so the composition path is what is read.
     integrationAttention: pieces.attention.port,
+    integrationApproval: pieces.approval.port,
     gatePolicies: Object.freeze([policyOf()]),
     // `R-73`: the gates and the worker share one reader, so the pin, the verdicts and
     // the approval speak about one head — the one the fake session's commit left.
@@ -1116,8 +1153,10 @@ test('one decision carries T-1 through the binding, the pinned gates, the review
   assert.deepEqual(app.attempts.missing, [])
   assert.equal(app.reviewPath.composed, true, 'the evidence seam composes the review path')
   assert.deepEqual(app.reviewPath.missing, [])
-  assert.equal(app.integration.composed, true, 'the carrier and the isolation compose the integrator')
+  assert.equal(app.integration.composed, true, 'the carrier, the approval gate and the isolation compose the integrator')
   assert.deepEqual(app.integration.missing, [])
+  assert.equal(app.integration.approval.composed, true, 'T05-D2a: the human gate of the landing is composed')
+  assert.equal(app.integrationContinuation.composed(), true, 'and the pass that starts approved reviews is composed')
   assert.equal(typeof app.reviewPath.rule, 'function', '`R-77`: the ruling is a verb of the application')
   assert.equal(typeof app.integration.finalize, 'function', '`R-77`: so is the closure')
 
@@ -1305,7 +1344,15 @@ test('one decision carries T-1 through the binding, the pinned gates, the review
     expectedRevision: pieces.graph.task().revision,
     meta: metaOf(INTEGRATION_OPERATION_ID),
   }))
-  assert.deepEqual({ ...finalized }, { ...integrated }, 'the settled operation replays its recorded outcome')
+  // `T05-D2a`: a replay reads only the ledger, so its `approval` is `null` by
+  // contract — the settled operation owes no gate. Everything else is compared
+  // field for field; the null is asserted separately rather than excused, so the
+  // replay's shape stays pinned.
+  const { approval: finalizedApproval, ...finalizedFields } = finalized
+  const { approval: integratedApproval, ...integratedFields } = integrated
+  assert.deepEqual(finalizedFields, integratedFields, 'the settled operation replays its recorded outcome')
+  assert.equal(finalizedApproval, null, 'a replay reports no approval: the ledger is all it reads')
+  assert.equal(integratedApproval?.state, 'approved', 'the call that landed read the approved decision')
   assert.equal(pieces.git.commits, commits, 'no second commit was created')
   assert.equal(pieces.graph.journal().length, edges, 'and the graph was not moved a second time')
   assert.deepEqual(pieces.attention.raised, [], 'a clean integration escalates nothing')
@@ -1578,7 +1625,14 @@ test('a deployment that composed no review path and no integrator refuses the ve
   assert.equal(app.reviewPath.composed, false)
   assert.deepEqual(app.reviewPath.missing, ['evidence', 'isolation'], 'the absent seams are named, not defaulted')
   assert.equal(app.integration.composed, false)
-  assert.deepEqual(app.integration.missing, ['attention', 'isolation', 'gates'])
+  assert.deepEqual(
+    app.integration.missing,
+    ['isolation', 'gates'],
+    'T05-D2a: attention is no longer missing — the production pair is composed — so the checkout and the gates are what keep the integrator absent',
+  )
+  assert.equal(app.integration.approval.composed, true, 'the production gate pair is the delivered one even here')
+  assert.equal(app.integrationContinuation.composed(), false, 'no integrator, so no continuation starts one')
+  assert.deepEqual(app.integrationContinuation.entries(), [], 'and no pass ran')
 
   const verdict = refusal(await app.reviewPath.rule({
     reviewId: 'R-never-queued',

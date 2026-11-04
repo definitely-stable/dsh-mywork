@@ -704,6 +704,22 @@ export interface ReviewQueue {
    * way are the review-pool occupancy of §14.
    */
   liveReviews(workspaceId?: WorkspaceId): readonly ReviewClaim[]
+  /**
+   * Every review whose verdict is `approved`, oldest first.
+   *
+   * This is the durable source of "what may be integrated": an approval is the
+   * point where a settled attempt stops being work and becomes a candidate for
+   * the target branch. The integration continuation reads it to find the reviews
+   * whose task is `approved` and whose integration operation does not exist yet;
+   * the queue itself moves nothing, because the Task Graph owns the task state and
+   * the integration ledger owns the operation.
+   *
+   * The claim carries the artifact the reviewer approved (`headSha`/`diffHash`),
+   * which is exactly what the integrator's admission binds a landing to, so a
+   * caller does not need a second read of the attempt.
+   * @param workspaceId - restrict the answer to one workspace (§31).
+   */
+  approvedReviews(workspaceId?: WorkspaceId): readonly ReviewClaim[]
   /** The frozen evidence package of one review, fingerprint verified. */
   evidenceOf(reviewId: ReviewId): ReviewEvidencePackage | undefined
   /** The stored verdict payload of one review. */
@@ -2474,6 +2490,22 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
               )
             : tx.all(
                 `SELECT * FROM ${REVIEW_CLAIM_TABLE} WHERE state IN ${LIVE_REVIEW_STATES} AND workspace_id = ? ORDER BY requested_at, review_id`,
+                workspaceId,
+              )
+        return Object.freeze(rows.map(row => rowToClaim(row as unknown as ClaimRow)))
+      })
+    },
+
+    approvedReviews(workspaceId?: WorkspaceId): readonly ReviewClaim[] {
+      return store.transaction(tx => {
+        assertSchema(tx)
+        const rows =
+          workspaceId === undefined
+            ? tx.all(
+                `SELECT * FROM ${REVIEW_CLAIM_TABLE} WHERE state = 'approved' ORDER BY requested_at, review_id`,
+              )
+            : tx.all(
+                `SELECT * FROM ${REVIEW_CLAIM_TABLE} WHERE state = 'approved' AND workspace_id = ? ORDER BY requested_at, review_id`,
                 workspaceId,
               )
         return Object.freeze(rows.map(row => rowToClaim(row as unknown as ClaimRow)))

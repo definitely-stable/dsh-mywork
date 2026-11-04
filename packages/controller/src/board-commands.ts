@@ -760,6 +760,9 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       noteColumns(batch, recorded.columns)
       return { ok: true, value: Object.freeze({ ...recorded.outcome, replayed: true }) }
     }
+    if (recorded !== undefined && recorded.pending === undefined) {
+      return refused('ADAPTER_UNAVAILABLE', `operation "${intent.operationId}" has an unreadable record; resolve it before retrying`, { stateUnknown: true })
+    }
 
     // From here on a pending record means an earlier attempt may already have
     // moved the task: a refusal before the graph is asked again says "unknown".
@@ -932,7 +935,7 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
     if (decision.decision === 'discard') {
       return discard(persistence, decision.operationId, decision.fingerprint)
         ? { ok: true, value: Object.freeze({ operationId: decision.operationId, decision: 'discarded' as const }) }
-        : refused('TASK_CONFLICT', `operation "${decision.operationId}" is not an unfinished record with that fingerprint`)
+        : refused('TASK_CONFLICT', `operation "${decision.operationId}" is not an unfinished record with that fingerprint, or its outbox event still reserves the key`)
     }
     const pending = recorded?.pending
     if (pending === undefined || recorded?.fingerprint !== decision.fingerprint) {
@@ -977,7 +980,7 @@ export function createBoardCommandService(options: BoardCommandOptions): BoardCo
       return { ok: true, value: Object.freeze({ ...recorded.outcome, replayed: true }) }
     }
     return refused('ADAPTER_UNAVAILABLE', 'the move was not applied: it waited too long behind other moves', {
-      ...(recorded?.pending === undefined ? { stateChanged: false } : { stateUnknown: true }),
+      ...(recorded === undefined ? { stateChanged: false } : { stateUnknown: true }),
       timedOut: true,
     })
   }

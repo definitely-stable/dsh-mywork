@@ -87,6 +87,8 @@ import {
   readIntegrationOperation,
   readLiveAttempt,
   type IntegrationAttentionRequest,
+  type IntegrationApproval,
+  type IntegrationApprovalPort,
   type IntegrationCommand,
   type IntegrationDecisionRequest,
   type IntegrationEscalationPort,
@@ -203,6 +205,16 @@ export interface IntegrationCompositionDeps {
   readonly gates: () => AttemptGatePort | undefined
   /** Where `needs-attention` and the human decision request are recorded. */
   readonly attention: IntegrationAttentionWriter
+  /**
+   * Where the human approval of one integration is filed and read (`T05-D2a`).
+   *
+   * Required, like the integrator's own `approval` dependency: there is no
+   * integration without a human gate in this build, and a composition that forgot
+   * the carrier must fail where it is wired rather than land Git work nobody
+   * approved. The production carrier is
+   * `createIntegrationApproval` (`./integration-approval.ts`).
+   */
+  readonly approval: IntegrationApprovalPort
   /** Time source; a fake clock keeps every record deterministic in tests. */
   readonly clock: ClockPort
   /**
@@ -236,6 +248,8 @@ export type IntegrationRunOutcome =
   | 'integrated'
   /** The call finished an operation a crash left behind. */
   | 'finalized'
+  /** The call filed or re-read the human approval, which is still pending. */
+  | 'waiting'
   /** The integrator refused the work, with a reason of its own catalogue. */
   | 'refused'
   /** A seam this deployment did not compose was needed; nothing was attempted. */
@@ -262,6 +276,15 @@ export interface IntegrationRecord {
   /** Human-readable reason. */
   readonly reason: string
   /**
+   * The human approval the call read, when it reached the gate.
+   *
+   * A pending one is what makes the outcome `waiting`: the operation is still
+   * `landing`, the task is still `approved`, and neither the graph nor the
+   * repository was touched. A replay of a settled operation reads only the ledger
+   * and carries none.
+   */
+  readonly approval?: IntegrationApproval
+  /**
    * §16.2 event the call produced. Present only when this call performed the
    * transition into `done`; a replay of a settled operation produces none.
    */
@@ -274,6 +297,8 @@ export interface IntegrationStats {
   readonly integrated: number
   /** Calls that finished an earlier operation through `finalize`. */
   readonly finalized: number
+  /** Calls that left the operation waiting for its human approval. */
+  readonly waiting: number
   /** Calls the integrator refused. */
   readonly refused: number
   /** Calls stopped by a seam this deployment did not compose. */
@@ -473,6 +498,15 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
       'dsh-mywork: an integration composition needs an attention writer with attention() and decision()',
     )
   }
+  if (
+    deps.approval === null
+    || typeof deps.approval?.request !== 'function'
+    || typeof deps.approval?.read !== 'function'
+  ) {
+    throw new TypeError(
+      'dsh-mywork: an integration composition needs an approval port with request() and read()',
+    )
+  }
   if (typeof deps.checkout !== 'string' || deps.checkout.trim() === '') {
     throw new TypeError('dsh-mywork: an integration composition needs the deployment\'s shared checkout path')
   }
@@ -485,7 +519,7 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
   }
 
   const ring: IntegrationRecord[] = []
-  const counters = { integrated: 0, finalized: 0, refused: 0, deferred: 0, failed: 0, evicted: 0 }
+  const counters = { integrated: 0, finalized: 0, waiting: 0, refused: 0, deferred: 0, failed: 0, evicted: 0 }
   const byCode = new Map<string, number>()
 
   /**
@@ -962,6 +996,7 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
         records: recordsPort,
         gates: gatesPort,
         escalation: escalationPort,
+        approval: deps.approval,
         clock,
         integrationSchemaVersion: version,
       })
@@ -1048,14 +1083,19 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
     const after = operationId === '' ? undefined : rowOrUndefined(operationId)
     if (result.ok) {
       const state = result.value.state
+      const approval = result.value.approval
+      const waitingFor = approval !== null && approval.state === 'pending' ? approval : undefined
       record({
         at,
         operationId,
         taskId: result.value.taskId,
         attemptId: result.value.attemptId,
-        outcome,
+        outcome: waitingFor === undefined ? outcome : 'waiting',
         state,
-        reason: `task "${result.value.taskId}" is "${state}"`,
+        reason: waitingFor === undefined
+          ? `task "${result.value.taskId}" is "${state}"`
+          : `waiting for approval "${waitingFor.decisionId}"`,
+        ...(approval === null ? {} : { approval }),
         ...(state === 'done' && !replayed ? { event: INTEGRATION_EVENT_BY_STATE.finalized } : {}),
       })
       return result
@@ -1094,6 +1134,7 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
       return Object.freeze({
         integrated: counters.integrated,
         finalized: counters.finalized,
+        waiting: counters.waiting,
         refused: counters.refused,
         deferred: counters.deferred,
         failed: counters.failed,

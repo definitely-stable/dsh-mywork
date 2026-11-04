@@ -1,5 +1,5 @@
 /**
- * HTTP and SSE routes of the live read-only board (ADR-029; B-15, B-20).
+ * HTTP and SSE routes of the board and owner decisions (ADR-029; B-15, B-20; T07-C).
  *
  * The transport is the platform's `webServer`, and the platform's `webServer`
  * authenticates nothing: it matches a path and calls the handler. The fence is
@@ -9,8 +9,9 @@
  * applies Connection's Host/Origin and browser-token rules and answers `401`,
  * `403` or nothing, so MyWork carries no second copy of the loopback logic.
  *
- * Two routes read (`GET`, plus `HEAD` for the snapshot) and one writes
- * (`POST …/moves`, B-19); every response is `cache-control: no-store`: a board
+ * Two board routes read (`GET`, plus `HEAD` for the snapshot) and one writes
+ * (`POST …/moves`, B-19); optional owner routes read the pending inbox and answer
+ * a decision. Every response is `cache-control: no-store`: a board
  * is live data and a cached copy is a stale board. The write route checks its
  * envelope after the fence and before the board: `415` for a body that is not
  * JSON, `413` past {@link API_BODY_MAX_BYTES}, `400 idempotency-key-required`
@@ -29,6 +30,9 @@
  *   drop is `409` (`503` when the board cannot write) with the domain's code.
  * - any failure → `{ ok: false, error: { code, message } }` with a stable `code`
  *   and a message that names no path, stack or secret.
+ * - `GET /api/mywork/v1/decisions/pending?workspaceId=...&taskId=...` reads the
+ *   owner's scoped inbox; `POST …/decisions/answer` takes `{operationId, command}`.
+ *   A competing answer names the already committed winner in `error.details`.
  * @module
  */
 
@@ -40,9 +44,13 @@ import {
   type BoardEventFrame,
   type BoardSnapshot,
   type DropIntent,
+  type HumanDecisionCommand,
+  type Result,
 } from '@dsh-mywork/contracts'
+import { defineOperationMeta } from '@dsh-mywork/core'
 import { parseDropIntent, type BoardMoveOutcome } from './board-commands.ts'
 import type { BoardTimers } from './board-read.ts'
+import type { HumanDecisionCommands } from './human-decision-commands.ts'
 
 /** Path of the snapshot route. The page is served with `<base href="./">`, so clients drop the leading slash. */
 export const BOARD_SNAPSHOT_PATH = '/api/mywork/v1/board/snapshot'
@@ -52,6 +60,9 @@ export const BOARD_EVENTS_PATH = '/api/mywork/v1/events'
 
 /** Path of the move route (B-19). */
 export const BOARD_MOVES_PATH = '/api/mywork/v1/board/moves'
+/** Owner inbox and answer routes (T07-C). */
+export const HUMAN_DECISIONS_PENDING_PATH = '/api/mywork/v1/decisions/pending'
+export const HUMAN_DECISIONS_ANSWER_PATH = '/api/mywork/v1/decisions/answer'
 
 /** Interval of the SSE keep-alive comment. */
 export const BOARD_HEARTBEAT_MS = 15_000
@@ -119,6 +130,8 @@ export interface BoardRoutesOptions {
   readonly maxStreams?: number
   /** The moves; absent means the board is read-only and the move route answers `503`. */
   readonly commands?: BoardRouteCommands
+  /** The same decision commands used by the application; absent leaves these routes unmounted. */
+  readonly decisions?: HumanDecisionCommands
 }
 
 /** Default cap on simultaneously open event streams. */
@@ -149,13 +162,13 @@ const MESSAGES: Readonly<Record<BoardRouteErrorCode, string>> = Object.freeze({
   'method-not-allowed': 'this route does not answer that method',
   unauthorized: 'the request is not authenticated',
   forbidden: 'the request is not allowed',
-  unavailable: 'the board cannot serve this request right now',
+  unavailable: 'MyWork cannot serve this request right now',
   busy: 'too many board streams are open',
-  internal: 'the board could not complete this request',
+  internal: 'MyWork could not complete this request',
   'unsupported-media-type': 'the body must be application/json',
-  'payload-too-large': 'the body is larger than the board accepts',
-  'invalid-request': 'the body is not a move request',
-  'idempotency-key-required': 'a move needs an operationId',
+  'payload-too-large': 'the body exceeds the request size limit',
+  'invalid-request': 'the request is malformed',
+  'idempotency-key-required': 'the command needs an operationId',
   'operation-id-mismatch': 'an intent names a different operationId than its request',
 })
 
@@ -263,12 +276,37 @@ function refuseOversize(req: IncomingMessage, res: ServerResponse): void {
   req.resume()
 }
 
+/** The JSON envelope shared by owner commands, after their authentication fence. */
+async function readJsonObject(req: IncomingMessage, res: ServerResponse): Promise<Record<string, unknown> | undefined> {
+  const type = (headerOf(req, 'content-type') ?? '').split(';')[0]?.trim().toLowerCase()
+  if (type !== 'application/json') {
+    sendFailure(res, 415, 'unsupported-media-type')
+    return undefined
+  }
+  const text = await readBody(req, API_BODY_MAX_BYTES)
+  if (text === 'payload-too-large') {
+    refuseOversize(req, res)
+    return undefined
+  }
+  let body: unknown
+  try {
+    body = text === 'invalid-request' ? undefined : JSON.parse(text)
+  } catch {
+    body = undefined
+  }
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    sendFailure(res, 400, 'invalid-request')
+    return undefined
+  }
+  return body as Record<string, unknown>
+}
+
 /**
  * HTTP status of a move's answer: `503` when the board cannot write, `400` for
  * an intent that contradicts itself (the client built it wrong), `409` for a
  * move the board's state refuses.
  */
-function statusOf(outcome: BoardMoveOutcome): number {
+function statusOf(outcome: BoardMoveOutcome | Result<unknown>): number {
   if (outcome.ok) return 200
   if (outcome.error.code === 'ADAPTER_UNAVAILABLE') return 503
   return outcome.error.code === 'CONTRACT_MISMATCH' ? 400 : 409
@@ -489,31 +527,8 @@ export function createBoardRouteSet(options: BoardRoutesOptions): BoardRouteSet 
         return
       }
       if (!passesFence(connection, req, res, false)) return
-      const type = (headerOf(req, 'content-type') ?? '').split(';')[0]?.trim().toLowerCase()
-      if (type !== 'application/json') {
-        sendFailure(res, 415, 'unsupported-media-type')
-        return
-      }
-      const text = await readBody(req, API_BODY_MAX_BYTES)
-      if (text === 'payload-too-large') {
-        refuseOversize(req, res)
-        return
-      }
-      if (text === 'invalid-request') {
-        sendFailure(res, 400, text)
-        return
-      }
-      let body: unknown
-      try {
-        body = JSON.parse(text)
-      } catch {
-        sendFailure(res, 400, 'invalid-request')
-        return
-      }
-      if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-        sendFailure(res, 400, 'invalid-request')
-        return
-      }
+      const body = await readJsonObject(req, res)
+      if (body === undefined) return
       const request = body as { operationId?: unknown; intent?: unknown; intents?: unknown }
       const operationId = typeof request.operationId === 'string' ? request.operationId.trim() : ''
       if (operationId === '') {
@@ -578,8 +593,71 @@ export function createBoardRouteSet(options: BoardRoutesOptions): BoardRouteSet 
     },
   })
 
+  const decisionRoutes: BoardWebRoute[] = []
+  const decisions = options.decisions
+  if (decisions !== undefined) {
+    decisionRoutes.push(Object.freeze({
+      kind: 'exact', path: HUMAN_DECISIONS_PENDING_PATH,
+      async handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+        if (req.method !== 'GET') {
+          sendFailure(res, 405, 'method-not-allowed', { allow: 'GET' })
+          return
+        }
+        if (!passesFence(connection, req, res, false)) return
+        try {
+          const params = new URL(req.url ?? '/', 'http://localhost').searchParams
+          const workspaceId = params.get('workspaceId') ?? ''
+          if (params.getAll('workspaceId').length !== 1 || params.getAll('taskId').length > 1) {
+            sendFailure(res, 400, 'invalid-request')
+            return
+          }
+          const outcome = decisions.pending(workspaceId, defineOperationMeta({
+            operationId: 'human-decisions:pending', correlationId: 'human-decisions-http',
+          }), params.get('taskId') ?? undefined)
+          sendJson(res, statusOf(outcome), outcome)
+        } catch {
+          sendFailure(res, 500, 'internal')
+        }
+      },
+    }), Object.freeze({
+      kind: 'exact', path: HUMAN_DECISIONS_ANSWER_PATH,
+      async handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+        if (req.method !== 'POST') {
+          sendFailure(res, 405, 'method-not-allowed', { allow: 'POST' })
+          return
+        }
+        if (!passesFence(connection, req, res, false)) return
+        const body = await readJsonObject(req, res)
+        if (body === undefined) return
+        const operationId = typeof body.operationId === 'string' ? body.operationId.trim() : ''
+        if (operationId === '') {
+          sendFailure(res, 400, 'idempotency-key-required')
+          return
+        }
+        if (operationId.length > API_OPERATION_ID_MAX_LENGTH
+          || Object.keys(body).some(key => key !== 'operationId' && key !== 'command')
+          || body.command === null || typeof body.command !== 'object' || Array.isArray(body.command)) {
+          sendFailure(res, 400, 'invalid-request')
+          return
+        }
+        try {
+          // Connection authenticates this owner route; the body cannot name its principal.
+          const outcome = await decisions.answer(body.command as HumanDecisionCommand, { kind: 'owner', id: 'owner' },
+            defineOperationMeta({ operationId, correlationId: 'human-decisions-http' }))
+          const status = !outcome.ok && outcome.error.code === 'SECURITY_DENIED' ? 403 : statusOf(outcome)
+          sendJson(res, status, outcome.ok ? outcome : { ok: false, error: {
+            code: outcome.error.code, message: outcome.error.message,
+            ...(outcome.error.code === 'GATE_ALREADY_ANSWERED' ? { details: outcome.error.details } : {}),
+          } })
+        } catch {
+          sendFailure(res, 500, 'internal')
+        }
+      },
+    }))
+  }
+
   return Object.freeze({
-    routes: Object.freeze([snapshot, events, moves]),
+    routes: Object.freeze([snapshot, events, moves, ...decisionRoutes]),
     closeAll(): void {
       for (const end of [...open]) end()
     },

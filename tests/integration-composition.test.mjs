@@ -310,6 +310,33 @@ function attentionWriter(options = {}) {
 }
 
 /**
+ * The deployment's `IntegrationApprovalPort`: the release gate of the integration
+ * (`T05-D2a`).
+ *
+ * This allow-all fake admits every operation, so the suite keeps claiming what it
+ * always claimed — the three composed ports carry an approved attempt end to end,
+ * and a missing seam is answered before anything is read. The real carrier and its
+ * decision mapping are driven by `tests/integration-approval.test.mjs`; a suite of
+ * the **composition** must not re-test it.
+ */
+function approvalPort() {
+  const requested = []
+  return {
+    requested,
+    async request(operation, meta) {
+      requested.push(operation.operationId)
+      return core.ok(`gate-${operation.operationId}`, meta)
+    },
+    async read(operation, meta) {
+      return core.ok(
+        { decisionId: operation.decisionMarker ?? `gate-${operation.operationId}`, state: 'approved' },
+        meta,
+      )
+    },
+  }
+}
+
+/**
  * A deterministic `TaskGraphPort` over a map, with optional one-shot refusals.
  *
  * It enforces `expectedRevision` and the transition table the way a guarded
@@ -431,6 +458,7 @@ async function scenario(options = {}) {
   const queue = queuePort(options.claims ?? [claim()])
   const gates = gatesPort(options.gates)
   const attention = attentionWriter(options.attention)
+  const approval = approvalPort()
   const composition = controller.createIntegrationComposition({
     store: () => store,
     graph: graph.port,
@@ -438,13 +466,14 @@ async function scenario(options = {}) {
     git: () => git,
     gates: () => gates,
     attention,
+    approval,
     clock,
     integrationSchemaVersion: () => version,
     checkout: CHECKOUT,
     worktrees,
     ...(options.deps ?? {}),
   })
-  return { dir, store, version, allocator, clock, git, graph, worktrees, queue, gates, attention, composition }
+  return { dir, store, version, allocator, clock, git, graph, worktrees, queue, gates, attention, approval, composition }
 }
 
 /** Unwrap a successful result. */
@@ -880,6 +909,7 @@ test('a composition mistake fails where it was wired, not as an integration', ()
     git: () => undefined,
     gates: () => undefined,
     attention: attentionWriter(),
+    approval: approvalPort(),
     clock: new adapterTesting.FakeClock(1_000),
     integrationSchemaVersion: () => undefined,
     checkout: CHECKOUT,
@@ -891,6 +921,9 @@ test('a composition mistake fails where it was wired, not as an integration', ()
   assert.throws(() => controller.createIntegrationComposition({ ...base(), graph: {} }), TypeError)
   assert.throws(() => controller.createIntegrationComposition({ ...base(), attention: {} }), TypeError)
   assert.throws(() => controller.createIntegrationComposition({ ...base(), attention: { attention: () => {} } }), TypeError)
+  assert.throws(() => controller.createIntegrationComposition({ ...base(), approval: {} }), TypeError)
+  assert.throws(() => controller.createIntegrationComposition({ ...base(), approval: { request: () => {} } }), TypeError)
+  assert.throws(() => controller.createIntegrationComposition({ ...base(), approval: undefined }), TypeError)
   assert.throws(() => controller.createIntegrationComposition({ ...base(), checkout: '' }), TypeError)
   assert.throws(() => controller.createIntegrationComposition({ ...base(), checkout: undefined }), TypeError)
   assert.throws(() => controller.createIntegrationComposition({ ...base(), store: undefined }), TypeError)

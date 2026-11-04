@@ -112,7 +112,8 @@ export type BoardColumnChange = readonly [zone: BoardZone, before: number, after
 
 /**
  * A move as recorded under its `operationId`: either finished (`outcome`) or
- * started and not finished (`pending`) — never both.
+ * started and not finished (`pending`) — never both. An unreadable record
+ * retains only its fingerprint and timestamp, so it still reserves its key.
  */
 export interface BoardOperationRecord {
   /** Digest of the request the record answers; a different one is a reused key. */
@@ -212,14 +213,14 @@ export interface BoardPersistence {
    */
   updateOperation(outcome: BoardMoveResult, columns?: readonly BoardColumnChange[]): void
   /**
-   * The record of a move, if one was recorded.
+   * The record of a move, if one was recorded. An unreadable one has neither
+   * outcome nor pending; it must be explicitly discarded before its key is reused.
    * @param operationId - the move's idempotency key.
    */
   operation(operationId: string): BoardOperationRecord | undefined
   /**
-   * Delete **finished** move records older than `before`. Retries only make
-   * sense within a client's retry horizon; past it a finished record is dead
-   * weight in a table that would otherwise grow with every drag.
+   * Delete **finished** move records older than `before` once their outbox event
+   * is gone too: its deterministic id must not suppress a later move's event.
    *
    * A pending record is never deleted here, however old: it is the only place
    * the reason of a started rezone lives, and without it a retry of a move
@@ -243,6 +244,7 @@ export interface BoardPersistence {
    * Delete one record that is **not** finished — a pending move, or a row this
    * build cannot read — when it still answers `fingerprint`. A finished record
    * is never deleted here: it is a retry's answer until retention takes it.
+   * A record whose outbox event remains also stays, so the event id cannot be reused.
    * @param operationId - the move's idempotency key.
    * @param fingerprint - the digest the record must still carry.
    * @returns whether a record was deleted.
@@ -497,7 +499,10 @@ export function createBoardPersistence(backend: BoardStoreBackend): BoardPersist
 
     writePlacements(viewId: string, rows: readonly BoardPlacementRow[], record?: BoardOperationRecord, event?: OutboxAppendInput): void {
       backend.transaction(tx => {
-        if (record !== undefined && insertOperation(tx, viewId, record) > 0 && event !== undefined) tx.outbox.append(event)
+        if (record !== undefined) {
+          if (insertOperation(tx, viewId, record) === 0) return
+          if (event !== undefined) tx.outbox.append(event)
+        }
         for (const row of rows) {
           tx.run(
             `INSERT INTO board_placement
@@ -533,7 +538,7 @@ export function createBoardPersistence(backend: BoardStoreBackend): BoardPersist
         if (row === undefined) return undefined
         const fingerprint = text(row, 'fingerprint')
         const parts = recordOf(text(row, 'outcome_json'))
-        return fingerprint === undefined || parts === undefined
+        return fingerprint === undefined
           ? undefined
           : Object.freeze({ fingerprint, ...parts, at: Number(row.recorded_at) })
       })
@@ -554,7 +559,8 @@ export function createBoardPersistence(backend: BoardStoreBackend): BoardPersist
 
     pruneOperations(before: number): number {
       return backend.transaction(tx => tx.run(
-        `DELETE FROM board_operation WHERE recorded_at < ? AND ${FINISHED_RECORD}`,
+        `DELETE FROM board_operation WHERE recorded_at < ? AND ${FINISHED_RECORD}
+         AND NOT EXISTS (SELECT 1 FROM outbox WHERE event_id = 'board.placement:' || board_operation.operation_id)`,
         before,
       ))
     },
@@ -589,7 +595,8 @@ export function createBoardPersistence(backend: BoardStoreBackend): BoardPersist
 
     discardOperation(operationId: string, fingerprint: string): boolean {
       return backend.transaction(tx => tx.run(
-        `DELETE FROM board_operation WHERE operation_id = ? AND fingerprint = ? AND NOT ${FINISHED_RECORD}`,
+        `DELETE FROM board_operation WHERE operation_id = ? AND fingerprint = ? AND NOT ${FINISHED_RECORD}
+         AND NOT EXISTS (SELECT 1 FROM outbox WHERE event_id = 'board.placement:' || board_operation.operation_id)`,
         operationId,
         fingerprint,
       )) > 0

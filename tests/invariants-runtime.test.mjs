@@ -145,6 +145,43 @@ test('Q-36 (г): a gate decision without its gate.decided audit entry is violate
   }
 })
 
+for (const kind of ['context', 'gate']) {
+  test(`Q-36: a concurrent valid ${kind} commit cannot produce an invariant violation`, async () => {
+    const dir = tempDir()
+    const state = await openState(dir)
+    const writer = await openState(dir)
+    const id = `race-${'x'.repeat(200)}`
+    let committed = false
+    try {
+      const invariant = controller.MYWORK_INVARIANTS.find(entry => entry.id === (kind === 'context'
+        ? 'attempt.completed-has-context-snapshot'
+        : 'gate.decision-audited'))
+      const checked = state.store.read(reader => controller.checkInvariants({
+        ...reader,
+        all(sql, ...params) {
+          const rows = reader.all(sql, ...params)
+          if (!committed) {
+            committed = true
+            if (kind === 'context') {
+              artifact(writer.store, { id: execution.contextSnapshotArtifactId(id), kind: 'context-snapshot' })
+              attempt(writer.store, { id, task: 'T-race', state: 'completed', settledAt: 2_000 })
+            } else {
+              gateDecision(writer.store, id, true)
+            }
+          }
+          return rows
+        },
+      }, [invariant]))
+      assert.equal(committed, true)
+      assert.equal(checked.findings[0].status, 'held', JSON.stringify(checked))
+      assert.equal(report(state.store).held, true, 'the committed rows also hold the invariants')
+    } finally {
+      writer.close()
+      state.close()
+    }
+  })
+}
+
 test('Q-36: a store that cannot answer a check reports it unchecked, never held', () => {
   const broken = { get() { throw new Error('no such table: attempt') }, all() { throw new Error('no such table: attempt') } }
   const checked = controller.checkInvariants(broken)
@@ -162,6 +199,7 @@ test('Q-36: the mount checks the invariants and logs a violation with its owner,
   await mounted.dispose()
   const state = await openState(stateDir)
   try {
+    state.store.transaction(tx => tx.run("DELETE FROM attempt WHERE attempt_id = 'A-mount'"))
     attempt(state.store, { id: 'A-mount', task: 'T-mount', state: 'completed', settledAt: 2_000 })
   } finally {
     state.close()
@@ -178,6 +216,12 @@ test('Q-36: the mount checks the invariants and logs a violation with its owner,
     )
   } finally {
     await fiber.dispose()
+    const cleanup = await openState(stateDir)
+    try {
+      cleanup.store.transaction(tx => tx.run("DELETE FROM attempt WHERE attempt_id = 'A-mount'"))
+    } finally {
+      cleanup.close()
+    }
   }
 })
 

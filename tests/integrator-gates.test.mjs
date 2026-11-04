@@ -293,6 +293,34 @@ function escalationPort() {
   }
 }
 
+/**
+ * An `IntegrationApprovalPort` that approves on the first read.
+ *
+ * These suites test the landing, not the gate: the human approval has its own
+ * suite (`integrator-approval.test.mjs`), and approving immediately keeps every
+ * run here on the path the suite was written for — admit, land, gate, finalize.
+ */
+function approvalPort() {
+  const calls = []
+  return {
+    calls,
+    async request(operation, meta) {
+      calls.push(`request:${operation.operationId}`)
+      return core.ok(`decision-${operation.operationId}`, meta)
+    },
+    async read(operation, meta) {
+      calls.push(`read:${operation.operationId}`)
+      return core.ok(
+        Object.freeze({
+          decisionId: operation.decisionMarker ?? `decision-${operation.operationId}`,
+          state: 'approved',
+        }),
+        meta,
+      )
+    },
+  }
+}
+
 /** Operation identity for one call. */
 function meta(overrides = {}) {
   return core.defineOperationMeta({ operationId: 'op-1', correlationId: 'corr-1', ...overrides })
@@ -364,6 +392,7 @@ async function scenario(options = {}) {
   const records = options.records ?? recordsPort({ subject, review, ...(options.recordsOptions ?? {}) })
   const gates = options.gates ?? gatesPort(options.gatesOptions)
   const escalation = options.escalation ?? escalationPort()
+  const approval = options.approval ?? approvalPort()
   const integrator = execution.createIntegrator({
     store,
     git: git_,
@@ -371,10 +400,11 @@ async function scenario(options = {}) {
     records,
     gates,
     escalation,
+    approval,
     clock,
     integrationSchemaVersion: version,
   })
-  return { dir, target, attempt, baseSha, headSha, diffHash, subject, review, store, clock, git: git_, graph, records, gates, escalation, integrator, version, allocator }
+  return { dir, target, attempt, baseSha, headSha, diffHash, subject, review, store, clock, git: git_, graph, records, gates, escalation, approval, integrator, version, allocator }
 }
 
 /** Unwrap a successful result. */

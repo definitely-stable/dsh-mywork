@@ -71,11 +71,6 @@ export const INVARIANT_SAMPLE_LIMIT = 20
 const TERMINAL = new Set<string>(ATTEMPT_TERMINAL_STATES)
 const KNOWN_STATES = new Set<string>(ATTEMPT_STATES)
 
-/** The ids one column of a statement answers. */
-function idsOf(reader: SqlReader, sql: string, column: string): Set<string> {
-  return new Set(reader.all(sql).map(row => String(row[column])))
-}
-
 /**
  * A completed attempt ran a session, and the worker writes the frozen context
  * before any session starts (§21.7): its context snapshot is on record, or was
@@ -86,13 +81,21 @@ const completedAttemptHasContext: MyWorkInvariant = Object.freeze({
   owner: '@dsh-mywork/execution',
   statement: 'every completed attempt has its frozen context snapshot on record',
   check(reader: SqlReader): readonly InvariantViolation[] {
-    const snapshots = idsOf(reader, "SELECT artifact_id FROM artifacts WHERE kind = 'context-snapshot'", 'artifact_id')
-    const marked = idsOf(reader, 'SELECT artifact_id FROM artifact_tombstone', 'artifact_id')
+    // One statement sees one snapshot even when another controller commits during the check.
+    const rows = reader.all(`
+      SELECT 'attempt' AS source, attempt_id AS id, created_at AS at
+      FROM attempt WHERE state = 'completed'
+      UNION ALL SELECT 'snapshot', artifact_id, 0 FROM artifacts WHERE kind = 'context-snapshot'
+      UNION ALL SELECT 'snapshot', artifact_id, 0 FROM artifact_tombstone
+      ORDER BY at, id
+    `)
+    const snapshots = new Set(rows.filter(row => row.source === 'snapshot').map(row => String(row.id)))
     const found: InvariantViolation[] = []
-    for (const row of reader.all("SELECT attempt_id FROM attempt WHERE state = 'completed' ORDER BY created_at, attempt_id")) {
-      const attemptId = String(row.attempt_id)
+    for (const row of rows) {
+      if (row.source !== 'attempt') continue
+      const attemptId = String(row.id)
       const artifactId = contextSnapshotArtifactId(attemptId)
-      if (snapshots.has(artifactId) || marked.has(artifactId)) continue
+      if (snapshots.has(artifactId)) continue
       found.push(Object.freeze({ subject: attemptId, detail: `no context snapshot "${artifactId}"` }))
       if (found.length === INVARIANT_SAMPLE_LIMIT) break
     }
@@ -140,10 +143,16 @@ const gateDecisionAudited: MyWorkInvariant = Object.freeze({
   owner: '@dsh-mywork/planner',
   statement: 'every gate decision has its gate.decided audit entry',
   check(reader: SqlReader): readonly InvariantViolation[] {
-    const audited = idsOf(reader, "SELECT audit_id FROM audit_events WHERE type = 'gate.decided'", 'audit_id')
+    const rows = reader.all(`
+      SELECT 'decision' AS source, decision_id AS id, decided_at AS at FROM blocker_gate_decision
+      UNION ALL SELECT 'audit', audit_id, 0 FROM audit_events WHERE type = 'gate.decided'
+      ORDER BY at, id
+    `)
+    const audited = new Set(rows.filter(row => row.source === 'audit').map(row => String(row.id)))
     const found: InvariantViolation[] = []
-    for (const row of reader.all('SELECT decision_id FROM blocker_gate_decision ORDER BY decided_at, decision_id')) {
-      const decisionId = String(row.decision_id)
+    for (const row of rows) {
+      if (row.source !== 'decision') continue
+      const decisionId = String(row.id)
       const auditId = evidenceIdentifier(`audit-${decisionId}`)
       if (audited.has(auditId)) continue
       found.push(Object.freeze({ subject: decisionId, detail: `no gate.decided audit entry "${auditId}"` }))

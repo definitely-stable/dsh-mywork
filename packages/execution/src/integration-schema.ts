@@ -65,6 +65,9 @@ export const INTEGRATION_TERMINAL_STATES: readonly IntegrationState[] = Object.f
 /** Candidate states as a SQL list, derived from the dictionary above. */
 const STATE_SQL = INTEGRATION_STATES.map(state => `'${state}'`).join(', ')
 
+/** Terminal states as a SQL list, derived from the dictionary above so the two cannot drift. */
+const TERMINAL_STATE_SQL = INTEGRATION_TERMINAL_STATES.map(state => `'${state}'`).join(', ')
+
 /** Landing strategies as a SQL list, derived from the contract so the two cannot drift. */
 const STRATEGY_SQL = GIT_LANDING_STRATEGIES.map(strategy => `'${strategy}'`).join(', ')
 
@@ -297,6 +300,26 @@ export function readIntegrationOperation(
 ): IntegrationOperationRecord | undefined {
   const row = executor.get('SELECT * FROM integration_operation WHERE operation_id = ?', operationId)
   return row === undefined ? undefined : toRecord(row as unknown as IntegrationRow)
+}
+
+/**
+ * List the integration operations that still owe work.
+ *
+ * A settled operation — `done` or `needs-attention` — is finished for a retry and
+ * is not listed: the caller this exists for resumes the ones that can still move.
+ * `created_at` order makes the pass deterministic (and lets an older wait be
+ * answered first); the operation id breaks a tie so two rows created in the same
+ * millisecond still come back in one stable order.
+ * @param executor - transaction to read through.
+ * @returns the open operations, oldest first.
+ */
+export function listOpenIntegrationOperations(executor: SqlExecutor): readonly IntegrationOperationRecord[] {
+  const rows = executor.all(
+    `SELECT * FROM integration_operation
+      WHERE state NOT IN (${TERMINAL_STATE_SQL})
+      ORDER BY created_at, operation_id`,
+  )
+  return Object.freeze(rows.map(row => toRecord(row as unknown as IntegrationRow)))
 }
 
 /**

@@ -77,6 +77,7 @@ import { BOARD_FRESH_MS, BOARD_READ_TIMEOUT_MS, BOARD_TIMER_MAX_MS, createBoardR
 import { createBoardPersistence, type BoardPersistence, type BoardStoreBackend } from './board-store.ts'
 import { checkInvariants, invariantError, type InvariantReport } from './invariant.ts'
 import { createBoardRouteSet, type BoardRouteConnection, type BoardWebRoute } from './web-routes.ts'
+import type { HumanDecisionCommands } from './human-decision-commands.ts'
 
 /** The composition root and the database schema it owns, as this package's surface. */
 export {
@@ -86,6 +87,7 @@ export {
   myworkDatabaseMigrations,
   type MyWorkApplication,
   type MyWorkApplicationOptions,
+  type MyWorkIntegrationContinuationSurface,
   type MyWorkIntegrationSurface,
   type MyWorkReviewPathSurface,
   type MyWorkSubsystem,
@@ -363,6 +365,51 @@ export {
   type IntegrationRunOutcome,
   type IntegrationStats,
 } from './integration.ts'
+/**
+ * The production human gate of the integration (`T05-D2a`): the approval port the
+ * integrator files and reads through, built over the T07-C durable decision store.
+ */
+export {
+  DEFAULT_INTEGRATION_APPROVAL_DEADLINE_MS,
+  INTEGRATION_APPROVAL_CHOICES,
+  INTEGRATION_APPROVAL_DECISION_PREFIX,
+  INTEGRATION_APPROVAL_GATE,
+  INTEGRATION_APPROVAL_REASON_REQUIRED,
+  createIntegrationApproval,
+  integrationApprovalDecisionId,
+  type IntegrationApprovalDeps,
+  type IntegrationDecisionStore,
+} from './integration-approval.ts'
+/**
+ * The production carrier of the integrator's `needs-attention` record and its
+ * conflict decision request (`T05-D2a`).
+ */
+export {
+  INTEGRATION_ATTENTION_SCHEMA,
+  INTEGRATION_CONFLICT_DECISION_PREFIX,
+  INTEGRATION_CONFLICT_GATE,
+  createIntegrationAttention,
+  integrationConflictDecisionId,
+  type IntegrationAttentionDeps,
+} from './integration-attention.ts'
+/**
+ * The reconciliation pass that starts approved reviews and resumes open
+ * integration operations (`T05-D2a`).
+ */
+export {
+  DEFAULT_MAX_INTEGRATION_STARTS_PER_PASS,
+  INTEGRATION_CONTINUATION_CAPACITY,
+  INTEGRATION_CONTINUATION_CORRELATION_ID,
+  INTEGRATION_OPERATION_PREFIX,
+  createIntegrationContinuation,
+  integrationOperationId,
+  type IntegrationContinuation,
+  type IntegrationContinuationDeps,
+  type IntegrationContinuationOutcome,
+  type IntegrationContinuationPass,
+  type IntegrationContinuationRecord,
+  type IntegrationContinuationStats,
+} from './integration-continuation.ts'
 /** The production worktree isolation of one deployment (§19, T05-A). */
 export {
   ATTEMPT_BRANCH_PREFIX,
@@ -417,6 +464,7 @@ export {
 export {
   REVIEW_RUN_ALLOCATION_KEY,
   REVIEW_RUN_CAPACITY,
+  REVIEW_RUN_RETRYABLE_CODES,
   REVIEW_RUN_CORRELATION_ID,
   REVIEW_RUN_ID_PREFIX,
   REVIEW_RUN_LIVE_STATES,
@@ -439,6 +487,7 @@ export {
   type ReviewRunner,
   type ReviewRunnerDeps,
   type ReviewerDeclaration,
+  type ReviewRunReconcileOptions,
 } from './review-run.ts'
 /** The production frozen-context port of one attempt (§21.7). */
 export {
@@ -632,6 +681,12 @@ export {
   type HumanDecisionStoreOptions,
 } from './human-decision-store.ts'
 export {
+  createHumanDecisionCommands,
+  type HumanDecisionCommands,
+  type HumanDecisionCommandsOptions,
+  type HumanDecisionInbox,
+} from './human-decision-commands.ts'
+export {
   INVARIANT_SAMPLE_LIMIT,
   MYWORK_INVARIANTS,
   assertInvariants,
@@ -670,6 +725,8 @@ export {
   BOARD_MOVES_PATH,
   BOARD_SNAPSHOT_PATH,
   BOARD_SSE_RETRY_MS,
+  HUMAN_DECISIONS_PENDING_PATH,
+  HUMAN_DECISIONS_ANSWER_PATH,
   createBoardRouteSet,
   createBoardRoutes,
   type BoardRouteCommands,
@@ -994,7 +1051,7 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     },
     'mywork controller shutdown',
   )
-  mountBoardRoutes(ctx, board, commands)
+  mountBoardRoutes(ctx, board, commands, app.humanDecisions)
   const meter = resolvedTokenMeter(() => ctx.get('tokenMeter'))
   mountModelRequestGuard(ctx as unknown as ModelRequestHost, modelRequests, {
     estimate: session => knownAmount(meter.measure(session).totalTokens),
@@ -1002,9 +1059,14 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     warn: message => ctx.logger?.warn?.(message),
   })
   // The reviewer's one way to state a verdict. It refuses every session but the
-  // one a review run bound, so mounting it everywhere grants nothing.
-  if (liveRun !== undefined && !mountReviewVerdictTool(ctx as unknown as ReviewVerdictToolHost, () => reviewRuns)) {
-    ctx.logger?.warn?.('dsh-mywork: the host has no tool registry, so a reviewer cannot state a verdict and reviews stay queued')
+  // one a review run bound, so mounting it everywhere grants nothing. The tool
+  // registry is an optional service: `ctx.inject` registers the tool once the
+  // registry exists, scoped to it, and a host without one never runs the body —
+  // a review run there ends without a verdict and is recorded as such.
+  if (liveRun !== undefined) {
+    void ctx.inject(['tools'], scoped => {
+      mountReviewVerdictTool(scoped as unknown as ReviewVerdictToolHost, () => reviewRuns)
+    })
   }
   // §29/§36: the DSH LLM registry becomes a port the policy can negotiate, and it
   // is registered **before** the application starts: §16.1 observes the catalog
@@ -1069,6 +1131,7 @@ function mountBoardRoutes(
   ctx: Context,
   board: ReturnType<typeof createBoardReadService>,
   commands: BoardCommandService,
+  decisions: HumanDecisionCommands,
 ): void {
   void ctx.inject(['webServer', 'connection'], web => {
     const platform = web as unknown as {
@@ -1076,7 +1139,7 @@ function mountBoardRoutes(
       readonly connection: BoardRouteConnection
     }
     web.effect(() => {
-      const set = createBoardRouteSet({ board, connection: platform.connection, commands })
+      const set = createBoardRouteSet({ board, connection: platform.connection, commands, decisions })
       const disposers: Array<() => void> = []
       try {
         for (const route of set.routes) {

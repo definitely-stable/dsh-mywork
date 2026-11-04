@@ -10,7 +10,14 @@
  *   read-only session in the attempt's checkout, and rules through the review path;
  * - no verdict, an escalation, an unreadable or oversized package, and a scope that
  *   is not read-only end in `failed` and no ruling;
- * - a restart fails an unbound run, adopts a bound one, and rules a recorded verdict.
+ * - the review is walked to `reviewing` before its session starts, and a checkout
+ *   that moved past the reviewed head starts none;
+ * - a restart restarts a run that never bound its session (the model was never
+ *   prompted), adopts a bound one, and rules a recorded verdict; an admission hold
+ *   defers only the restart;
+ * - a ruling refused on a cause that can pass keeps its verdict for the next pass,
+ *   and a run that failed before its session on such a cause is started again;
+ * - a rejection carries the workspace's declared review-loop budget.
  */
 
 import assert from 'node:assert/strict'
@@ -84,9 +91,12 @@ const BYTES = new Map([
 ])
 
 /** A queue with one queued review, recording what it was asked. */
-function fakeQueue({ permission = 'read-only', state = 'queued', claim = 'ok' } = {}) {
+function fakeQueue({ permission = 'read-only', state = 'queued', claim = 'ok', reviewerId } = {}) {
   const calls = []
-  let current = { reviewId: 'R-1', taskId: 'task-1', attemptId: 'attempt-1', workspaceId: 'W-1', state, revision: 1, workerAgentId: 'worker-1' }
+  let current = {
+    reviewId: 'R-1', taskId: 'task-1', attemptId: 'attempt-1', workspaceId: 'W-1', state, revision: 1, workerAgentId: 'worker-1',
+    ...(reviewerId === undefined ? {} : { reviewerId }),
+  }
   return {
     calls,
     reviewOf: id => (id === 'R-1' ? current : undefined),
@@ -94,6 +104,11 @@ function fakeQueue({ permission = 'read-only', state = 'queued', claim = 'ok' } 
       calls.push(['claim', command])
       if (claim !== 'ok') return { ok: false, error: { code: claim, message: 'refused by the queue' } }
       current = { ...current, state: 'claimed', revision: 2, reviewerId: command.actor.grant.agentId }
+      return { ok: true, value: { claim: current } }
+    },
+    beginReviewing(command) {
+      calls.push(['begin', command])
+      current = { ...current, state: 'reviewing', revision: current.revision + 1 }
       return { ok: true, value: { claim: current } }
     },
     scopeOf: () => ({
@@ -118,9 +133,11 @@ function fakeRuns(book, behave, outcome = 'completed') {
   const port = sessions => ({
     async run(request, meta) {
       calls.push(['run', request])
-      await sessions.register('S-1', request.attemptId)
-      await behave?.('S-1')
-      return { ok: true, value: { runId: request.runId, attemptId: request.attemptId, outcome, sessionId: 'S-1', artifactRefs: [] }, meta }
+      // One session per run: R-1 runs in S-1, R-x in S-x.
+      const sessionId = `S-${request.runId.slice('review-run:R-'.length)}`
+      await sessions.register(sessionId, request.attemptId)
+      await behave?.(sessionId)
+      return { ok: true, value: { runId: request.runId, attemptId: request.attemptId, outcome, sessionId, artifactRefs: [] }, meta }
     },
     async resume(request, meta) {
       calls.push(['resume', request])
@@ -154,6 +171,8 @@ function runnerOver(store, overrides = {}) {
       return bytes
     }),
     task: async () => ({ title: 'Fix x', description: 'Make x right.' }),
+    ...(overrides.budget === undefined ? {} : { budget: overrides.budget }),
+    ...(overrides.readHead === undefined ? {} : { readHead: overrides.readHead }),
     controllerEpoch: () => 3,
     leaseMs: 60_000,
     clock: new adapterTesting.FakeClock(20),
@@ -261,6 +280,7 @@ test('an approval: claimed with the declared grant, run read-only in the checkou
     assert.equal(record.verdict, 'approve')
     const [[, claim]] = queue.calls
     assert.deepEqual(claim.actor, { kind: 'agent', grant: { agentId: 'reviewer-1', permissions: ['workspace.read', 'git.read'] } })
+    assert.deepEqual(queue.calls.map(([kind]) => kind), ['claim', 'begin'], 'the review is under way before its session starts')
     const [[, run]] = runs.calls
     assert.equal(run.runId, 'review-run:R-1')
     assert.deepEqual(run.scope, { agentPreset: 'reviewer', permission: 'read-only' })
@@ -271,7 +291,7 @@ test('an approval: claimed with the declared grant, run read-only in the checkou
     assert.deepEqual(made.registered, [['S-1', 'review-run:R-1']], 'the reviewer session is charged in the request book')
     const [ruling] = launch.rulings
     assert.equal(ruling.verdict, 'approve')
-    assert.equal(ruling.expectedRevision, 2)
+    assert.equal(ruling.expectedRevision, 3)
     assert.deepEqual(ruling.worktree, { worktreeId: 'attempt-1', cwd: join(workRoot, 'checkout'), baseSha: 'b'.repeat(40) })
     assert.deepEqual(ruling.actor, claim.actor)
     assert.equal(book.read('R-1').state, 'ruled')
@@ -304,7 +324,7 @@ test('a rejection carries its findings, the epoch, and the lease into the review
   }
 })
 
-test('no verdict, an escalation, or a refused ruling ends in failed, and the review is left where it is', async () => {
+test('no verdict, an escalation, or a refused ruling ends in failed, and the review is left in reviewing', async () => {
   for (const [name, behave, launchAnswer, code] of [
     ['silent', undefined, undefined, 'NO_VERDICT'],
     ['escalate', (book, id) => book.record(id, { verdict: 'escalate', summary: 'needs a human', gate: 'schema-migration' }), undefined, 'ESCALATION_HELD'],
@@ -316,10 +336,12 @@ test('no verdict, an escalation, or a refused ruling ends in failed, and the rev
       const launch = fakeLaunch(launchAnswer)
       let book
       const runs = fakeRuns(null, behave === undefined ? undefined : id => behave(book, id), 'failed')
-      const made = runnerOver(store, { queue: fakeQueue(), launch, runs: runs.port })
+      const queue = fakeQueue()
+      const made = runnerOver(store, { queue, launch, runs: runs.port })
       book = made.book
       const record = await made.runner.admit(ADMISSION)
       assert.equal(record.outcome, 'failed', name)
+      assert.equal(queue.reviewOf('R-1').state, 'reviewing', name)
       assert.equal(record.code, code, name)
       assert.equal(launch.rulings.length, name === 'stale' ? 1 : 0, name)
       assert.equal(book.read('R-1').state, 'failed', name)
@@ -371,34 +393,177 @@ test('a package that cannot be read whole, or a scope that is not read-only, sta
   }
 })
 
-test('a restart fails an unbound run, adopts a bound one, and rules a recorded verdict without a session', async () => {
+const startOf = id => ({ reviewId: id, taskId: 'task-1', attemptId: 'attempt-1', workspaceId: 'W-1', reviewerId: 'reviewer-1', blueprintId: 'bp-review', preset: 'reviewer' })
+
+test('a restart restarts an unbound run, adopts a bound one, and rules a recorded verdict without a session', async () => {
   const store = await openBook('reconcile')
   try {
     insertAttempt(store)
     const book = controller.createReviewRunBook(() => store, new adapterTesting.FakeClock(1))
-    const start = id => ({ reviewId: id, taskId: 'task-1', attemptId: 'attempt-1', workspaceId: 'W-1', reviewerId: 'reviewer-1', blueprintId: 'bp-review', preset: 'reviewer' })
-    book.begin(start('R-unbound'))
-    book.begin(start('R-bound'))
+    book.begin(startOf('R-unbound'))
+    book.begin(startOf('R-bound'))
     book.bind('R-bound', 'S-bound')
-    book.begin(start('R-1'))
+    book.begin(startOf('R-1'))
     book.bind('R-1', 'S-1')
     book.record('S-1', approve)
     const launch = fakeLaunch()
-    const queue = { ...fakeQueue(), reviewOf: id => ({ reviewId: id, state: 'reviewing', revision: 4 }) }
+    const queue = { ...fakeQueue(), reviewOf: id => ({ reviewId: id, taskId: 'task-1', attemptId: 'attempt-1', state: 'reviewing', revision: 4, reviewerId: 'reviewer-1' }) }
     const runs = fakeRuns(null, sessionId => book.record(sessionId, approve))
     const made = runnerOver(store, { book, queue, launch, runs: runs.port })
+    // Under an admission hold the unbound run waits; the rest is finished.
+    const held = await made.runner.reconcile({ admitting: false })
+    assert.deepEqual(held.map(record => record.reviewId).sort(), ['R-1', 'R-bound'])
+    assert.equal(book.read('R-unbound').state, 'starting')
     const records = await made.runner.reconcile()
     const by = Object.fromEntries(records.map(record => [record.reviewId, record]))
-    assert.equal(by['R-unbound'].code, 'RUN_INTERRUPTED')
-    assert.equal(by['R-bound'].outcome, 'ruled')
-    assert.equal(by['R-1'].outcome, 'ruled')
-    assert.deepEqual(runs.calls.map(([kind, request]) => [kind, request.sessionId]), [['resume', 'S-bound']], 'only the bound session is adopted, none is started')
+    assert.equal(by['R-unbound'].outcome, 'ruled', 'the run that never prompted the model is started again')
+    assert.deepEqual(runs.calls.map(([kind, request]) => [kind, request.sessionId ?? request.runId]), [['resume', 'S-bound'], ['run', 'review-run:R-unbound']])
     assert.deepEqual(runs.calls[0][1].scope, { agentPreset: 'reviewer', permission: 'read-only' })
-    assert.deepEqual(launch.rulings.map(ruling => ruling.reviewId).sort(), ['R-1', 'R-bound'])
+    assert.deepEqual(launch.rulings.map(ruling => ruling.reviewId).sort(), ['R-1', 'R-bound', 'R-unbound'])
     assert.deepEqual(book.pending(), [])
     assert.deepEqual(await made.runner.reconcile(), [], 'a second pass finds nothing')
   } finally {
     store.close()
+  }
+})
+
+test('a run claimed before a crash is begun and started again by its own reviewer only', async () => {
+  for (const [name, reviewerId, expected] of [['own', 'reviewer-1', 'ruled'], ['other', 'reviewer-2', 'failed']]) {
+    const store = await openBook(`claimed-${name}`)
+    try {
+      insertAttempt(store)
+      const book = controller.createReviewRunBook(() => store, new adapterTesting.FakeClock(1))
+      book.begin(startOf('R-1'))
+      const queue = fakeQueue({ state: 'claimed', reviewerId })
+      const runs = fakeRuns(null, sessionId => book.record(sessionId, approve))
+      const made = runnerOver(store, { book, queue, launch: fakeLaunch(), runs: runs.port })
+      const [record] = await made.runner.reconcile()
+      assert.equal(record.outcome, expected, name)
+      assert.equal(queue.calls.some(([kind]) => kind === 'claim'), false, 'a held review is not claimed a second time')
+      assert.equal(runs.calls.length, name === 'own' ? 1 : 0, name)
+      if (name === 'other') assert.equal(record.code, 'TASK_CONFLICT')
+    } finally {
+      store.close()
+    }
+  }
+})
+
+test('a ruling refused on a passing cause keeps the verdict, and the next pass rules it', async () => {
+  const store = await openBook('held')
+  try {
+    insertAttempt(store)
+    let answer = { ok: false, error: { code: 'ADAPTER_UNAVAILABLE', message: 'the graph is busy' } }
+    const rulings = []
+    const launch = { rulings, rule: async request => { rulings.push(request); return answer } }
+    let book
+    const runs = fakeRuns(null, sessionId => book.record(sessionId, approve))
+    const made = runnerOver(store, { queue: fakeQueue(), launch, runs: runs.port })
+    book = made.book
+    const first = await made.runner.admit(ADMISSION)
+    assert.equal(first.outcome, 'refused')
+    assert.equal(first.code, 'ADAPTER_UNAVAILABLE')
+    assert.equal(book.read('R-1').state, 'verdict', 'the verdict is not discarded')
+    answer = { ok: true, value: { reason: 'ruled' } }
+    const [second] = await made.runner.reconcile()
+    assert.equal(second.outcome, 'ruled')
+    assert.equal(book.read('R-1').state, 'ruled')
+    assert.equal(rulings.length, 2)
+    assert.equal(runs.calls.length, 1, 'no second session')
+  } finally {
+    store.close()
+  }
+})
+
+test('a run that failed before its session on a passing cause is started again; one on a lasting cause is not', async () => {
+  const store = await openBook('reopen')
+  try {
+    insertAttempt(store)
+    const book = controller.createReviewRunBook(() => store, new adapterTesting.FakeClock(1))
+    // The first run port never binds a session: the model was never prompted.
+    let bind = false
+    const calls = []
+    const port = sessions => ({
+      async run(request, meta) {
+        calls.push(request.runId)
+        if (!bind) return { ok: false, error: { code: 'ADAPTER_UNAVAILABLE', message: 'no runtime' }, meta }
+        await sessions.register('S-1', request.attemptId)
+        book.record('S-1', approve)
+        return { ok: true, value: { runId: request.runId, attemptId: request.attemptId, outcome: 'completed', sessionId: 'S-1', artifactRefs: [] }, meta }
+      },
+      async resume() { throw new Error('nothing to adopt') },
+    })
+    const made = runnerOver(store, { book, queue: fakeQueue(), launch: fakeLaunch(), runs: port })
+    const first = await made.runner.admit(ADMISSION)
+    assert.equal(first.code, 'ADAPTER_UNAVAILABLE')
+    assert.equal(book.read('R-1').state, 'failed')
+    assert.deepEqual(book.retryable().map(row => row.reviewId), ['R-1'])
+    bind = true
+    const [second] = await made.runner.reconcile()
+    assert.equal(second.outcome, 'ruled', second.reason)
+    assert.deepEqual(calls, ['review-run:R-1', 'review-run:R-1'])
+    // A lasting cause is not reopened, by admission or by a pass.
+    book.begin(startOf('R-2'))
+    book.settle('R-2', 'failed', 'SECURITY_DENIED', 'writable scope')
+    assert.equal(book.begin(startOf('R-2')), 'exists')
+    assert.equal(book.reopen('R-2'), false)
+    // A bound run that failed is over too.
+    book.begin(startOf('R-3'))
+    book.bind('R-3', 'S-3')
+    book.settle('R-3', 'failed', 'ADAPTER_UNAVAILABLE', 'session died')
+    assert.equal(book.begin(startOf('R-3')), 'exists')
+    assert.deepEqual(book.retryable(), [])
+  } finally {
+    store.close()
+  }
+})
+
+test('a settle is conditioned on the state it read, so a stale failure cannot overwrite a verdict', async () => {
+  const store = await openBook('cas')
+  try {
+    insertAttempt(store)
+    const book = controller.createReviewRunBook(() => store, new adapterTesting.FakeClock(1))
+    book.begin(startOf('R-1'))
+    book.bind('R-1', 'S-1')
+    book.record('S-1', approve)
+    assert.equal(book.settle('R-1', 'failed', 'RUN_INTERRUPTED', 'stale', 'starting'), false)
+    assert.equal(book.read('R-1').state, 'verdict')
+    assert.equal(book.settle('R-1', 'ruled', undefined, 'ok', 'verdict'), true)
+  } finally {
+    store.close()
+  }
+})
+
+test('a rejection carries the declared review loops, and a moved checkout starts no session', async () => {
+  const store = await openBook('budget')
+  try {
+    insertAttempt(store)
+    const launch = fakeLaunch()
+    let book
+    const runs = fakeRuns(null, sessionId => book.record(sessionId, { verdict: 'reject', summary: 'still wrong' }))
+    const asked = []
+    const made = runnerOver(store, {
+      queue: fakeQueue(), launch, runs: runs.port,
+      budget: workspaceId => { asked.push(workspaceId); return { maxReviewLoops: 1 } },
+      readHead: async () => HEAD,
+    })
+    book = made.book
+    assert.equal((await made.runner.admit(ADMISSION)).outcome, 'ruled')
+    assert.deepEqual(launch.rulings[0].budget, { maxReviewLoops: 1 })
+    assert.deepEqual(asked, ['W-1'])
+  } finally {
+    store.close()
+  }
+  const moved = await openBook('moved')
+  try {
+    insertAttempt(moved)
+    const runs = fakeRuns(null)
+    const made = runnerOver(moved, { queue: fakeQueue(), launch: fakeLaunch(), runs: runs.port, readHead: async () => 'e'.repeat(40) })
+    const record = await made.runner.admit(ADMISSION)
+    assert.equal(record.code, 'TASK_CONFLICT')
+    assert.match(record.reason, /not on the reviewed head/)
+    assert.equal(runs.calls.length, 0)
+  } finally {
+    moved.close()
   }
 })
 
