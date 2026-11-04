@@ -513,6 +513,28 @@ test('a resumed attempt whose session never started is shown its original contex
   }
 })
 
+test('a resume whose run status cannot be read leaves the attempt live, unsettled and unreported', async () => {
+  const f = await fixture({ runtime: { hang: true } })
+  try {
+    const dead = await startAndDie(f)
+    const runtimeB = fakeRuntime(f.sessions)
+    runtimeB.port.status = async (runId, callMeta) =>
+      core.fail(new core.MyWorkError('ADAPTER_UNAVAILABLE', 'the roster could not be read'), callMeta)
+    const b = workerOver(f.store, f.clock, { ...f.ports, runtime: runtimeB, artifacts: f.artifacts })
+    const refused = await b.worker.resumeAttempt(resumeRequest(dead.attemptId, dead.registration))
+
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.details.reason, execution.ATTEMPT_END_UNKNOWN,
+      'an owner that could not answer has not said the run is gone')
+    assert.notEqual(attemptState(f.store, dead.attemptId), 'failed')
+    assert.equal(f.store.transaction(tx => tx.get('SELECT settled_at FROM attempt WHERE attempt_id = ?', dead.attemptId)).settled_at, null)
+    assert.equal(runtimeB.prompts.length + runtimeB.resumes.length, 0, 'nothing was started or adopted')
+    assert.throws(() => storedBody(f.artifacts, execution.workerReportArtifactId(dead.attemptId)))
+  } finally {
+    f.store.close()
+  }
+})
+
 test('the resume holds after seventy other materializations evicted the fabric’s pin', async () => {
   // The deployment's own port: it pins one decision per attempt, for at most
   // CONTEXT_DECISION_PIN_LIMIT attempts, and an evicted attempt re-reads its

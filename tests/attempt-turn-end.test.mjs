@@ -202,9 +202,17 @@ test('a stopped session without an end of this run is state-unknown, never compl
     ['an old end', { turnFloor: 3 }, { turn: 3, kind: 'completed' }, /is not above the run's floor/],
     ['a malformed end', { turnFloor: 0 }, { turn: 1.5, kind: 'completed' }, /malformed turn end/],
     ['an unnamed kind', { turnFloor: 0 }, { turn: 1, kind: 'done' }, /malformed turn end/],
+    ['a message as detail', { turnFloor: 0 }, { turn: 1, kind: 'error', detail: 'sk_live_123 leaked here' }, /not a short code/],
+    ['an overlong detail', { turnFloor: 0 }, { turn: 1, kind: 'error', detail: 'x'.repeat(65) }, /not a short code/],
+    ['an ambiguous end', { turnFloor: 0 }, { turn: 1, kind: 'completed' }, /more than one turn was opened/, true],
   ]
-  for (const [name, handleExtra, end, pattern] of cases) {
-    const port = controller.createAttemptRunPort({ runtime: scriptedRuntime(handleExtra, end), clock: new adapterTesting.FakeClock(0) })
+  for (const [name, handleExtra, end, pattern, ambiguous] of cases) {
+    const runtime = scriptedRuntime(handleExtra, end)
+    if (ambiguous) {
+      const status = runtime.status
+      runtime.status = async handle => ({ ...(await status(handle)), turnEndAmbiguous: true })
+    }
+    const port = controller.createAttemptRunPort({ runtime, clock: new adapterTesting.FakeClock(0) })
     const result = await port.run(runRequest(), meta())
     assert.equal(result.ok, true, name)
     assert.equal(contracts.isAttemptRunStateUnknown(result.value), true, name)
@@ -304,12 +312,21 @@ test('the SDK fake and the conformance kit speak the turn end', async () => {
   assert.equal('lastTurnEnd' in (await runtime.status(handle)), false)
   await runtime.stop(handle)
   assert.deepEqual((await runtime.status(handle)).lastTurnEnd, { turn: 1, kind: 'aborted' })
-  // An adopted session runs again; the turn that ended before is not reported
-  // while it does.
+  // Adoption opens no turn, like the platform: the stopped run stays stopped
+  // and still reports the end its stop recorded.
   const adopted = await runtime.resume({ runId: 'sdk-turn', sessionId: handle.sessionId, workspacePath: '/w' })
-  const live = await runtime.status(adopted)
+  assert.deepEqual(await runtime.status(adopted), {
+    runId: 'sdk-turn', sessionId: handle.sessionId, running: false, lastTurnEnd: { turn: 1, kind: 'aborted' },
+  })
+  // A second prompt runs again: the turn that ended before is not reported
+  // while it does, and once it ends too the run's end is ambiguous.
+  host.admit(handle.sessionId)
+  const live = await runtime.status(handle)
   assert.equal(live.running, true)
   assert.equal('lastTurnEnd' in live, false, 'a running session reports no end, not even an old one')
+  host.settle(handle.sessionId)
+  assert.equal((await runtime.status(handle)).turnEndAmbiguous, true, 'two turns above the floor')
+  assert.equal('turnEndAmbiguous' in (await runtime.status(adopted)), false, 'a handle without a floor binds no turn')
 
   // A runtime that reports an end on a running session, or one at the floor,
   // fails the kit's `turn end` check.
@@ -327,4 +344,68 @@ test('the SDK fake and the conformance kit speak the turn end', async () => {
   })
   const turn = report.results.find(result => result.name === 'turn end')
   assert.equal(turn.status, 'failed', JSON.stringify(turn))
+})
+
+test('the end of a run is the first turn above its floor, and a second turn makes it ambiguous', async () => {
+  const own = [turnStart(3), turnEnd(3, { kind: 'completed' })]
+  assert.deepEqual(controller.runTurnEndOf(own, 2), { end: { turn: 3, kind: 'completed' }, ambiguous: false })
+  // A later prompt from another surface ends in error: the run's own end is not overwritten by it,
+  // and the answer is ambiguous because nothing says which turn the run's prompt opened.
+  const later = [...own, turnStart(4), turnEnd(4, { kind: 'error', error: { code: 'E', message: 'm' } })]
+  assert.deepEqual(controller.runTurnEndOf(later, 2), { end: { turn: 3, kind: 'completed' }, ambiguous: true })
+  assert.deepEqual(controller.runTurnEndOf([...own, turnStart(4)], 2).ambiguous, true, 'an opened later turn counts too')
+  assert.deepEqual(controller.runTurnEndOf([turnStart(2), turnEnd(2, { kind: 'completed' })], 2), { ambiguous: false })
+
+  const host = fakeDsh({ log: [turnStart(2), turnEnd(2, { kind: 'completed' })] })
+  const runtime = new controller.DshAgentRuntime(host.api)
+  const handle = await runtime.start({ runId: 'run-two-turns', workspacePath: '/w', prompt: 'work' })
+  host.log.push(...later)
+  host.state.running = false
+  const status = await runtime.status(handle)
+  assert.deepEqual(status.lastTurnEnd, { turn: 3, kind: 'completed' })
+  assert.equal(status.turnEndAmbiguous, true)
+})
+
+test('the floor is read before the scope is applied, and the session is bound before either', async () => {
+  const host = fakeDsh()
+  const order = []
+  const inspect = host.api.controller.inspect
+  host.api.controller.inspect = async (...args) => { order.push('inspect'); return inspect(...args) }
+  const selectModel = host.api.controller.selectModel
+  host.api.controller.selectModel = async (...args) => { order.push('scope'); return selectModel(...args) }
+  const prompt = host.api.controller.prompt
+  host.api.controller.prompt = async (...args) => { order.push('prompt'); return prompt(...args) }
+  const runtime = new controller.DshAgentRuntime(host.api)
+  await runtime.start(
+    { runId: 'run-order', workspacePath: '/w', prompt: 'work', scope: { agentPreset: 'worker', model: { provider: 'p', model: 'm' } } },
+    { beforePrompt: () => { order.push('bind') } },
+  ).catch(() => {})
+  assert.deepEqual(order.slice(0, 2), ['inspect', 'bind'], 'a turn the scope opens is above the floor and already guarded')
+})
+
+test('an adoption the owner could not answer leaves the end unknown; an unknown session fails', async () => {
+  const saved = new Map()
+  const checkpoints = {
+    load: runId => saved.get(runId),
+    save: (runId, checkpoint) => { saved.set(runId, structuredClone(checkpoint)) },
+  }
+  let resumeError
+  const runtime = {
+    ...scriptedRuntime({ turnFloor: 0 }, { turn: 1, kind: 'completed' }),
+    async resume() { throw resumeError },
+  }
+  const first = controller.createAttemptRunPort({ runtime, clock: new adapterTesting.FakeClock(0), checkpoints })
+  await first.run(runRequest(), meta())
+  const request = { runId: contracts.attemptRunId('attempt-turn-1'), attemptId: 'attempt-turn-1', sessionId: 'session-1', scope: { agentPreset: 'worker' } }
+
+  resumeError = new adapterSdk.AdapterError('unavailable', 'the roster could not be read')
+  const unreadable = await controller.createAttemptRunPort({ runtime, clock: new adapterTesting.FakeClock(0), checkpoints })
+    .resume(request, meta())
+  assert.equal(contracts.isAttemptRunStateUnknown(unreadable.value), true, 'the live turn may still hold the slot')
+  assert.match(unreadable.value.reason, /could not be adopted/)
+
+  resumeError = new adapterSdk.AdapterError('invalid-ref', 'no such session')
+  const gone = await controller.createAttemptRunPort({ runtime, clock: new adapterTesting.FakeClock(0), checkpoints })
+    .resume(request, meta())
+  assert.equal(gone.value.outcome, 'failed', 'a session the owner does not know runs nothing')
 })

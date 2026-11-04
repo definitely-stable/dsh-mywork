@@ -448,6 +448,8 @@ export {
   DshSessionAdapter,
   DshSessionRefusal,
   lastTurnEndOf,
+  runTurnEndOf,
+  type RunTurnEnd,
   mountDshRuntime,
   resolveDshAgentLiveness,
   sessionTurnFloor,

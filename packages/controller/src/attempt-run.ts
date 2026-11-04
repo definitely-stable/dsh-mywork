@@ -79,7 +79,7 @@ import type {
   SessionId,
 } from '@dsh-mywork/contracts'
 import { isDeepStrictEqual } from 'node:util'
-import { ATTEMPT_RUN_STATE_UNKNOWN, HARNESS_POLICIES, isAgentTurnEndKind } from '@dsh-mywork/contracts'
+import { AGENT_TURN_END_DETAIL_MAX_LENGTH, ATTEMPT_RUN_STATE_UNKNOWN, HARNESS_POLICIES, isAgentTurnEndKind } from '@dsh-mywork/contracts'
 import { MyWorkError, fail, ok, systemClock } from '@dsh-mywork/core'
 import { evidenceIdentifier, getArtifact, putArtifact } from '@dsh-mywork/evidence'
 import type { MyWorkStore } from '@dsh-mywork/storage'
@@ -273,6 +273,12 @@ function callOptions(signal: AbortSignal | undefined): AgentCallOptions | undefi
   return signal === undefined ? undefined : { signal }
 }
 
+/** A turn end detail as the contract allows it: a short identifier, never a message. */
+function isTurnEndDetail(detail: unknown): boolean {
+  return typeof detail === 'string' && detail !== '' && detail.length <= AGENT_TURN_END_DETAIL_MAX_LENGTH
+    && /^[A-Za-z0-9._:/-]+$/.test(detail)
+}
+
 /** Why a run ended as `cancelled` when the caller aborted it. */
 function cancelledReason(runId: string): string {
   return `dsh-mywork: the caller cancelled run "${runId}"`
@@ -405,10 +411,18 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
     if (typeof floor !== 'number' || !Number.isSafeInteger(floor) || floor < 0) {
       return unknown('its handle records no turn floor, so no turn end can be bound to it')
     }
+    if (observed.turnEndAmbiguous === true) {
+      return unknown(`more than one turn was opened above its floor (turn ${floor}), so the end cannot be told to be the run's`)
+    }
     const end = observed.lastTurnEnd
     if (end === undefined) return unknown('the owner reported no turn end')
     if (typeof end.turn !== 'number' || !Number.isSafeInteger(end.turn) || !isAgentTurnEndKind(end.kind)) {
       return unknown('the owner reported a malformed turn end')
+    }
+    // The detail travels into the run's reason and from there into a report:
+    // only a short identifier is accepted, whatever runtime produced it.
+    if (end.detail !== undefined && !isTurnEndDetail(end.detail)) {
+      return unknown('the owner reported a turn end whose detail is not a short code')
     }
     if (end.turn <= floor) {
       return unknown(`its last turn end (turn ${end.turn}) is not above the run's floor (turn ${floor})`)
@@ -588,10 +602,21 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
           callOptions(signal),
         )
       } catch (error) {
-        return ok(
-          faultOf({ runId: request.runId, attemptId: request.attemptId, sessionId: request.sessionId, error, signal }),
-          meta,
-        )
+        // Only a caller's cancellation or an owner that does not know the session
+        // at all says something final; any other failure leaves a turn that may
+        // still run, and settling it would free a slot that turn holds.
+        if (aborted(signal) || codeOf(error) === 'SESSION_NOT_FOUND') {
+          return ok(
+            faultOf({ runId: request.runId, attemptId: request.attemptId, sessionId: request.sessionId, error, signal }),
+            meta,
+          )
+        }
+        return ok(unknownOf({
+          runId: request.runId,
+          attemptId: request.attemptId,
+          sessionId: request.sessionId,
+          reason: `dsh-mywork: run "${request.runId}" could not be adopted, so whether its turn still runs is unknown: ${describe(error)}`,
+        }), meta)
       }
       const handle = withFloor(adopted, placed.handle)
       known.set(handle.runId, { ...placed, handle })

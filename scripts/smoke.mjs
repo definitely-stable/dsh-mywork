@@ -356,7 +356,10 @@ await step('FakeAgentRuntime records runs and fails like the port contract', asy
   // The adoption carries no floor of its own: the floor belongs to the start
   // that admitted the prompt, and the attempt-run port keeps it from there.
   assert.deepEqual(resumed, { runId: handle.runId, sessionId: handle.sessionId })
-  assert.equal((await restarted.status(resumed)).running, true)
+  // Adoption opens no turn: the stopped run stays stopped and keeps its end.
+  assert.deepEqual(await restarted.status(resumed), {
+    runId: 'run-1', sessionId: 'session-fake-1', running: false, lastTurnEnd: { turn: 1, kind: 'aborted' },
+  })
 })
 
 await step('adapter manifests validate before registration', () => {

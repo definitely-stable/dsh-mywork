@@ -223,6 +223,10 @@ export class FakeAgentHost {
 
   /**
    * Adopt an existing session for a resumed run.
+   *
+   * Adoption re-attaches to the session as it is, like the platform does: it
+   * opens no turn, so a session whose turn already ended stays stopped and
+   * still reports that end.
    * @param request - run identity, real session identity, and scope.
    * @throws {AdapterError} `invalid-ref` when the owner does not know the session.
    */
@@ -231,7 +235,6 @@ export class FakeAgentHost {
     if (run === undefined) {
       throw new AdapterError('invalid-ref', `dsh-mywork: session "${request.sessionId}" is unknown to the owner`)
     }
-    run.running = true
     return run
   }
 
@@ -286,6 +289,7 @@ export class FakeAgentHost {
     if (run !== undefined) {
       run.turns += 1
       run.turnOpen = true
+      run.running = true
     }
     this.emit(sessionId, 'turn/start', 1)
   }
@@ -392,9 +396,9 @@ export class FakeAgentRuntime implements AgentRuntimePort {
   async start(request: AgentStartRequest, options: AgentStartOptions = {}): Promise<AgentRuntimeHandle> {
     refuseIfAborted(options.signal, `starting run "${request.runId}"`)
     const run = this.#host.open(request)
-    this.#host.assertScope(run.sessionId, request.scope)
     const turnFloor = run.turns
     await options.beforePrompt?.({ sessionId: run.sessionId })
+    this.#host.assertScope(run.sessionId, request.scope)
     this.#host.admit(run.sessionId)
     return { ...handleOf(run), turnFloor }
   }
@@ -425,11 +429,15 @@ export class FakeAgentRuntime implements AgentRuntimePort {
   async status(handle: AgentRuntimeHandle, options: AgentCallOptions = {}): Promise<AgentRuntimeStatus> {
     refuseIfAborted(options.signal, `reading run "${handle.runId}"`)
     const run = this.#require(handle)
+    const floor = handle.turnFloor
+    // More than one turn above the handle's floor: the end cannot be told to be the run's.
+    const ambiguous = !run.running && typeof floor === 'number' && run.turns - floor > 1
     return {
       runId: handle.runId,
       sessionId: run.sessionId,
       running: run.running,
       ...(run.running || run.lastTurnEnd === undefined ? {} : { lastTurnEnd: run.lastTurnEnd }),
+      ...(ambiguous ? { turnEndAmbiguous: true as const } : {}),
     }
   }
 

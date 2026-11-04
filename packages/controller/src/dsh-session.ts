@@ -389,12 +389,51 @@ export function lastTurnEndOf(events: readonly InspectedEvent[]): AgentTurnEnd |
     const turn = turnOf(event)
     if (turn !== undefined && (last === undefined || turn >= last.turn)) last = { turn, event }
   }
-  if (last === undefined) return undefined
-  const reason = last.event.data?.['reason'] as Readonly<Record<string, unknown>> | undefined
+  return last === undefined ? undefined : turnEndOf(last.turn, last.event)
+}
+
+/** What a session log says about the turn a run opened above its floor. */
+export interface RunTurnEnd {
+  /** The first turn that ended above the floor, in MyWork's vocabulary. */
+  readonly end?: AgentTurnEnd
+  /** More than one turn was opened above the floor, so the end may not be the run's. */
+  readonly ambiguous: boolean
+}
+
+/**
+ * The end of the first turn above a run's floor, and whether any other turn
+ * was opened above that floor.
+ *
+ * The run's prompt opens (or steers into) exactly one turn above the floor. A
+ * second turn there is a prompt from another surface: whether it ran before or
+ * after the run's own cannot be told from turn numbers, so the answer is
+ * ambiguous rather than "the latest".
+ * @param events - the session log, as `inspect` returned it.
+ * @param floor - the run's turn floor.
+ */
+export function runTurnEndOf(events: readonly InspectedEvent[], floor: number): RunTurnEnd {
+  const opened = new Set<number>()
+  let first: { readonly turn: number; readonly event: InspectedEvent } | undefined
+  for (const event of events) {
+    if (event.type !== 'turn/start' && event.type !== 'turn/end') continue
+    const turn = turnOf(event)
+    if (turn === undefined || turn <= floor) continue
+    opened.add(turn)
+    if (event.type === 'turn/end' && (first === undefined || turn < first.turn)) first = { turn, event }
+  }
+  return Object.freeze({
+    ...(first === undefined ? {} : { end: turnEndOf(first.turn, first.event) }),
+    ambiguous: opened.size > 1,
+  })
+}
+
+/** One `turn/end` event in MyWork's closed vocabulary. */
+function turnEndOf(turn: number, event: InspectedEvent): AgentTurnEnd {
+  const reason = event.data?.['reason'] as Readonly<Record<string, unknown>> | undefined
   const raw = reason !== null && typeof reason === 'object' ? reason['kind'] : undefined
   if (!isAgentTurnEndKind(raw) || raw === 'unknown') {
     const detail = shortCode(raw) ?? 'missing-reason'
-    return Object.freeze({ turn: last.turn, kind: 'unknown', detail })
+    return Object.freeze({ turn: turn, kind: 'unknown', detail })
   }
   let detail: string | undefined
   if (raw === 'error') {
@@ -404,7 +443,7 @@ export function lastTurnEndOf(events: readonly InspectedEvent[]): AgentTurnEnd |
     const cause = reason?.['reason'] as Readonly<Record<string, unknown>> | undefined
     detail = shortCode(cause !== null && typeof cause === 'object' ? cause['kind'] : undefined)
   }
-  return Object.freeze({ turn: last.turn, kind: raw, ...(detail === undefined ? {} : { detail }) })
+  return Object.freeze({ turn: turn, kind: raw, ...(detail === undefined ? {} : { detail }) })
 }
 
 /** Prefix every prompt identity this binding derives or mints carries. */
@@ -706,8 +745,9 @@ export class DshAgentRuntime implements AgentRuntimePort {
       },
       options,
     )
-    const route = await this.#assertScope(session.sessionId, request.scope, options.signal)
-    // The floor is read before the prompt: every turn end above it is this run's.
+    // The floor is read before anything of this run can open a turn — applying
+    // the scope may already open the turn the prompt then steers into — so the
+    // run's turn is the one above it.
     let turnFloor: number
     try {
       turnFloor = sessionTurnFloor((await this.#api.controller.inspect(session.sessionId, options.signal)).events)
@@ -716,8 +756,10 @@ export class DshAgentRuntime implements AgentRuntimePort {
       if (error instanceof AdapterError) throw error
       throw mapDshFailure(error, `reading the turn floor of run "${request.runId}"`)
     }
-    // The caller binds the session before the first model request can exist.
+    // The caller binds the session before the first model request can exist,
+    // which may come from a turn the scope opens.
     await options.beforePrompt?.({ sessionId: session.sessionId })
+    const route = await this.#assertScope(session.sessionId, request.scope, options.signal)
     refuseIfAborted(options.signal, `starting run "${request.runId}"`)
     await this.#prompt(session.sessionId, request.runId, request.prompt, options.signal)
     return {
@@ -782,14 +824,24 @@ export class DshAgentRuntime implements AgentRuntimePort {
       // Read status after the inbox: consuming queued input may have started the driver since the roster read.
       const running = found.running || pending === true || agent?.status === 'running'
       let lastTurnEnd: AgentTurnEnd | undefined
+      let ambiguous = false
       if (!running) {
         // How the turn ended is read from the log; a log that cannot be read
         // leaves it unobserved, and the caller must not read that as completed.
         try {
-          lastTurnEnd = lastTurnEndOf((await this.#api.controller.inspect(handle.sessionId, options.signal)).events)
+          const events = (await this.#api.controller.inspect(handle.sessionId, options.signal)).events
+          const floor = handle.turnFloor
+          if (typeof floor === 'number' && Number.isSafeInteger(floor) && floor >= 0) {
+            const reading = runTurnEndOf(events, floor)
+            lastTurnEnd = reading.end
+            ambiguous = reading.ambiguous
+          } else {
+            lastTurnEnd = lastTurnEndOf(events)
+          }
         } catch {
           if (options.signal?.aborted === true) throw cancelled(`reading run "${handle.runId}"`)
           lastTurnEnd = undefined
+          ambiguous = false
         }
       }
       return {
@@ -797,6 +849,7 @@ export class DshAgentRuntime implements AgentRuntimePort {
         sessionId: found.sessionId,
         running,
         ...(lastTurnEnd === undefined ? {} : { lastTurnEnd }),
+        ...(ambiguous ? { turnEndAmbiguous: true as const } : {}),
       }
     } catch (error) {
       if (options.signal?.aborted === true) throw cancelled(`reading run "${handle.runId}"`)

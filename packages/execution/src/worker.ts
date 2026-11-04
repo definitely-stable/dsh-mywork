@@ -65,7 +65,14 @@ import type {
   WorktreeRegistration,
   WorkspaceId,
 } from '@dsh-mywork/contracts'
-import { attemptRunId, GIT_SHA_LENGTH, isAttemptRunStateUnknown, MYWORK_ERROR_CODES, resolveWorktreeRefusal } from '@dsh-mywork/contracts'
+import {
+  ATTEMPT_RUN_STATE_UNKNOWN,
+  attemptRunId,
+  GIT_SHA_LENGTH,
+  isAttemptRunStateUnknown,
+  MYWORK_ERROR_CODES,
+  resolveWorktreeRefusal,
+} from '@dsh-mywork/contracts'
 import { fail, MyWorkError, ok } from '@dsh-mywork/core'
 import type { ArtifactStore } from '@dsh-mywork/evidence'
 import type { MyWorkStore } from '@dsh-mywork/storage'
@@ -1492,6 +1499,20 @@ export function createWorker(deps: WorkerDeps): Worker {
   ): Promise<{ readonly ran: Result<AttemptRunAnswer>; readonly payload: ContextPayloadRecord }> {
     const status = await call('runtime.status', meta, () => runtime.status(runId, meta, callOptions(options)))
     if (!status.ok) {
+      // An owner that could not answer has not said the run is gone: its turn
+      // may still hold the slot, so the attempt is left live instead of settled.
+      if (status.error.code === 'ADAPTER_UNAVAILABLE') {
+        return {
+          ran: ok(Object.freeze({
+            runId,
+            attemptId: attempt.id,
+            report: ATTEMPT_RUN_STATE_UNKNOWN,
+            artifactRefs: Object.freeze([]),
+            reason: `the run's status could not be read while resuming it: ${status.error.message}`,
+          }), meta),
+          payload: payloadRecord(context.frozen, context.rendered),
+        }
+      }
       return { ran: fail(status.error, meta), payload: payloadRecord(context.frozen, context.rendered) }
     }
     const sessionId = status.value.sessionId

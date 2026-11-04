@@ -107,9 +107,9 @@ export interface AgentCallOptions {
 /** Controls for one {@link AgentRuntimePort.start}. */
 export interface AgentStartOptions extends AgentCallOptions {
   /**
-   * Called once the session exists and before its prompt is admitted, so the
-   * caller can bind the session to its own records while no model request of
-   * the run has been made yet. A throw refuses the start: the prompt is never
+   * Called once the session exists, before its scope is applied and before its
+   * prompt is admitted, so the caller can bind the session to its own records
+   * while no model request of the run can have been made yet. A throw refuses the start: the prompt is never
    * admitted, and the start fails with what was thrown.
    */
   readonly beforePrompt?: (session: { readonly sessionId: SessionId }) => void | Promise<void>
@@ -220,11 +220,19 @@ export interface AgentRuntimeStatus {
    */
   readonly running: boolean
   /**
-   * The last turn of the session that ended, reported only when `running` is
-   * false. Absent when the owner recorded none or the runtime could not read
+   * The end of the run's turn, reported only when `running` is false: for a
+   * handle with a {@link AgentRuntimeHandle.turnFloor}, the first turn that
+   * ended above that floor; for one without, the last turn of the session that
+   * ended. Absent when the owner recorded none or the runtime could not read
    * it: absence means "not observed", never "completed".
    */
   readonly lastTurnEnd?: AgentTurnEnd
+  /**
+   * Present when more than one turn was opened above the handle's floor: a
+   * prompt from another surface ran in the same session before or after the
+   * run's own, so the reported end cannot be told to be the run's.
+   */
+  readonly turnEndAmbiguous?: true
 }
 
 /**
