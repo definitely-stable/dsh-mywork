@@ -106,6 +106,19 @@ export interface AttemptRunPortOptions {
   readonly clock?: ClockPort
   /** Durable started handles; a configured store must save successfully before observation begins. */
   readonly checkpoints?: AttemptRunCheckpointStore
+  /**
+   * Book of the sessions MyWork attempts run in (T05-C). When present, a started
+   * session is registered to its attempt before its prompt is admitted, so the
+   * per-request budget guard sees the run's first model request; a registration
+   * that fails refuses the start before any request is made.
+   */
+  readonly sessions?: AttemptRunSessionBook
+}
+
+/** Where a started session is bound to the attempt it runs. */
+export interface AttemptRunSessionBook {
+  /** Bind the session to the attempt; throws when it cannot be bound. */
+  register(sessionId: SessionId, attemptId: AttemptId): void | Promise<void>
 }
 
 /**
@@ -511,7 +524,13 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
               prompt: request.prompt,
               scope: request.scope,
             },
-            callOptions(signal),
+            {
+              ...callOptions(signal),
+              ...(options.sessions === undefined ? {} : {
+                beforePrompt: (session: { readonly sessionId: SessionId }) =>
+                  options.sessions!.register(session.sessionId, request.attemptId),
+              }),
+            },
           )
         } catch (error) {
           return ok(faultOf({ runId: request.runId, attemptId: request.attemptId, error, signal }), meta)

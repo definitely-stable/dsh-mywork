@@ -210,6 +210,7 @@ import {
   CONFIG_LAYER_SCHEMA_NAME,
   createConfigLayerMigration,
 } from './config-layer-schema.ts'
+import { MODEL_REQUEST_ALLOCATION_KEY, MODEL_REQUEST_SCHEMA_NAME, createModelRequestMigration } from './model-request.ts'
 import { createAttemptContextResolver, type AttemptContextResolver } from './attempt-context-resolver.ts'
 import {
   TEAM_STATE_ALLOCATION_KEY,
@@ -376,11 +377,17 @@ const ALLOCATED_MIGRATIONS: readonly {
     journalName: TEAM_DECLARATION_SCHEMA_NAME,
     create: (version: number) => createTeamDeclarationMigration(version),
   }),
-  // The revisioned configuration layer documents (T05-A). Newest, so last.
+  // The revisioned configuration layer documents (T05-A).
   Object.freeze({
     key: CONFIG_LAYER_ALLOCATION_KEY,
     journalName: CONFIG_LAYER_SCHEMA_NAME,
     create: (version: number) => createConfigLayerMigration(version),
+  }),
+  // The per-request §30 book of MyWork sessions (T05-C). Newest, so last.
+  Object.freeze({
+    key: MODEL_REQUEST_ALLOCATION_KEY,
+    journalName: MODEL_REQUEST_SCHEMA_NAME,
+    create: (version: number) => createModelRequestMigration(version),
   }),
 ])
 

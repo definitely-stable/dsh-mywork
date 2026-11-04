@@ -7,6 +7,7 @@
 
 import type {
   AgentCallOptions,
+  AgentStartOptions,
   AgentEventOptions,
   AgentModelSelection,
   AgentResumeRequest,
@@ -388,11 +389,12 @@ export class FakeAgentRuntime implements AgentRuntimePort {
    * @param options - caller-owned cancellation.
    * @throws {AdapterError} `cancelled` for an aborted call, `conflict` for a duplicate run id.
    */
-  async start(request: AgentStartRequest, options: AgentCallOptions = {}): Promise<AgentRuntimeHandle> {
+  async start(request: AgentStartRequest, options: AgentStartOptions = {}): Promise<AgentRuntimeHandle> {
     refuseIfAborted(options.signal, `starting run "${request.runId}"`)
     const run = this.#host.open(request)
     this.#host.assertScope(run.sessionId, request.scope)
     const turnFloor = run.turns
+    await options.beforePrompt?.({ sessionId: run.sessionId })
     this.#host.admit(run.sessionId)
     return { ...handleOf(run), turnFloor }
   }

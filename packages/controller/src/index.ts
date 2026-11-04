@@ -39,6 +39,7 @@ import {
   controllerInfo,
   controllerUptimeMs,
   initialControllerState,
+  knownAmount,
   mountController,
   mountDiagnostic,
   resolveControllerConfig,
@@ -60,7 +61,14 @@ import { createProductionIsolation, readAttemptIsolationConfig } from './attempt
 import { createAttemptContextPort } from './attempt-context.ts'
 import { resolvedTokenMeter } from './budget-meter.ts'
 import { createProductionReviewEvidence } from './review-evidence.ts'
-import { createAttemptRunCheckpointStore, createAttemptRunPort, type AttemptRunCheckpointStore } from './attempt-run.ts'
+import {
+  createAttemptRunCheckpointStore,
+  createAttemptRunPort,
+  type AttemptRunCheckpointStore,
+  type AttemptRunSessionBook,
+} from './attempt-run.ts'
+import { createModelRequestLedger, mountModelRequestGuard, type ModelRequestHost } from './model-request.ts'
+import { createTeamStateStore } from './team-state.ts'
 import { createMyWorkApplication } from './app.ts'
 import { createBoardCommandService, type BoardCommandService } from './board-commands.ts'
 import { BOARD_FRESH_MS, BOARD_READ_TIMEOUT_MS, BOARD_TIMER_MAX_MS, createBoardReadService, isTimerBudget } from './board-read.ts'
@@ -380,7 +388,27 @@ export {
   type AttemptRunCheckpoint,
   type AttemptRunCheckpointStore,
   type AttemptRunPortOptions,
+  type AttemptRunSessionBook,
 } from './attempt-run.ts'
+/** The per-request §30 guard of MyWork sessions (T05-C). */
+export {
+  MODEL_REQUEST_ALLOCATION_KEY,
+  MODEL_REQUEST_SCHEMA_NAME,
+  MODEL_REQUEST_TABLE,
+  MODEL_SESSION_TABLE,
+  createModelRequestLedger,
+  createModelRequestMigration,
+  modelRequestKey,
+  mountModelRequestGuard,
+  type ModelRequestEstimate,
+  type ModelRequestHost,
+  type ModelRequestLedger,
+  type ModelRequestLedgerDeps,
+  type ModelRequestMountDeps,
+  type ModelRequestStep,
+  type ModelRequestVerdict,
+  type ModelUsageSettlement,
+} from './model-request.ts'
 /** The production frozen-context port of one attempt (§21.7). */
 export {
   CONTEXT_DECISION_PIN_LIMIT,
@@ -738,7 +766,12 @@ export function attemptRuntimeEnabled(config?: Config): boolean {
  * @param clock - the time source of this mount.
  * @returns the attempt runtime port.
  */
-export function liveAttemptRuntime(adapters: MyWorkAdapters<undefined>, clock: ClockPort, checkpoints?: AttemptRunCheckpointStore): AttemptRunPort {
+export function liveAttemptRuntime(
+  adapters: MyWorkAdapters<undefined>,
+  clock: ClockPort,
+  checkpoints?: AttemptRunCheckpointStore,
+  sessions?: AttemptRunSessionBook,
+): AttemptRunPort {
   const runtime = new Proxy({} as AgentRuntimePort, {
     get(_target, property) {
       return async (...args: unknown[]): Promise<unknown> => {
@@ -753,7 +786,12 @@ export function liveAttemptRuntime(adapters: MyWorkAdapters<undefined>, clock: C
       }
     },
   })
-  return createAttemptRunPort({ runtime, clock, ...(checkpoints === undefined ? {} : { checkpoints }) })
+  return createAttemptRunPort({
+    runtime,
+    clock,
+    ...(checkpoints === undefined ? {} : { checkpoints }),
+    ...(sessions === undefined ? {} : { sessions }),
+  })
 }
 
 /**
@@ -793,8 +831,20 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   const isolation = declaredIsolation === undefined
     ? undefined
     : createProductionIsolation({ config: declaredIsolation, myworkRoot: layout.root, store: () => app.store })
+  // T05-C: every model step of a MyWork session passes the §30 limits of its
+  // workspace before the provider sees it. The book lives in the controller
+  // store; the limits are the declared ones, read on each step.
+  const modelRequests = createModelRequestLedger({
+    store: () => app.store,
+    clock,
+    limits: workspaceId => {
+      const store = app.store
+      if (store === undefined) return undefined
+      return createTeamStateStore(store).workspaces().find(workspace => workspace.workspaceId === workspaceId)?.budget
+    },
+  })
   const liveRun = attemptRuntimeEnabled(config)
-    ? liveAttemptRuntime(adapters, clock, createAttemptRunCheckpointStore(() => app.store, clock))
+    ? liveAttemptRuntime(adapters, clock, createAttemptRunCheckpointStore(() => app.store, clock), modelRequests)
     : undefined
   // §21.7 (T05-A C2): the context of a live attempt is measured against its own
   // workspace's declared layers and the route of the blueprint it froze, both
@@ -893,6 +943,12 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     'mywork controller shutdown',
   )
   mountBoardRoutes(ctx, board, commands)
+  const meter = resolvedTokenMeter(() => ctx.get('tokenMeter'))
+  mountModelRequestGuard(ctx as unknown as ModelRequestHost, modelRequests, {
+    estimate: session => knownAmount(meter.measure(session).totalTokens),
+    sessionById: id => (ctx as unknown as { readonly sessions?: { get?(id: string): unknown } }).sessions?.get?.(id),
+    warn: message => ctx.logger?.warn?.(message),
+  })
   // §29/§36: the DSH LLM registry becomes a port the policy can negotiate, and it
   // is registered **before** the application starts: §16.1 observes the catalog
   // before arming the scheduler, so a registry mounted afterwards would leave the

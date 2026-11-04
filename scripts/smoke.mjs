@@ -181,12 +181,12 @@ await step('the state database carries the canonical schema', async () => {
   const versions = migrations.map(migration => migration.version)
   assert.equal(
     migrations.length,
-    controller.MYWORK_DATABASE_MIGRATIONS.length + 14,
-    'the root carries the canonical base plus background, retention, review, team-state, instance-binding, attempt-worktree, integration-operation, board-projection, human-decision, memory-records, the two waiting-human migrations, team-declaration and config-layer',
+    controller.MYWORK_DATABASE_MIGRATIONS.length + 15,
+    'the root carries the canonical base plus background, retention, review, team-state, instance-binding, attempt-worktree, integration-operation, board-projection, human-decision, memory-records, the two waiting-human migrations, team-declaration, config-layer and model-request',
   )
   assert.deepEqual(
-    migrations.slice(-14).map(migration => migration.name),
-    ['background-job', 'artifact-retention', 'review-claim', 'team-state', 'instance-binding', 'attempt-worktree', 'integration-operation', 'board-projection', 'human-decision', 'memory-records', 'attempt-waiting-human', 'runtime-binding-waiting-human', 'team-declaration', 'config-layer'],
+    migrations.slice(-15).map(migration => migration.name),
+    ['background-job', 'artifact-retention', 'review-claim', 'team-state', 'instance-binding', 'attempt-worktree', 'integration-operation', 'board-projection', 'human-decision', 'memory-records', 'attempt-waiting-human', 'runtime-binding-waiting-human', 'team-declaration', 'config-layer', 'model-request'],
   )
 
   const store = await storage.openStore({ path: stateDatabase, migrations })

@@ -104,6 +104,17 @@ export interface AgentCallOptions {
   readonly signal?: AbortSignal
 }
 
+/** Controls for one {@link AgentRuntimePort.start}. */
+export interface AgentStartOptions extends AgentCallOptions {
+  /**
+   * Called once the session exists and before its prompt is admitted, so the
+   * caller can bind the session to its own records while no model request of
+   * the run has been made yet. A throw refuses the start: the prompt is never
+   * admitted, and the start fails with what was thrown.
+   */
+  readonly beforePrompt?: (session: { readonly sessionId: SessionId }) => void | Promise<void>
+}
+
 /** Controls for one event read. */
 export interface AgentEventOptions extends AgentCallOptions {
   /** Upper bound on the events one page returns. */
@@ -307,7 +318,7 @@ export interface AgentRuntimePort {
    * @param options - caller-owned cancellation.
    * @returns a handle for {@link status}, {@link stop}, and {@link events}.
    */
-  start(request: AgentStartRequest, options?: AgentCallOptions): Promise<AgentRuntimeHandle>
+  start(request: AgentStartRequest, options?: AgentStartOptions): Promise<AgentRuntimeHandle>
   /**
    * Adopt the session a previous run used and re-assert its scope.
    * @param request - run identity, real session identity, and scope to re-assert.

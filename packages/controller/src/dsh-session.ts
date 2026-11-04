@@ -55,6 +55,7 @@ import {
   SESSION_REFUSAL_CODES,
   isAgentTurnEndKind,
   type AgentCallOptions,
+  type AgentStartOptions,
   type AgentEventOptions,
   type AgentModelSelection,
   type AgentResumeRequest,
@@ -696,7 +697,7 @@ export class DshAgentRuntime implements AgentRuntimePort {
    * @throws {AdapterError} `cancelled` for an aborted call, `conflict` for a
    *   duplicate session, `unavailable` when a scope cannot be applied at all.
    */
-  async start(request: AgentStartRequest, options: AgentCallOptions = {}): Promise<AgentRuntimeHandle> {
+  async start(request: AgentStartRequest, options: AgentStartOptions = {}): Promise<AgentRuntimeHandle> {
     refuseIfAborted(options.signal, `starting run "${request.runId}"`)
     const session = await this.#sessions.create(
       {
@@ -715,6 +716,8 @@ export class DshAgentRuntime implements AgentRuntimePort {
       if (error instanceof AdapterError) throw error
       throw mapDshFailure(error, `reading the turn floor of run "${request.runId}"`)
     }
+    // The caller binds the session before the first model request can exist.
+    await options.beforePrompt?.({ sessionId: session.sessionId })
     refuseIfAborted(options.signal, `starting run "${request.runId}"`)
     await this.#prompt(session.sessionId, request.runId, request.prompt, options.signal)
     return {
