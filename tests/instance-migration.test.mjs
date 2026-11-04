@@ -426,7 +426,7 @@ test('an already-deployed database gains the table by migration instead of being
       assert.equal(journal[0].version, bindingVersion, 'at the number the allocator handed out, under the schema name')
       assert.equal(after.migrations.length, full.length, 'and the upgrade added rows, not a rebuilt journal')
       assert.deepEqual(
-        after.migrations.slice(0, -13).map(row => `${row.name}@${row.version}`),
+        after.migrations.slice(0, deployedJournal.length).map(row => `${row.name}@${row.version}`),
         deployedJournal,
         'every migration the deployment had recorded survives the upgrade unchanged',
       )

@@ -1,29 +1,13 @@
 /**
- * Runner canon: the root scripts and CI enter the workspace the same way
- * (R-06, design §D7, FREEZE-reject §2.5).
- *
- * The defect R-06 records is a *nested* bare `pnpm`. The old `check` was
- * `pnpm run typecheck && pnpm run build && …` — a chain that re-entered the
- * package manager instead of calling the steps it names, so a machine on which
- * `pnpm` is not directly resolvable (corepack shims, a frozen global install)
- * failed the gate although every step in it is callable. The canon is one way
- * in, through the launcher the repository already requires: `corepack pnpm -r
- * run …`, and self-contained `node …` for the scripts that take no package
- * manager at all.
- *
- * Everything here is asserted on *parsed values* — the `scripts` object of the
- * root manifest and the scalar `run:` bodies of the workflow — and never on the
- * text of a file. `scripts/*.mjs` and the workflow comments say `pnpm run build`
- * in prose; a text scan would report that as the defect, and prose cannot break
- * a build. A block scalar (`run: |`) is a shell script rather than a step body
- * and is skipped for the same reason.
- *
- * The parse is asserted to be non-empty and to have found the canon, so a
- * matcher that silently stopped matching cannot make this file vacuously green.
+ * Root commands share the workspace lock and use the existing shell-free pnpm
+ * launcher. A fixture runs the seven check phases and proves fail-fast order.
+ * CI still enters through corepack; bare nested pnpm remains forbidden (R-06).
  */
 
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -39,10 +23,10 @@ const rootManifest = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'ut
 const scripts = rootManifest.scripts ?? {}
 const workflowSource = readFileSync(workflowPath, 'utf8')
 
-/** How a root script reaches the package manager inside the workspace. */
+/** How CI enters the package manager. */
 const CANON_PREFIX = 'corepack pnpm -r run '
 
-/** The five scripts R-06 translated; each must still route through pnpm. */
+/** The five package-manager operations covered by the workspace runner. */
 const CANON_SCRIPTS = ['build', 'typecheck', 'check', 'pack:local', 'verify:profile']
 
 /**
@@ -123,23 +107,10 @@ function scalarRuns(source) {
 
 const workflowRuns = scalarRuns(workflowSource)
 
-test('the root scripts parse, and the canon is among them', () => {
-  const values = Object.values(scripts)
-  assert.ok(values.length > 0, 'parsed no root scripts at all')
-
-  // Non-vacuity: the rules below only mean something if the parsed set actually
-  // contains pnpm-naming values and at least one canonical one. A parse that
-  // returned nothing would satisfy "no offenders" without proving anything.
-  const namingPnpm = Object.entries(scripts).filter(([, value]) => /\bpnpm\b/.test(value))
-  assert.ok(namingPnpm.length > 0,
-    'no root script names pnpm; the parse is empty rather than the canon complete')
-  assert.ok(values.some(value => value.startsWith(CANON_PREFIX)),
-    `no root script starts with "${CANON_PREFIX}"`)
-
-  // And the five scripts R-06 fixed must still be among them: dropping one from
-  // the pnpm-naming set would otherwise make the canon rules quieter, not louder.
+test('root workspace commands use one lock and the self-contained runner', () => {
+  const modes = { build: 'build', typecheck: 'typecheck', check: 'check', 'pack:local': 'pack', 'verify:profile': 'verify-profile' }
   for (const name of CANON_SCRIPTS) {
-    assert.ok(namingPnpm.some(([key]) => key === name), `the root script "${name}" no longer names pnpm`)
+    assert.equal(scripts[name], `node scripts/with-build-lock.mjs workspace node scripts/workspace.mjs ${modes[name]}`)
   }
 })
 
@@ -182,25 +153,48 @@ test('every workflow step that names pnpm invokes the same canon', () => {
     `workflow steps invoking a bare pnpm: ${JSON.stringify(offenders, null, 2)}`)
 })
 
-test('the check chain still runs today\u2019s seven steps, in order, each self-contained', () => {
-  const value = scripts.check
-  assert.equal(typeof value, 'string', 'the root manifest has no "check" script')
-
-  // Each segment must resolve to a root script by its value: a step quietly
-  // rewritten to something no script names — or deleted — cannot hide behind a
-  // shorter chain, and the order is compared, not just the membership.
-  const steps = segmentsOf(value).map(segment => {
-    const key = Object.keys(scripts).find(name => scripts[name] === segment)
-    assert.ok(key !== undefined, `check segment names no root script: ${segment}`)
-    return key
-  })
-  assert.deepEqual(steps, CHECK_STEPS, `check steps: ${JSON.stringify(steps)}`)
-
-  // The defect's shape, pinned directly: no step may re-enter the package
-  // manager as `pnpm run <step>`. Every segment is either the workspace canon
-  // or a direct `node` call.
-  for (const segment of segmentsOf(value)) {
-    assert.ok(segment.startsWith('corepack pnpm ') || segment.startsWith('node '),
-      `check segment is not a self-contained call: ${segment}`)
+test('the check runner executes all seven steps in order and stops at a failed step', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mywork-check-chain-'))
+  try {
+    mkdirSync(join(dir, 'scripts/lib'), { recursive: true })
+    copyFileSync(join(repoRoot, 'scripts/workspace.mjs'), join(dir, 'scripts/workspace.mjs'))
+    copyFileSync(join(repoRoot, 'scripts/lib/process.mjs'), join(dir, 'scripts/lib/process.mjs'))
+    const output = join(dir, 'steps.jsonl'), fake = join(dir, 'pnpm.mjs')
+    const record = "import {appendFileSync} from 'node:fs'; const step=STEP; appendFileSync(process.env.CHAIN_LOG,JSON.stringify({step,args:process.argv.slice(2)})+'\\n'); if(process.env.CHAIN_FAIL===step)process.exit(7)"
+    writeFileSync(fake, record.replace('STEP', 'process.argv[process.argv.indexOf("run")+1]'))
+    const files = { 'check-runtime.mjs': 'check:runtime', 'smoke.mjs': 'smoke', 'run-tests.mjs': 'test', 'check-plan-citations.mjs': 'check:plan', 'ledger-sync.mjs': 'check:ledgers', 'pack.mjs': 'pack', 'verify-profile.mjs': 'profile' }
+    for (const [file, step] of Object.entries(files)) writeFileSync(join(dir, 'scripts', file), record.replace('STEP', JSON.stringify(step)))
+    for (const fail of ['', 'smoke']) {
+      writeFileSync(output, '')
+      const result = spawnSync(process.execPath, [join(dir, 'scripts/workspace.mjs'), 'check'], { encoding: 'utf8', env: { ...process.env, npm_execpath: fake, CHAIN_LOG: output, CHAIN_FAIL: fail } })
+      assert.equal(result.status, fail ? 7 : 0, result.stderr)
+      const rows = readFileSync(output, 'utf8').trim().split('\n').map(row => JSON.parse(row))
+      assert.deepEqual(rows.map(row => row.step), fail ? CHECK_STEPS.slice(0, 4) : CHECK_STEPS)
+      for (const row of rows.filter(row => ['build', 'typecheck'].includes(row.step))) {
+        assert.deepEqual(row.args, ['-r', '--workspace-concurrency=1', 'run', row.step])
+      }
+      if (!fail) assert.deepEqual(rows.at(-1).args, ['--strict', '--scope', 'repository-only'])
+    }
+    for (const [mode, args, expectedSteps] of [
+      ['verify-profile', ['--keep', '--dsh-bin', 'C:/tool folder/dsh.exe'], ['build', 'profile']],
+      ['pack', ['--fixture-option'], ['build', 'pack']],
+      ['build', ['--watch'], ['build']],
+      ['typecheck', ['--pretty', 'false'], ['typecheck']],
+      ['test', ['tests/one file.test.mjs'], ['test']],
+      ['check', ['--fixture-option'], CHECK_STEPS],
+    ]) {
+      writeFileSync(output, '')
+      const result = spawnSync(process.execPath, [join(dir, 'scripts/workspace.mjs'), mode, ...args], { encoding: 'utf8', env: { ...process.env, npm_execpath: fake, CHAIN_LOG: output, CHAIN_FAIL: '' } })
+      assert.equal(result.status, 0, result.stderr)
+      const rows = readFileSync(output, 'utf8').trim().split('\n').map(row => JSON.parse(row))
+      assert.deepEqual(rows.map(row => row.step), expectedSteps, mode)
+      const prefix = ['build', 'typecheck'].includes(mode) ? ['-r', '--workspace-concurrency=1', 'run', mode]
+        : mode === 'check' ? ['--strict', '--scope', 'repository-only'] : []
+      assert.deepEqual(rows.at(-1).args, [...prefix, ...args], `${mode} preserves CLI arguments`)
+      if (mode === 'check') assert.deepEqual(rows.find(row => row.step === 'test').args, ['tests/**/*.test.mjs'])
+    }
+  } finally {
+    assert.ok(resolve(dir).startsWith(resolve(tmpdir(), 'mywork-check-chain-')))
+    rmSync(dir, { recursive: true, force: true })
   }
 })

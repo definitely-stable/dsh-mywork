@@ -86,6 +86,7 @@ export interface Dictionary {
   readonly 'move.none': string
   readonly 'move.targets': string
   readonly 'move.needsReason': string
+  readonly 'move.leavesBoard': string
   readonly 'move.order': string
   readonly 'move.up': string
   readonly 'move.down': string
@@ -205,6 +206,7 @@ const en: Words = {
   'move.none': 'This card moves with its run, its review or its own command, not by hand. It can still be reordered.',
   'move.targets': 'Where to',
   'move.needsReason': 'needs a reason',
+  'move.leavesBoard': 'Leaves the board',
   'move.order': 'Order in the lane',
   'move.up': 'Move up',
   'move.down': 'Move down',
@@ -350,6 +352,7 @@ const ru: Words = {
   'move.none': 'Эту карточку двигает её попытка, проверка или отдельная команда, а не перетаскивание. Порядок в полосе менять можно.',
   'move.targets': 'Куда',
   'move.needsReason': 'нужна причина',
+  'move.leavesBoard': 'Убирает с доски',
   'move.order': 'Порядок в полосе',
   'move.up': 'Выше',
   'move.down': 'Ниже',

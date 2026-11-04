@@ -17,11 +17,13 @@
  * @module
  */
 
-import { createElement as h, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
 import type { BoardCard, BoardMoves, BoardSnapshot, BoardZone, EpochMs, RezoneTarget } from '@dsh-mywork/contracts'
 import { BOARD_LANES, LANE_TONES, laneOfState, type BoardLane, type LaneTone } from './board/lanes.ts'
 import { BOARD_INSPECTOR_MIN_WIDTH_PX } from './board/layout.ts'
-import { gapAt, isFinal, laneVerdict, needsReason, stepPoint, type DropVerdict, type LaneSlot } from './board/moves.ts'
+import { createBoardMotion } from './board/motion.ts'
+import { createDragScroll } from './board/drag-scroll.ts'
+import { isFinal, laneVerdict, needsReason, stepPoint, type DropVerdict, type LaneSlot } from './board/moves.ts'
 import type { BoardFeed, FeedLink, FeedState } from './feed.ts'
 import { glyph } from './icons.ts'
 import type { RefusalCode, Translate, WordKey } from './locales.ts'
@@ -162,7 +164,7 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
   const interaction = useSyncExternalStore(moves.subscribe, moves.getState)
   const view = props.useStore(snapshot => snapshot)
   const snapshot = state.snapshot
-  const groups = snapshot === undefined ? [] : groupByLane(snapshot)
+  const groups = useMemo(() => snapshot === undefined ? [] : groupByLane(snapshot), [snapshot])
   const visibleCards = groups.flatMap(group => group.cards)
   const selected = visibleCards.find(card => card.taskId === view.expandedCardId)
   useEffect(() => feed.retain(), [feed])
@@ -434,8 +436,30 @@ function Lanes(props: {
   // The focus is persisted; a value from an older build that names no lane
   // must not hide the whole board.
   const focus = view.focusLane !== null && BOARD_LANES.includes(view.focusLane) ? view.focusLane : null
+  // shortcut: keep cards mounted for focus/drag; virtualize if 2000-card boards become routine.
   const shown = focus === null ? groups : groups.filter(group => group.lane === focus)
   const laneRoot = useRef<HTMLDivElement | null>(null)
+  const motion = useRef<ReturnType<typeof createBoardMotion> | undefined>(undefined)
+  useLayoutEffect(() => {
+    if (laneRoot.current === null) return
+    motion.current ??= createBoardMotion(laneRoot.current)
+    motion.current.update(context.interaction.notice, context.interaction.dragging !== undefined)
+  }, [groups, focus, context.interaction.notice, context.interaction.dragging])
+  useEffect(() => () => motion.current?.dispose(), [])
+  useEffect(() => {
+    const root = laneRoot.current, dragged = context.dragged
+    if (!root || !dragged || typeof requestAnimationFrame !== 'function') return
+    const scrolling = createDragScroll(root, (body, y) => {
+      const section = body?.closest<HTMLElement>('section[data-mw-lane]')
+      const group = groups.find(group => group.lane === section?.getAttribute('data-mw-lane'))
+      if (!section || !group || laneVerdict(dragged, group.lane, context.allowed).kind === 'refused') {
+        context.moves.hoverAt(undefined)
+        return
+      }
+      context.moves.hoverAt(slotOfEvent({ clientY: y, currentTarget: section, preventDefault() {}, stopPropagation() {} }, group.lane, dragged.taskId, group.cards.length))
+    })
+    return () => scrolling.dispose()
+  }, [groups, context.dragged?.taskId, context.allowed])
   return h('div', { className: 'mw-lane-area', 'data-mw-focused': focus === null ? undefined : '' }, h('div', {
     className: 'mw-lanes', ref: laneRoot, id: 'mw-lanes',
     role: 'group',
@@ -473,14 +497,15 @@ interface BoardDragEvent {
 function slotOfEvent(event: BoardDragEvent, lane: BoardLane, draggedId: string, fallback: number): LaneSlot {
   const nodes = event.currentTarget?.querySelectorAll?.('[data-mw-card]')
   if (nodes === undefined || typeof event.clientY !== 'number') return { lane, index: fallback }
-  const middles: number[] = []
-  for (let index = 0; index < nodes.length; index += 1) {
-    const node = nodes[index]
-    if (node === undefined || node.getAttribute('data-mw-card') === draggedId) continue
-    const box = node.getBoundingClientRect()
-    middles.push(box.top + box.height / 2)
+  const cards = Array.from(nodes).filter(node => node.getAttribute('data-mw-card') !== draggedId)
+  let low = 0, high = cards.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    const box = cards[mid]!.getBoundingClientRect()
+    if (box.top + box.height / 2 < event.clientY) low = mid + 1
+    else high = mid
   }
-  return { lane, index: gapAt(middles, event.clientY) }
+  return { lane, index: low }
 }
 
 /** The anchor value a lane or card shows for a verdict. */
@@ -946,7 +971,7 @@ function MoveSheetView(props: {
           className: 'mw-button mw-button-primary',
           disabled: sending || sheet.reason.trim() === '',
           'aria-busy': sending ? 'true' : undefined,
-          onClick: () => moves.confirm(),
+          onClick: (event?: { readonly detail?: number }) => moves.confirm((event?.detail ?? 0) > 0),
         }, sending ? t('move.sending') : t('move.confirm'))),
     )
   } else {
@@ -963,19 +988,19 @@ function MoveSheetView(props: {
           'data-mw-tone': LANE_TONES[laneOfState(state)],
           autoFocus: index === 0,
           disabled: sending,
-          onClick: () => moves.choose(state),
+          onClick: (event?: { readonly detail?: number }) => moves.choose(state, (event?.detail ?? 0) > 0),
         },
         h('span', { className: 'mw-chip-dot', 'aria-hidden': 'true' }),
         h('span', { className: 'mw-target-state' }, t(`state.${state}`)),
-        h('span', { className: 'mw-target-lane' }, t(`lane.${laneOfState(state)}`)),
+        h('span', { className: 'mw-target-lane' }, t(laneOfState(state) === 'closed' ? 'move.leavesBoard' : `lane.${laneOfState(state)}`)),
         needsReason(allowed, state) ? h('span', { className: 'mw-target-note' }, t('move.needsReason')) : null))))
     }
     if (sheet?.menu === true) {
       const up = stepPoint(laneCards, card, -1)
       const down = stepPoint(laneCards, card, 1)
       body.push(h('div', { key: 'order', className: 'mw-sheet-order', role: 'group', 'aria-label': t('move.order') },
-        h('button', { type: 'button', className: 'mw-button', disabled: up === undefined, 'aria-keyshortcuts': 'Alt+ArrowUp', onClick: () => moves.step(card, laneCards, -1) }, t('move.up')),
-        h('button', { type: 'button', className: 'mw-button', disabled: down === undefined, 'aria-keyshortcuts': 'Alt+ArrowDown', onClick: () => moves.step(card, laneCards, 1) }, t('move.down'))))
+        h('button', { type: 'button', className: 'mw-button', disabled: up === undefined, 'aria-keyshortcuts': 'Alt+ArrowUp', onClick: (event?: { readonly detail?: number }) => moves.step(card, laneCards, -1, (event?.detail ?? 0) > 0) }, t('move.up')),
+        h('button', { type: 'button', className: 'mw-button', disabled: down === undefined, 'aria-keyshortcuts': 'Alt+ArrowDown', onClick: (event?: { readonly detail?: number }) => moves.step(card, laneCards, 1, (event?.detail ?? 0) > 0) }, t('move.down'))))
     }
     body.push(h('div', { key: 'actions', className: 'mw-sheet-actions' },
       h('button', { type: 'button', className: 'mw-button', autoFocus: states.length === 0, onClick: () => moves.closeSheet() }, t('move.cancel'))))

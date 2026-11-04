@@ -16,8 +16,8 @@
  *
  * The lock lives in `.tmp/locks/<name>.lock`, is taken with `O_EXCL`, and is
  * released even when the command fails. A lock whose owner died is broken at
- * once, because the file names the owner's pid, and {@link STALE_MS} breaks one
- * whose owner cannot be trusted to release it (a reused id, a hung process).
+ * once, because the file names the owner's pid. An old ownerless lock is also recovered.
+ * A live owner is never evicted by age: a full check may legitimately run longer than a build.
  * @module
  */
 
@@ -32,24 +32,14 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 /** How long to wait for a lock before giving up. */
 const WAIT_MS = 180_000
 
-/**
- * A lock older than this is treated as abandoned.
- *
- * The pid written into the file is the primary detector, and this is the
- * backstop for the case it cannot answer (a reused pid, or a lock written by an
- * older revision of this script that named nobody). It has to be longer than any
- * real build: the full workspace build took 190.9 s and 237.6 s in this stage,
- * and a loaded machine can exceed five minutes — the first revision used
- * 300_000 ms, which a live build could outlast, after which a waiter would break
- * the lock and start a second `clean: true` build over the first one's output.
- */
+/** Recover an ownerless lock after 30 minutes; never evict a known live owner. */
 const STALE_MS = 1_800_000
 
 /** How long one retry sleeps, in milliseconds. */
 const RETRY_MS = 250
 
 const [name, ...command] = process.argv.slice(2)
-if (name === undefined || command.length === 0) {
+if (name === undefined || !/^[a-z0-9][a-z0-9_-]*$/i.test(name) || command.length === 0) {
   process.stderr.write(
     'usage: node scripts/with-build-lock.mjs <lock-name> <command> [args...]\n'
     + 'example: node scripts/with-build-lock.mjs execution node ../../node_modules/tsdown/dist/run.mjs\n',
@@ -86,23 +76,30 @@ function isAlive(pid) {
 }
 
 /**
- * Whether a held lock is abandoned.
- *
- * The pid is the precise answer and the reason a killed build no longer blocks
- * anyone: it is asked first, and a **live** owner keeps the lock. Age is asked
- * in the same breath rather than only when nobody is named, because a pid
- * outlives the meaning it had here — a reused id names a process that has
- * nothing to do with this lock, and a hung owner names one that will never
- * release it — and a lock nobody can break is worse than a build that retries.
- * {@link STALE_MS} is far longer than any real build for exactly that reason. A
- * lock whose owner has not been written yet is protected by its own fresh mtime,
- * so the two questions cannot race into stealing a just-taken lock.
+ * Whether a held lock is abandoned. A known live owner keeps exclusivity,
+ * however long its check takes. Only an ownerless lock falls back to age.
  * @param path - the lock file to judge.
  */
 function abandoned(path) {
-  if (Date.now() - statSync(path).mtimeMs > STALE_MS) return true
   const owner = ownerOf(path)
-  return owner !== undefined && !isAlive(owner)
+  if (owner !== undefined) return !isAlive(owner)
+  return Date.now() - statSync(path).mtimeMs > STALE_MS
+}
+
+/** Serialize stale-owner recovery so a second waiter cannot unlink a new live lock. */
+function recover() {
+  const path = `${lockPath}.reap`
+  let descriptor
+  try { descriptor = openSync(path, 'wx') }
+  catch (error) { if (error.code === 'EEXIST') return; throw error }
+  try {
+    writeSync(descriptor, String(process.pid))
+    if (abandoned(lockPath)) unlinkSync(lockPath)
+  } finally {
+    closeSync(descriptor)
+    unlinkSync(path)
+  }
+  // shortcut: a crash inside this short recovery leaves .reap; remove it after checking no recovery process is alive.
 }
 
 /** Take the lock, or report that the wait expired. */
@@ -120,11 +117,9 @@ function acquire() {
     } catch (error) {
       if (error.code !== 'EEXIST') throw error
       try {
-        if (abandoned(lockPath)) {
-          unlinkSync(lockPath)
-          continue
-        }
-      } catch {
+        if (abandoned(lockPath)) recover()
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
         // The holder released it between the open and the read: retry at once.
         continue
       }
@@ -144,7 +139,7 @@ try {
   // emptied `lib/`, every suite loading `tests/lib/fixtures.mjs` failed on a
   // missing entry point. The ceiling is raised here rather than in each command,
   // and an explicit NODE_OPTIONS from the caller still wins.
-  const env = process.env.NODE_OPTIONS === undefined
+  const env = name !== 'workspace' && process.env.NODE_OPTIONS === undefined
     ? { ...process.env, NODE_OPTIONS: '--max-old-space-size=8192' }
     : process.env
   const result = spawnSync(command[0], command.slice(1), { stdio: 'inherit', shell: false, env })
@@ -156,5 +151,9 @@ try {
   }
 } finally {
   closeSync(descriptor)
-  unlinkSync(lockPath)
+  try {
+    if (ownerOf(lockPath) === process.pid) unlinkSync(lockPath)
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
 }

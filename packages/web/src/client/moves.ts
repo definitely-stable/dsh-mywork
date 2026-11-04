@@ -95,6 +95,8 @@ export interface MoveSheet {
 export interface MoveNotice {
   /** `moved` is announced politely; `refused` is an alert. */
   readonly kind: 'moved' | 'refused'
+  /** Positional feedback is allowed only for a confirmed pointer command. */
+  readonly motion?: boolean
   /** Card the answer is about. */
   readonly taskId: string
   /** Refusal code (`KNOWN_REFUSALS`, else `other`); for `moved`, the state reached. */
@@ -155,13 +157,13 @@ export interface BoardMoves {
   /** Close the sheet without moving. */
   closeSheet(): void
   /** Pick a target in the sheet; sends at once unless a reason is needed. */
-  choose(state: RezoneTarget): void
+  choose(state: RezoneTarget, motion?: boolean): void
   /** Type the reason. */
   setReason(text: string): void
   /** Send the sheet's move with its reason. */
-  confirm(): void
+  confirm(motion?: boolean): void
   /** Move a card one step up or down inside its zone. */
-  step(card: BoardCard, laneCards: readonly BoardCard[], direction: -1 | 1): void
+  step(card: BoardCard, laneCards: readonly BoardCard[], direction: -1 | 1, motion?: boolean): void
   /** Hide the notice; focus goes back to its card. */
   dismiss(): void
   /** The view moved focus back to the card; forget the request. */
@@ -308,7 +310,7 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
   const send = async (
     card: BoardCard,
     choice: { readonly toState?: RezoneTarget; readonly reason?: string } & DropPoint,
-    options: { readonly observed?: number; readonly returnTo?: 'move' | 'toggle' } = {},
+    options: { readonly observed?: number; readonly returnTo?: 'move' | 'toggle'; readonly motion?: boolean } = {},
   ): Promise<void> => {
     const snapshot = feed.getState().snapshot
     if (snapshot === undefined || state.pending.includes(card.taskId)) return
@@ -356,6 +358,7 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
     const position = code === undefined && reorder ? positionOf(landed, card.taskId) : undefined
     notify(Object.freeze({
       kind: code === undefined ? 'moved' : 'refused',
+      ...(code === undefined && options.motion === true ? { motion: true } : {}),
       taskId: card.taskId,
       code: code ?? choice.toState ?? card.exactState,
       ...(position === undefined ? {} : { position }),
@@ -403,14 +406,14 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
         const snapshot = feed.getState().snapshot
         const point = pointFor(card, slot, card.zone)
         if (snapshot === undefined || isSamePlace(laneCardsOf(snapshot, laneOfState(card.exactState)), card, point)) return
-        void send(card, point)
+        void send(card, point, { motion: true })
         return
       }
       const snapshot = feed.getState().snapshot
       const allowed = snapshot?.moves
       const [only] = verdict.states
       if (verdict.states.length === 1 && only !== undefined && !needsReason(allowed, only)) {
-        void send(card, { ...pointFor(card, slot, zoneOfTarget(only, card)), toState: only })
+        void send(card, { ...pointFor(card, slot, zoneOfTarget(only, card)), toState: only }, { motion: true })
         return
       }
       publish({
@@ -444,7 +447,7 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
       const sheet = state.sheet
       if (sheet !== undefined && sheet.sending !== true) publish({ sheet: undefined, returnFocus: sheet.taskId, returnTo: 'move' })
     },
-    choose(target) {
+    choose(target, motion = false) {
       const sheet = state.sheet
       if (sheet === undefined || sheet.sending === true || !sheet.states.includes(target)) return
       const card = cardOf(feed.getState().snapshot, sheet.taskId)
@@ -457,12 +460,12 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
         publish({ sheet: Object.freeze({ ...rest, chosen: target }) })
         return
       }
-      void send(card, { ...pointFor(card, sheet.slot, zoneOfTarget(target, card)), toState: target }, { observed: sheet.observed, returnTo: 'move' })
+      void send(card, { ...pointFor(card, sheet.slot, zoneOfTarget(target, card)), toState: target }, { observed: sheet.observed, returnTo: 'move', motion })
     },
     setReason(text) {
       if (state.sheet !== undefined && state.sheet.sending !== true) publish({ sheet: Object.freeze({ ...state.sheet, reason: text }) })
     },
-    confirm() {
+    confirm(motion = false) {
       const sheet = state.sheet
       if (sheet?.chosen === undefined || sheet.sending === true || sheet.reason.trim() === '') return
       const card = cardOf(feed.getState().snapshot, sheet.taskId)
@@ -474,13 +477,13 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
       void send(
         card,
         { ...pointFor(card, sheet.slot, zoneOfTarget(target, card)), toState: target, reason: sheet.reason },
-        { observed: sheet.observed, returnTo: 'move' },
+        { observed: sheet.observed, returnTo: 'move', motion },
       )
     },
-    step(card, laneCards, direction) {
+    step(card, laneCards, direction, motion = false) {
       const point = stepPoint(laneCards, card, direction)
       if (point === undefined || feed.getState().snapshot?.moves === undefined) return
-      void send(card, point, { returnTo: 'toggle' })
+      void send(card, point, { returnTo: 'toggle', motion })
     },
     dismiss() {
       const notice = state.notice

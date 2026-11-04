@@ -846,3 +846,51 @@ test('GUI adoption: a hidden closed inspector does not swallow a visible task fo
     p.moves.stop()
   }
 })
+
+
+test('motion receipts are pointer-only, server-confirmed and never enter the API intent', async () => {
+  for (const [pointer, status] of [[true, 200], [false, 200], [true, 409]]) {
+    const env = fakeEnv()
+    let finish
+    env.post = (_url, body) => {
+      assert.equal('motion' in body.intent, false, 'presentation stays out of the API')
+      return new Promise(resolve => { finish = resolve })
+    }
+    const p = page({ link: 'live', now: 1, snapshot: writable([['T-1', 'ready'], ['T-2', 'ready']]) }, env)
+    const cards = p.feed.getState().snapshot.zones.flatMap(zone => zone.cards)
+    p.moves.step(cards[0], cards, 1, pointer)
+    assert.equal(p.moves.getState().notice, undefined, 'no acknowledgement before the server')
+    finish({ status, body: status === 200 ? { ok: true, value: {} } : { ok: false, error: { code: 'TASK_CONFLICT' } } })
+    await settle()
+    assert.equal(p.moves.getState().notice?.motion === true, pointer && status === 200)
+    p.moves.stop()
+  }
+})
+
+
+test('drag insertion on a large lane measures a logarithmic number of card rectangles', () => {
+  const ids = Array.from({ length: 2000 }, (_, i) => `L-${i}`)
+  const snapshot = writable(ids.map(id => [id, 'ready']))
+  const { draw, moves } = page({ link: 'live', now: 1, snapshot })
+  moves.beginDrag(ids[0])
+  let reads = 0
+  const event = laneEvent(ids, 1900 * 48 + 25)
+  const query = event.currentTarget.querySelectorAll
+  event.currentTarget.querySelectorAll = () => query().map(node => ({ ...node,
+    getBoundingClientRect() { reads++; return node.getBoundingClientRect() },
+  }))
+  laneNamed(draw(), 'ready').props.onDragOver(event)
+  assert.deepEqual(moves.getState().hover, { lane: 'ready', index: 1900 })
+  assert.ok(reads < 20, `dragover measured ${reads} card rectangles`)
+})
+
+
+test('cancelling explains that the task leaves the board instead of promising a closed column', () => {
+  const snapshot = writable([['T-1', 'ready']])
+  const { draw, moves } = page({ link: 'live', now: 1, snapshot })
+  moves.openMenu(snapshot.zones.flatMap(zone => zone.cards)[0])
+  const target = elementsWith(draw(), 'data-mw-target').find(node => node.props['data-mw-target'] === 'cancelled')
+  assert.ok(target)
+  assert.match(textOf(target), /Leaves the board/)
+  assert.doesNotMatch(textOf(target), /Closed/)
+})

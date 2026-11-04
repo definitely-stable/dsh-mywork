@@ -1,0 +1,428 @@
+{
+  "cases": [
+    {
+      "lang": "ru",
+      "theme": "light",
+      "clipped": [],
+      "docWidth": 320,
+      "h": 180,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 320
+    },
+    {
+      "lang": "ru",
+      "theme": "light",
+      "clipped": [],
+      "docWidth": 360,
+      "h": 720,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 360
+    },
+    {
+      "lang": "ru",
+      "theme": "light",
+      "clipped": [],
+      "docWidth": 640,
+      "h": 360,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 640
+    },
+    {
+      "lang": "ru",
+      "theme": "light",
+      "clipped": [],
+      "docWidth": 820,
+      "h": 720,
+      "lanes": 6,
+      "lanesOverflow": 874,
+      "panelOverflow": "auto",
+      "w": 820
+    },
+    {
+      "lang": "ru",
+      "theme": "light",
+      "clipped": [],
+      "docWidth": 1102,
+      "h": 720,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 1102
+    },
+    {
+      "lang": "ru",
+      "theme": "light",
+      "clipped": [],
+      "docWidth": 1280,
+      "h": 720,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 1280
+    },
+    {
+      "lang": "ru",
+      "theme": "light",
+      "clipped": [],
+      "docWidth": 1462,
+      "h": 900,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 1462
+    },
+    {
+      "lang": "ru",
+      "theme": "light",
+      "clipped": [],
+      "docWidth": 1920,
+      "h": 1080,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 1920
+    },
+    {
+      "lang": "ru",
+      "theme": "dark",
+      "clipped": [],
+      "docWidth": 320,
+      "h": 180,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 320
+    },
+    {
+      "lang": "ru",
+      "theme": "dark",
+      "clipped": [],
+      "docWidth": 360,
+      "h": 720,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 360
+    },
+    {
+      "lang": "ru",
+      "theme": "dark",
+      "clipped": [],
+      "docWidth": 640,
+      "h": 360,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 640
+    },
+    {
+      "lang": "ru",
+      "theme": "dark",
+      "clipped": [],
+      "docWidth": 820,
+      "h": 720,
+      "lanes": 6,
+      "lanesOverflow": 874,
+      "panelOverflow": "auto",
+      "w": 820
+    },
+    {
+      "lang": "ru",
+      "theme": "dark",
+      "clipped": [],
+      "docWidth": 1102,
+      "h": 720,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 1102
+    },
+    {
+      "lang": "ru",
+      "theme": "dark",
+      "clipped": [],
+      "docWidth": 1280,
+      "h": 720,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 1280
+    },
+    {
+      "lang": "ru",
+      "theme": "dark",
+      "clipped": [],
+      "docWidth": 1462,
+      "h": 900,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 1462
+    },
+    {
+      "lang": "ru",
+      "theme": "dark",
+      "clipped": [],
+      "docWidth": 1920,
+      "h": 1080,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 1920
+    },
+    {
+      "lang": "en",
+      "theme": "light",
+      "clipped": [],
+      "docWidth": 320,
+      "h": 180,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 320
+    },
+    {
+      "lang": "en",
+      "theme": "light",
+      "clipped": [],
+      "docWidth": 360,
+      "h": 720,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 360
+    },
+    {
+      "lang": "en",
+      "theme": "light",
+      "clipped": [],
+      "docWidth": 640,
+      "h": 360,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 640
+    },
+    {
+      "lang": "en",
+      "theme": "light",
+      "clipped": [],
+      "docWidth": 820,
+      "h": 720,
+      "lanes": 6,
+      "lanesOverflow": 874,
+      "panelOverflow": "auto",
+      "w": 820
+    },
+    {
+      "lang": "en",
+      "theme": "light",
+      "clipped": [],
+      "docWidth": 1102,
+      "h": 720,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 1102
+    },
+    {
+      "lang": "en",
+      "theme": "light",
+      "clipped": [],
+      "docWidth": 1280,
+      "h": 720,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 1280
+    },
+    {
+      "lang": "en",
+      "theme": "light",
+      "clipped": [],
+      "docWidth": 1462,
+      "h": 900,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 1462
+    },
+    {
+      "lang": "en",
+      "theme": "light",
+      "clipped": [],
+      "docWidth": 1920,
+      "h": 1080,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 1920
+    },
+    {
+      "lang": "en",
+      "theme": "dark",
+      "clipped": [],
+      "docWidth": 320,
+      "h": 180,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 320
+    },
+    {
+      "lang": "en",
+      "theme": "dark",
+      "clipped": [],
+      "docWidth": 360,
+      "h": 720,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 360
+    },
+    {
+      "lang": "en",
+      "theme": "dark",
+      "clipped": [],
+      "docWidth": 640,
+      "h": 360,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 640
+    },
+    {
+      "lang": "en",
+      "theme": "dark",
+      "clipped": [],
+      "docWidth": 820,
+      "h": 720,
+      "lanes": 6,
+      "lanesOverflow": 874,
+      "panelOverflow": "auto",
+      "w": 820
+    },
+    {
+      "lang": "en",
+      "theme": "dark",
+      "clipped": [],
+      "docWidth": 1102,
+      "h": 720,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 1102
+    },
+    {
+      "lang": "en",
+      "theme": "dark",
+      "clipped": [],
+      "docWidth": 1280,
+      "h": 720,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 1280
+    },
+    {
+      "lang": "en",
+      "theme": "dark",
+      "clipped": [],
+      "docWidth": 1462,
+      "h": 900,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 1462
+    },
+    {
+      "lang": "en",
+      "theme": "dark",
+      "clipped": [],
+      "docWidth": 1920,
+      "h": 1080,
+      "lanes": 6,
+      "lanesOverflow": 0,
+      "panelOverflow": "auto",
+      "w": 1920
+    }
+  ],
+  "touchBefore": {
+    "reason": "13px",
+    "seg": "40px"
+  },
+  "touchAfter": {
+    "reason": "16px",
+    "seg": "44px",
+    "move": "44px"
+  },
+  "nativeMotion": {
+    "elapsed": 4093.299999999989,
+    "motion": [
+      {
+        "duration": 190,
+        "frames": [
+          "translate(0px, 148.391px)",
+          "translate(0px, 0px)"
+        ],
+        "id": "GUI-04"
+      },
+      {
+        "duration": 190,
+        "frames": [
+          "translate(0px, -148.391px)",
+          "translate(0px, 0px)"
+        ],
+        "id": "GUI-03"
+      }
+    ]
+  },
+  "nativeDrag": {
+    "dragging": true,
+    "indicator": false,
+    "scroll": 874
+  },
+  "lateDraft": {
+    "draft": "Черновик второй задачи — сохранить",
+    "focused": true,
+    "pending": false,
+    "refusal": "«Проверить клавиатурное управление» не перемещенаИз её состояния так переместить нельзя.",
+    "task": true
+  },
+  "performance": [
+    {
+      "count": 500,
+      "rendered": 500,
+      "deltaMs": {
+        "ScriptDuration": 30,
+        "LayoutDuration": 37,
+        "RecalcStyleDuration": 19,
+        "TaskDuration": 154
+      },
+      "heapMiB": 10
+    },
+    {
+      "count": 2000,
+      "rendered": 2000,
+      "deltaMs": {
+        "ScriptDuration": 170,
+        "LayoutDuration": 157,
+        "RecalcStyleDuration": 75,
+        "TaskDuration": 663
+      },
+      "heapMiB": 17
+    }
+  ],
+  "inspector2000": {
+    "ScriptDuration": 34,
+    "LayoutDuration": 2,
+    "RecalcStyleDuration": 252,
+    "TaskDuration": 724
+  }
+}

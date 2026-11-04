@@ -10,16 +10,16 @@
     "node": "^24.22.1"
   },
   "scripts": {
-    "build": "corepack pnpm -r run build",
-    "typecheck": "corepack pnpm -r run typecheck",
+    "build": "node scripts/with-build-lock.mjs workspace node scripts/workspace.mjs build",
+    "typecheck": "node scripts/with-build-lock.mjs workspace node scripts/workspace.mjs typecheck",
     "smoke": "node scripts/smoke.mjs",
-    "test": "node scripts/run-tests.mjs \"tests/**/*.test.mjs\"",
-    "check": "node scripts/check-runtime.mjs && corepack pnpm -r run typecheck && corepack pnpm -r run build && node scripts/smoke.mjs && node scripts/run-tests.mjs \"tests/**/*.test.mjs\" && node scripts/check-plan-citations.mjs && node scripts/ledger-sync.mjs --strict --scope repository-only",
+    "test": "node scripts/with-build-lock.mjs workspace node scripts/workspace.mjs test",
+    "check": "node scripts/with-build-lock.mjs workspace node scripts/workspace.mjs check",
     "check:runtime": "node scripts/check-runtime.mjs",
     "check:plan": "node scripts/check-plan-citations.mjs",
     "check:ledgers": "node scripts/ledger-sync.mjs --strict --scope repository-only",
-    "pack:local": "corepack pnpm -r run build && node scripts/pack.mjs",
-    "verify:profile": "corepack pnpm -r run build && node scripts/verify-profile.mjs"
+    "pack:local": "node scripts/with-build-lock.mjs workspace node scripts/workspace.mjs pack",
+    "verify:profile": "node scripts/with-build-lock.mjs workspace node scripts/workspace.mjs verify-profile"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.0.5",

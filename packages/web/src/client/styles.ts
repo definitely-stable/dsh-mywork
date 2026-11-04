@@ -82,6 +82,7 @@ export const BOARD_CSS = `
   box-sizing: border-box;
   height: 100%;
   min-height: 0;
+  overflow: auto;
   display: flex;
   flex-direction: column;
   background: var(--mw-bg);
@@ -136,8 +137,8 @@ export const BOARD_CSS = `
 .mw-seg-label { font-size: 12px; font-weight: 550; overflow-wrap: anywhere; }
 .mw-seg-count { min-width: 20px; padding: 0 5px; border-radius: 5px; background: var(--mw-hover); text-align: center; color: var(--mw-text); font-size: 12px; font-weight: 650; }
 .mw-seg:not(.mw-all) { background: color-mix(in oklab, var(--mw-tone) 7%, var(--mw-bg)); border-color: color-mix(in oklab, var(--mw-tone) 18%, transparent); }
-.mw-seg:hover { background: var(--mw-hover); }
-.mw-seg:not(.mw-all):hover { background: color-mix(in oklab, var(--mw-tone) 12%, var(--mw-bg)); }
+@media (hover: hover) and (pointer: fine) { .mw-seg:hover { background: var(--mw-hover); } }
+@media (hover: hover) and (pointer: fine) { .mw-seg:not(.mw-all):hover { background: color-mix(in oklab, var(--mw-tone) 12%, var(--mw-bg)); } }
 .mw-seg:not(.mw-all)[aria-pressed="true"] { background: color-mix(in oklab, var(--mw-tone) 15%, var(--mw-bg)); border-color: color-mix(in oklab, var(--mw-tone) 50%, var(--mw-line-2)); }
 .mw-seg:active { background: var(--mw-pressed); }
 .mw-seg[aria-pressed="true"] { border-color: var(--mw-line-2); background: var(--mw-surface); color: var(--mw-text); }
@@ -175,12 +176,12 @@ export const BOARD_CSS = `
   font-size: 12.5px;
   transition: background var(--mw-fast) var(--mw-ease), transform var(--mw-fast) var(--mw-ease-out);
 }
-.mw-button:hover { background: var(--mw-hover); }
+@media (hover: hover) and (pointer: fine) { .mw-button:hover { background: var(--mw-hover); } }
 .mw-button:active:not(:disabled) { background: var(--mw-pressed); transform: scale(.98); }
 .mw-button:focus-visible:active { transform: none; }
 .mw-button[disabled] { cursor: default; opacity: .45; background: var(--mw-surface); }
 .mw-button-primary { border-color: transparent; background: var(--mw-primary-fill); color: var(--mw-on-primary); }
-.mw-button-primary:hover { background: var(--mw-primary-hover); }
+@media (hover: hover) and (pointer: fine) { .mw-button-primary:hover { background: var(--mw-primary-hover); } }
 /* A waiting primary button keeps its fill: the plain disabled rule above would
    put its light label on a light surface and make "Moving…" invisible. */
 .mw-button-primary[disabled], .mw-button-primary[disabled]:hover { background: var(--mw-primary-fill); }
@@ -194,7 +195,7 @@ export const BOARD_CSS = `
   border-radius: var(--mw-radius-sm);
   color: var(--mw-text-3);
 }
-.mw-icon-button:hover { background: var(--mw-hover); color: var(--mw-text); }
+@media (hover: hover) and (pointer: fine) { .mw-icon-button:hover { background: var(--mw-hover); color: var(--mw-text); } }
 
 /* ---- the move answer ------------------------------------------------- */
 .mw-notice {
@@ -318,7 +319,7 @@ export const BOARD_CSS = `
   cursor: pointer;
   transition: box-shadow var(--mw-normal) var(--mw-ease), border-color var(--mw-fast) var(--mw-ease), transform var(--mw-normal) var(--mw-ease);
 }
-.mw-card:hover { border-color: var(--mw-line-2); box-shadow: var(--mw-shadow-lift); }
+@media (hover: hover) and (pointer: fine) { .mw-card:hover { border-color: var(--mw-line-2); box-shadow: var(--mw-shadow-lift); } }
 .mw-card[data-mw-card-expanded] { border-color: color-mix(in oklab, var(--mw-tone) 45%, var(--mw-line-2)); box-shadow: var(--mw-shadow-lift); }
 .mw-card[data-mw-live] { overflow: hidden; }
 .mw-card[data-mw-live]::before {
@@ -390,10 +391,11 @@ export const BOARD_CSS = `
 .mw-card[draggable="true"]:active { cursor: grabbing; }
 .mw-card-tools { display: inline-flex; align-items: center; gap: 4px; }
 .mw-card-move { opacity: 0; transition: opacity var(--mw-fast) var(--mw-ease); }
-.mw-card:hover .mw-card-move, .mw-card:focus-within .mw-card-move, .mw-card-move:focus-visible { opacity: 1; }
+@media (hover: hover) and (pointer: fine) { .mw-card:hover .mw-card-move { opacity: 1; } }
+.mw-card:focus-within .mw-card-move, .mw-card-move:focus-visible { opacity: 1; }
 /* A touch laptop reports a hovering mouse too: any coarse pointer shows the
    button, at a size a finger can hit. */
-@media (any-hover: none), (pointer: coarse) { .mw-card-move { opacity: 1; min-width: 32px; min-height: 32px; } }
+
 .mw-card[data-mw-dragging] { opacity: .4; transform: scale(.98); box-shadow: none; }
 .mw-card[data-mw-pending] { opacity: .65; overflow: hidden; }
 .mw-card[data-mw-pending]::after {
@@ -440,14 +442,16 @@ export const BOARD_CSS = `
 /* The gap the card would land in. Its negative margins take back exactly the
    flex gap it adds, so showing it moves no card. */
 .mw-drop-line {
+  position: relative;
   flex: none;
   height: 3px;
   margin: -5.5px 6px;
   border-radius: 2px;
-  background: var(--mw-tone, var(--mw-accent));
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--mw-tone, var(--mw-accent)) 18%, transparent);
+  background: var(--mw-accent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--mw-accent) 18%, transparent);
   pointer-events: none;
 }
+.mw-drop-line::before { content: ""; position: absolute; left: -3px; top: -2.5px; width: 8px; height: 8px; border-radius: 50%; background: inherit; }
 .mw-seg[data-mw-drop="legal"] { background: color-mix(in oklab, var(--mw-tone) 14%, transparent); box-shadow: inset 0 0 0 1.5px var(--mw-tone); }
 .mw-seg[data-mw-drop="refused"] { opacity: .45; }
 .mw-sheet-error {
@@ -505,7 +509,7 @@ export const BOARD_CSS = `
   border-radius: var(--mw-radius-sm);
   border: 0.5px solid var(--mw-line-1);
 }
-.mw-target:hover { background: color-mix(in oklab, var(--mw-tone) 9%, transparent); border-color: color-mix(in oklab, var(--mw-tone) 45%, var(--mw-line-1)); }
+@media (hover: hover) and (pointer: fine) { .mw-target:hover { background: color-mix(in oklab, var(--mw-tone) 9%, transparent); border-color: color-mix(in oklab, var(--mw-tone) 45%, var(--mw-line-1)); } }
 .mw-target .mw-chip-dot { background: var(--mw-tone); }
 .mw-target-state { font-weight: 600; }
 .mw-target-lane { color: var(--mw-text-3); font-size: 12px; }
@@ -577,7 +581,8 @@ export const BOARD_CSS = `
 
 
 /* ---- stable board workspace and task inspector ----------------------- */
-.mw-workspace { display: flex; flex: 1; min-height: 0; min-width: 0; position: relative; }
+/* Short viewports can scroll the header away instead of losing the board. */
+.mw-workspace { display: flex; flex: 1; min-height: 200px; min-width: 0; position: relative; }
 .mw-lane-area { flex: 1; display: flex; min-width: 0; min-height: 0; position: relative; }
 .mw-scroll-controls { position: absolute; right: 24px; bottom: 12px; display: none; gap: 4px; padding: 3px; border: 1px solid var(--mw-line-1); border-radius: 10px; background: var(--mw-surface); }
 .mw-scroll-controls .mw-icon-button { width: 30px; height: 26px; font-size: 24px; line-height: 1; }
@@ -612,6 +617,15 @@ dialog.mw-inspector::backdrop { background: color-mix(in oklab, CanvasText 28%, 
 @container mw-board (max-width: ${list}px) {
   .mw-scroll-controls, .mw-lane-area::after { display: none !important; }
   dialog.mw-inspector { inset: 0; width: 100%; max-width: 100%; height: 100%; max-height: 100%; border-radius: 0; }
+  .mw-inspector-head { padding-top: max(16px, env(safe-area-inset-top)); }
+  .mw-inspector-actions { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+}
+
+@media (any-hover: none), (any-pointer: coarse) {
+  .mw-card-move { opacity: 1; }
+  [data-mw-panel] .mw-icon-button { min-width: 44px; min-height: 44px; }
+  [data-mw-panel] .mw-button, .mw-seg { min-height: 44px; }
+  .mw-reason { font-size: 16px; }
 }
 
 /* ---- motion and contrast preferences ---------------------------------- */
