@@ -340,15 +340,15 @@ test('an already-deployed database gains the table by migration instead of being
     )
 
     // The database as it exists before this slice: everything the deployment runs
-    // today, minus the migrations this build adds. Twelve have been added since
+    // today, minus the migrations this build adds. Thirteen have been added since
     // the instance binding — the binding itself, the attempt-worktree schema that
     // step 6 allocated, the integration-operation schema step 7 allocated, the
     // board-projection schema of stage 5 (B-12), the human-decision schema (T07),
     // the durable memory schema (T06), the two waiting-human rebuilds (T07-B), the
-    // declaration history and the configuration layers (T05-A), and the two
-    // request-book migrations (T05-C) — so all twelve are withheld from the
-    // deployed set and all twelve are expected to appear, by migration, in the
-    // upgrade below.
+    // declaration history and the configuration layers (T05-A), the two
+    // request-book migrations (T05-C), and the review-run book (T05-D1) — so all
+    // thirteen are withheld from the deployed set and all thirteen are expected
+    // to appear, by migration, in the upgrade below.
     const without = new Set([
       controller.INSTANCE_BINDING_SCHEMA_NAME,
       controller.ATTEMPT_WORKTREE_SCHEMA_NAME,
@@ -362,11 +362,12 @@ test('an already-deployed database gains the table by migration instead of being
       controller.CONFIG_LAYER_SCHEMA_NAME,
       controller.MODEL_REQUEST_SCHEMA_NAME,
       controller.MODEL_REQUEST_EVENTS_SCHEMA_NAME,
+      controller.REVIEW_RUN_SCHEMA_NAME,
     ])
     const deployed = storage.canonicalMigrations([
       full.filter(migration => !without.has(migration.name)),
     ])
-    assert.equal(deployed.length, full.length - 12)
+    assert.equal(deployed.length, full.length - 13)
     assert.deepEqual(
       deployed.slice(controller.MYWORK_DATABASE_MIGRATIONS.length).map(migration => migration.name),
       ['background-job', 'artifact-retention', 'review-claim', 'team-state'],
@@ -425,7 +426,7 @@ test('an already-deployed database gains the table by migration instead of being
       assert.equal(journal[0].version, bindingVersion, 'at the number the allocator handed out, under the schema name')
       assert.equal(after.migrations.length, full.length, 'and the upgrade added rows, not a rebuilt journal')
       assert.deepEqual(
-        after.migrations.slice(0, -12).map(row => `${row.name}@${row.version}`),
+        after.migrations.slice(0, -13).map(row => `${row.name}@${row.version}`),
         deployedJournal,
         'every migration the deployment had recorded survives the upgrade unchanged',
       )

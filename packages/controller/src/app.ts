@@ -46,6 +46,7 @@ import {
   type OperationMeta,
   type Result,
   type SchedulerAgent,
+  type SessionId,
   type TaskGraphPort,
   type WorktreePort,
 } from '@dsh-mywork/contracts'
@@ -218,6 +219,17 @@ import {
   createModelRequestEventsMigration,
   createModelRequestMigration,
 } from './model-request.ts'
+import {
+  REVIEW_RUN_ALLOCATION_KEY,
+  REVIEW_RUN_SCHEMA_NAME,
+  createReviewRunMigration,
+  createReviewRunner,
+  type ReviewRunBook,
+  type ReviewRunner,
+  type ReviewRunRecord,
+  type ReviewRunStats,
+} from './review-run.ts'
+import type { AttemptRunSessionBook } from './attempt-run.ts'
 import { createAttemptContextResolver, type AttemptContextResolver } from './attempt-context-resolver.ts'
 import {
   TEAM_STATE_ALLOCATION_KEY,
@@ -402,6 +414,12 @@ const ALLOCATED_MIGRATIONS: readonly {
     key: MODEL_REQUEST_EVENTS_ALLOCATION_KEY,
     journalName: MODEL_REQUEST_EVENTS_SCHEMA_NAME,
     create: (version: number) => createModelRequestEventsMigration(version),
+  }),
+  // The book of autonomous review runs (T05-D1). Newest, so last.
+  Object.freeze({
+    key: REVIEW_RUN_ALLOCATION_KEY,
+    journalName: REVIEW_RUN_SCHEMA_NAME,
+    create: (version: number) => createReviewRunMigration(version),
   }),
 ])
 
@@ -661,6 +679,22 @@ export interface MyWorkApplicationOptions {
    * and {@link MyWorkApplicationSurface.reviewPath} names `'evidence'`.
    */
   readonly reviewEvidence?: ReviewEvidencePort
+  /**
+   * T05-D1: the autonomous reviewer. With it, a review the scheduler admits is
+   * claimed by the reviewer it chose and examined by a model session of its own;
+   * without it a review admission stays unrouted, as before.
+   */
+  readonly reviewRun?: ReviewRunOptions
+}
+
+/** What the autonomous reviewer needs from the deployment. */
+export interface ReviewRunOptions {
+  /** The durable book of review runs; the verdict tool records into the same one. */
+  readonly book: ReviewRunBook
+  /** A run port for one review, whose session book binds the session to it. */
+  readonly runs: (sessions: AttemptRunSessionBook) => AttemptRunPort
+  /** Bind a reviewer session to its run in the request book (§30). */
+  readonly requests: { registerReview(sessionId: SessionId, runId: string): void }
 }
 
 /**
@@ -998,6 +1032,15 @@ export interface MyWorkApplication {
    * it could only count because no witness said a head had been read.
    */
   readonly headRepair: { readonly headsHealed: number; readonly headsUnwitnessed: number }
+  /** T05-D1: the autonomous reviewer and what it has done. */
+  readonly reviewRunner: {
+    /** Whether the reviewer is composed in this leadership. */
+    composed(): boolean
+    /** The retained records, oldest first. */
+    entries(): readonly ReviewRunRecord[]
+    /** A frozen snapshot of the counters, or `undefined` when nothing is composed. */
+    stats(): ReviewRunStats | undefined
+  }
   /** Bring everything up; idempotent. */
   start(): Promise<void>
   /** Take everything down; idempotent and safe to call twice. */
@@ -1191,6 +1234,8 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
    * the admit sink below reads the current one, exactly as `reviewLaunch` does.
    */
   let rejectContinuation: RejectContinuation | undefined
+  /** T05-D1: the autonomous reviewer; composed beside the review path it rules through. */
+  let reviewRunner: ReviewRunner | undefined
   /**
    * Step 9 (`R-80`): what the last §49 pass did about half-finished bindings.
    *
@@ -1790,6 +1835,14 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
         }
         return
       }
+      // T05-D1: a review decision goes to the autonomous reviewer, which claims it
+      // through `ReviewQueue.claimReview` — never through the §9 saga, whose claim
+      // would move the task against the attempt under review. Tracked, not awaited:
+      // the reviewer's session is as long as a worker's, and the shutdown waits for it.
+      if (admission.kind === 'review' && reviewRunner !== undefined && runtime !== undefined && runtime.admitting) {
+        runtime.trackWork(reviewRunner.admit(admission))
+        return
+      }
       // Step 9 (`R-81в`): a decision whose task holds the successor a rejection
       // registered is not claimed — it is *continued*. The redirect sits after the
       // precheck and before the routing, so the **routing's** §9 claim is never invoked
@@ -1929,6 +1982,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     saga = undefined
     reviewQueue = undefined
     reviewLaunch = undefined
+    reviewRunner = undefined
     integration = undefined
     teamState = undefined
     instanceBindings = undefined
@@ -2087,6 +2141,11 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     // about one question, and this one would be wrong in the optimistic direction
     // (delta-verification finding N1). The retained records survive the teardown, as the
     // attempts surface's do; only the "is it composed" answer follows the composition.
+    reviewRunner: Object.freeze({
+      composed: () => reviewRunner !== undefined && reviewLaunch !== undefined,
+      entries: (): readonly ReviewRunRecord[] => reviewRunner?.entries() ?? Object.freeze([]),
+      stats: (): ReviewRunStats | undefined => (reviewRunner !== undefined ? reviewRunner.stats() : undefined),
+    }),
     rejectContinuation: Object.freeze({
       composed: () => rejectContinuation !== undefined && reviewLaunch !== undefined,
       entries: (): readonly RejectContinuationRecord[] => rejectContinuation?.entries() ?? Object.freeze([]),
@@ -2345,6 +2404,42 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                     clock,
                     ...(diagnostics ? { diagnostics: true } : {}),
                   })
+              // T05-D1: the autonomous reviewer, composed where the review path is and
+              // the deployment provided a session runtime for it. The reviewer's grant
+              // and preset are its declared blueprint's, read per call, so a declaration
+              // changed meanwhile is the one that is used.
+              const reviewRun = options.reviewRun
+              reviewRunner = reviewLaunch === undefined || reviewRun === undefined
+                ? undefined
+                : createReviewRunner({
+                    store: () => controller,
+                    queue: () => reviewQueue,
+                    launch: () => reviewLaunch,
+                    book: reviewRun.book,
+                    runs: reviewRun.runs,
+                    requests: reviewRun.requests,
+                    reviewer: (agentId, blueprintId) => {
+                      const agent = teamState?.agents().find(candidate =>
+                        candidate.identity.id === agentId && candidate.blueprint.id === blueprintId)
+                      return agent === undefined
+                        ? undefined
+                        : {
+                            permissions: agent.blueprint.permissions,
+                            ...(agent.blueprint.preset === undefined ? {} : { preset: agent.blueprint.preset }),
+                          }
+                    },
+                    artifact: ref => {
+                      if (artifacts === undefined) throw new Error('the evidence store is not open')
+                      return artifacts.get(ref).bytes
+                    },
+                    task: async taskId => {
+                      const task = await graph.get(taskId)
+                      return { title: task.title, ...(task.description === undefined ? {} : { description: task.description }) }
+                    },
+                    controllerEpoch: () => (runtime?.lifecycle.isWriter() === true ? runtime.info().epoch : undefined),
+                    leaseMs: options.attemptLeaseMs ?? DEFAULT_ATTEMPT_LEASE_MS,
+                    clock,
+                  })
               // Step 7: the integrator, composed where the deployment named the
               // carrier it escalates through. It is rebuilt per leadership like
               // every other subsystem, and it is the **only** path to `done`
@@ -2509,6 +2604,13 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
           up.set('scheduler', subsystem('scheduler', () => armingRuntime.disarm('stopped')))
           publish()
           await armingRuntime.arm()
+          // T05-D1: the review runs a previous process left are finished — a bound
+          // session is adopted, a recorded verdict is ruled, and an unbound one is
+          // failed rather than started a second time. Their reviews are no longer
+          // queued, so no admission would ever reach them. Tracked, not awaited: an
+          // adopted session may still be thinking.
+          const openRunner = reviewRunner
+          if (openRunner !== undefined && runtime.admitting) runtime.trackWork(openRunner.reconcile())
         }
       } catch (error) {
         // A start that failed halfway must not leave a lease, a store handle, or

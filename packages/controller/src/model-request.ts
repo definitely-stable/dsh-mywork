@@ -52,6 +52,8 @@ import {
 import { addAmounts, decideBudgetAdmission, knownAmount, readCallTokens, systemClock, unknownAmount } from '@dsh-mywork/core'
 import type { Migration, MigrationContext, MyWorkStore, MyWorkTransaction, SqlReader, SqlRow } from '@dsh-mywork/storage'
 
+import { REVIEW_RUN_ID_PREFIX, REVIEW_RUN_LIVE_STATES, REVIEW_RUN_TABLE } from './review-run.ts'
+
 /** Journal name of the migration that creates the request tables. */
 export const MODEL_REQUEST_SCHEMA_NAME = 'model-request'
 
@@ -217,6 +219,13 @@ export interface ModelRequestLedger {
    * @throws {Error} when the book is closed, the attempt is unknown, or the session is claimed.
    */
   register(sessionId: SessionId, attemptId: AttemptId): void
+  /**
+   * Record that a session runs one review (T05-D1). Its tokens are charged to the
+   * reviewed task and workspace, its steps to the review run, and it is guarded
+   * only while the run is under way.
+   * @throws {Error} when the book is closed, the run is unknown or over, or the session is claimed.
+   */
+  registerReview(sessionId: SessionId, runId: string): void
   /** Decide one proposed step and reserve its estimate when it is admitted. */
   preStep(step: ModelRequestStep, estimate: ModelRequestEstimate): Promise<ModelRequestVerdict>
   /**
@@ -342,6 +351,17 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
       `SELECT s.session_id FROM ${MODEL_SESSION_TABLE} s JOIN attempt a ON a.attempt_id = s.attempt_id WHERE a.settled_at IS NULL`,
     ))
     for (const row of rows) registered.add(String(row['session_id']))
+    // The reviewer sessions of runs still under way. The table exists wherever the
+    // application composed the reviewer; a book without it has no review to read.
+    const reviews = store.read(reader => {
+      if (reader.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", REVIEW_RUN_TABLE) === undefined) return []
+      return reader.all(
+        `SELECT s.session_id FROM ${MODEL_SESSION_TABLE} s JOIN ${REVIEW_RUN_TABLE} r ON r.run_id = s.attempt_id`
+          + ` WHERE r.state IN (${REVIEW_RUN_LIVE_STATES.map(() => '?').join(', ')})`,
+        ...REVIEW_RUN_LIVE_STATES,
+      )
+    })
+    for (const row of reviews) registered.add(String(row['session_id']))
     hydrated = true
   }
 
@@ -401,6 +421,32 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
       registered.add(sessionId)
     },
 
+    registerReview(sessionId: SessionId, runId: string): void {
+      if (typeof sessionId !== 'string' || sessionId === '' || typeof runId !== 'string' || !runId.startsWith(REVIEW_RUN_ID_PREFIX)) {
+        throw new TypeError('dsh-mywork: a reviewer session is registered with a session id and a review run id')
+      }
+      const store = deps.store()
+      if (store === undefined) throw new Error('dsh-mywork: the model-request book is not open, so the session cannot be guarded')
+      store.transaction(tx => {
+        const existing = tx.get(`SELECT attempt_id FROM ${MODEL_SESSION_TABLE} WHERE session_id = ?`, sessionId)
+        if (existing !== undefined) {
+          if (existing['attempt_id'] !== runId) {
+            throw new Error(`dsh-mywork: session "${sessionId}" already runs "${String(existing['attempt_id'])}"`)
+          }
+          return
+        }
+        const run = tx.get(`SELECT task_id, workspace_id, state FROM ${REVIEW_RUN_TABLE} WHERE run_id = ?`, runId)
+        if (run === undefined || !(REVIEW_RUN_LIVE_STATES as readonly unknown[]).includes(run['state'])) {
+          throw new Error(`dsh-mywork: no review run "${runId}" under way owns session "${sessionId}"`)
+        }
+        tx.run(
+          `INSERT INTO ${MODEL_SESSION_TABLE} (session_id, attempt_id, task_id, workspace_id, registered_at) VALUES (?, ?, ?, ?, ?)`,
+          sessionId, runId, String(run['task_id']), String(run['workspace_id']), clock.now(),
+        )
+      })
+      registered.add(sessionId)
+    },
+
     async preStep(step: ModelRequestStep, estimate: ModelRequestEstimate): Promise<ModelRequestVerdict> {
       const chain = chainOf(step)
       const store = deps.store()
@@ -440,10 +486,18 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
         return store.transaction(tx => {
           // A settled attempt has no more work to pay for: a session that outlived
           // its attempt is stopped at its next step — a repeated one included —
-          // instead of spending on its own.
-          const attempt = tx.get('SELECT settled_at FROM attempt WHERE attempt_id = ?', attemptId)
-          if (attempt === undefined || attempt['settled_at'] !== null) {
-            return reject(`attempt "${attemptId}" of the session is ${attempt === undefined ? 'unknown' : 'already settled'}`)
+          // instead of spending on its own. A reviewer session is held to its review
+          // run the same way: once the verdict is in, or the run failed, it is over.
+          if (attemptId.startsWith(REVIEW_RUN_ID_PREFIX)) {
+            const run = tx.get(`SELECT state FROM ${REVIEW_RUN_TABLE} WHERE run_id = ?`, attemptId)
+            if (run === undefined || !(REVIEW_RUN_LIVE_STATES as readonly unknown[]).includes(run['state'])) {
+              return reject(`review run "${attemptId}" of the session is ${run === undefined ? 'unknown' : `"${String(run['state'])}"`}`)
+            }
+          } else {
+            const attempt = tx.get('SELECT settled_at FROM attempt WHERE attempt_id = ?', attemptId)
+            if (attempt === undefined || attempt['settled_at'] !== null) {
+              return reject(`attempt "${attemptId}" of the session is ${attempt === undefined ? 'unknown' : 'already settled'}`)
+            }
           }
           if (tx.get(`SELECT request_key FROM ${MODEL_REQUEST_TABLE} WHERE request_key = ?`, key) !== undefined) {
             return Object.freeze({ kind: 'enter', repeated: true })

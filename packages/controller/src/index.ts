@@ -68,6 +68,7 @@ import {
   type AttemptRunSessionBook,
 } from './attempt-run.ts'
 import { createModelRequestLedger, mountModelRequestGuard, type ModelRequestHost } from './model-request.ts'
+import { createReviewRunBook, mountReviewVerdictTool, type ReviewVerdictToolHost } from './review-run.ts'
 import { workspaceFromRow } from './team-state.ts'
 import { TEAM_WORKSPACE_FIELDS, TEAM_WORKSPACE_TABLE } from './team-state-schema.ts'
 import { createMyWorkApplication } from './app.ts'
@@ -413,6 +414,32 @@ export {
   type ModelRequestVerdict,
   type ModelUsageSettlement,
 } from './model-request.ts'
+export {
+  REVIEW_RUN_ALLOCATION_KEY,
+  REVIEW_RUN_CAPACITY,
+  REVIEW_RUN_CORRELATION_ID,
+  REVIEW_RUN_ID_PREFIX,
+  REVIEW_RUN_LIVE_STATES,
+  REVIEW_RUN_SCHEMA_NAME,
+  REVIEW_RUN_TABLE,
+  REVIEW_VERDICT_TOOL,
+  createReviewRunBook,
+  createReviewRunMigration,
+  createReviewRunner,
+  createReviewVerdictTool,
+  mountReviewVerdictTool,
+  parseReviewVerdict,
+  renderReviewPrompt,
+  reviewRunId,
+  type ReviewRunBook,
+  type ReviewRunRecord,
+  type ReviewRunRow,
+  type ReviewRunStats,
+  type ReviewRunVerdict,
+  type ReviewRunner,
+  type ReviewRunnerDeps,
+  type ReviewerDeclaration,
+} from './review-run.ts'
 /** The production frozen-context port of one attempt (§21.7). */
 export {
   CONTEXT_DECISION_PIN_LIMIT,
@@ -853,9 +880,15 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
       return row === undefined ? undefined : workspaceFromRow(row).budget
     },
   })
+  const runCheckpoints = createAttemptRunCheckpointStore(() => app.store, clock)
   const liveRun = attemptRuntimeEnabled(config)
-    ? liveAttemptRuntime(adapters, clock, createAttemptRunCheckpointStore(() => app.store, clock), modelRequests)
+    ? liveAttemptRuntime(adapters, clock, runCheckpoints, modelRequests)
     : undefined
+  // T05-D1: the autonomous reviewer runs where attempts do. Each review gets a run
+  // port of its own whose session book binds the session to that review, over the
+  // same runtime and checkpoint store the attempts use; the verdict tool records
+  // into the same book.
+  const reviewRuns = createReviewRunBook(() => app.store, clock)
   // §21.7 (T05-A C2): the context of a live attempt is measured against its own
   // workspace's declared layers and the route of the blueprint it froze, both
   // resolved on the call through the application this row builds below.
@@ -878,6 +911,15 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     layout,
     diagnostics: resolved.diagnostics,
     ...(liveRun === undefined ? {} : { attemptRun: liveRun }),
+    ...(liveRun === undefined
+      ? {}
+      : {
+          reviewRun: {
+            book: reviewRuns,
+            runs: sessions => liveAttemptRuntime(adapters, clock, runCheckpoints, sessions),
+            requests: modelRequests,
+          },
+        }),
     ...(liveContext === undefined ? {} : { attemptContext: liveContext }),
     // D05: the platform's token meter, asked for on every measurement so a
     // reloaded `tokenMeter` plugin is the one that measures.
@@ -959,6 +1001,11 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     sessionById: id => (ctx as unknown as { readonly sessions?: { get?(id: string): unknown } }).sessions?.get?.(id),
     warn: message => ctx.logger?.warn?.(message),
   })
+  // The reviewer's one way to state a verdict. It refuses every session but the
+  // one a review run bound, so mounting it everywhere grants nothing.
+  if (liveRun !== undefined && !mountReviewVerdictTool(ctx as unknown as ReviewVerdictToolHost, () => reviewRuns)) {
+    ctx.logger?.warn?.('dsh-mywork: the host has no tool registry, so a reviewer cannot state a verdict and reviews stay queued')
+  }
   // §29/§36: the DSH LLM registry becomes a port the policy can negotiate, and it
   // is registered **before** the application starts: §16.1 observes the catalog
   // before arming the scheduler, so a registry mounted afterwards would leave the

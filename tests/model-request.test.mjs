@@ -93,7 +93,7 @@ test('the request book is an allocated migration, and the application lists it l
   assert.equal(migration.name, controller.MODEL_REQUEST_SCHEMA_NAME)
   let next = controller.MYWORK_DATABASE_MIGRATIONS.at(-1).version
   const schema = controller.myworkDatabaseMigrations({ allocate: () => (next += 1) })
-  assert.deepEqual(schema.slice(-2).map(migration => migration.name), ['model-request', 'model-request-events'])
+  assert.deepEqual(schema.slice(-3).map(migration => migration.name), ['model-request', 'model-request-events', 'review-run'])
   assert.throws(() => controller.createModelRequestEventsMigration(-1), TypeError)
 })
 
