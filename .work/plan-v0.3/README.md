@@ -1,5 +1,11 @@
 # План v0.3 — DSH-MyWork (карта документов)
 
+**Продолжение 2026-11-04 — T05-D2a:** [human-gated autonomous integration](evidence/stage5-t05d2a-2026-11-04.md) (`ec4402e`) закрывает автоматический approve → integration gate → answer → land → gates → done с durable `HumanDecision` перед Git, continuation на safety tick и composed acceptance на fake model с mutation-контролями. Открыты T05-D2b (failed/escalated review), delivery/yield T08, GUI/CLI inbox, T09.
+
+**Продолжение 2026-11-04 — T07-C:** [операторские команды HumanDecision](evidence/stage5-t07c-operator-decisions-2026-11-04.md) подключают application/HTTP inbox и ответы с durable lease/head/CAS/replay; это предпосылка integration gate, доставленная в T05-D2a; delivery/yield T08 остаются открытыми.
+
+**Актуальное продолжение (2026-11-02), редакция 2:** [Stage 5, доведение предыдущих этапов и Harness²](24-STAGE5-CONTINUATION-2026-11-02.md) — текущий HEAD, восемь исследовательских сессий DeepSeek V4.1 Flash max, сверка B/Q и задачи T01–T22. [Глубокое ревью плана](evidence/plan-review-2026-11-02/REVIEW.md) уточняет автономный runtime, human wait/отмену, зависимости, критерии приёмки и milestones M0–M3. Ниже сохранены исторические snapshots кампании.
+
 **Ревью перед этапом 5 (2026-10-15–16):** текущие исправления и границы готовности
 сведены в `evidence/pre-stage5-review-2026-10-15.md`; реестр мастер-плана дополнен
 R-95…R-106. Этап 5 этим ревью не выполнялся. Ниже сохранена история кампании.
