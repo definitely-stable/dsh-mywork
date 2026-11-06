@@ -19,6 +19,7 @@
 import { defineStore } from '@deepseek-ai/dsh-client-store'
 import { browserEnvironment, createBoardFeed, type BoardFeed } from './feed.ts'
 import { browserMovesEnvironment, createBoardMoves, type BoardMoves } from './moves.ts'
+import { browserAttentionEnvironment, createAttention, type AttentionHandle } from './attention.ts'
 import { DICTIONARIES, NS, staticTranslate, type Translate } from './locales.ts'
 import { BOARD_CSS, STYLE_TAG_ID } from './styles.ts'
 import { BoardGlyph, BoardPanel, MYWORK_PANEL_ID, type BoardViewState } from './view.ts'
@@ -130,7 +131,12 @@ function mountStyles(): () => void {
  */
 export function apply(ctx: ClientContext): void {
   const feed = createBoardFeed(browserEnvironment())
-  mountBoard(ctx, feed, createBoardMoves(feed, browserMovesEnvironment()))
+  mountBoard(
+    ctx,
+    feed,
+    createBoardMoves(feed, browserMovesEnvironment()),
+    createAttention(feed, browserAttentionEnvironment()),
+  )
 }
 
 /**
@@ -140,8 +146,14 @@ export function apply(ctx: ClientContext): void {
  * @param ctx - the client root context.
  * @param feed - the data feed the page reads.
  * @param moves - the moves the page sends; default: over `feed`, with the browser's facilities.
+ * @param attention - the resolve-attention commands; default: over `feed`, with the browser's facilities.
  */
-export function mountBoard(ctx: ClientContext, feed: BoardFeed, moves: BoardMoves = createBoardMoves(feed, browserMovesEnvironment())): void {
+export function mountBoard(
+  ctx: ClientContext,
+  feed: BoardFeed,
+  moves: BoardMoves = createBoardMoves(feed, browserMovesEnvironment()),
+  attention: AttentionHandle = createAttention(feed, browserAttentionEnvironment()),
+): void {
   const viewStore = createBoardViewStore()
 
   ctx.effect(mountStyles, 'mywork: stylesheet')
@@ -169,10 +181,11 @@ export function mountBoard(ctx: ClientContext, feed: BoardFeed, moves: BoardMove
     name: 'main',
     key: MYWORK_PANEL_ID,
     store: viewStore,
-    inject: () => ({ feed, moves, t }),
+    inject: () => ({ feed, moves, attention, t }),
   }, BoardPanel)), 'mywork: board page')
 
   ctx.effect(() => () => {
+    attention.stop()
     moves.stop()
     feed.stop()
   }, 'mywork: feed')

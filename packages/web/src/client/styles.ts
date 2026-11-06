@@ -534,6 +534,75 @@ export const BOARD_CSS = `
 .mw-sheet-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .mw-sheet-empty { margin: 0; color: var(--mw-text-2); font-size: 12.5px; }
 
+/* ---- resolve attention: footer controls, confirmation, inbox ---------- */
+/* The footer holds one group per command surface the server published: the
+   move button, and the resolve actions this card's capability names. */
+.mw-attention-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mw-attention-actions .mw-button { flex: 1 1 auto; width: auto; justify-content: center; }
+.mw-attention-missing {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--mw-warn-text);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.mw-attention-body { margin: 2px 0 0; font-size: 11.5px; font-weight: 450; }
+.mw-attention-derived { color: var(--mw-text-3); font-weight: 500; }
+.mw-decisions { margin-top: 20px; display: grid; gap: 4px; }
+.mw-decisions-title { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; font-weight: 650; color: var(--mw-text-2); }
+.mw-decisions-note { margin: 4px 0 0; color: var(--mw-text-3); font-size: 12px; }
+.mw-decisions-note[data-mw-tone="danger"] { color: color-mix(in oklab, var(--mw-danger) 75%, var(--mw-text)); }
+.mw-decision {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 10px;
+  border-radius: var(--mw-radius-sm);
+  background: var(--mw-fill-quiet);
+  border: 0.5px solid var(--mw-line-1);
+}
+.mw-decision-question { margin: 0; font-size: 12.5px; font-weight: 550; overflow-wrap: anywhere; }
+.mw-decision-label { display: block; color: var(--mw-text-3); font-size: 11px; font-weight: 600; }
+.mw-decision-choices { display: flex; flex-wrap: wrap; gap: 6px; }
+.mw-decision-choice {
+  all: unset;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: var(--mw-radius-sm);
+  border: 0.5px solid var(--mw-line-2);
+  background: var(--mw-surface);
+  color: var(--mw-text);
+  font-size: 12.5px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+@media (hover: hover) and (pointer: fine) { .mw-decision-choice:hover { background: var(--mw-hover); } }
+.mw-decision-choice[aria-pressed="true"] { border-color: var(--mw-accent); background: color-mix(in oklab, var(--mw-accent) 12%, var(--mw-surface)); }
+.mw-decision-choice[disabled] { cursor: default; opacity: .5; }
+.mw-decision-reason { display: grid; gap: 6px; }
+.mw-decision-reason .mw-button { justify-self: start; }
+.mw-decisions-result { margin: 10px 0 0; font-size: 12px; color: var(--mw-text-2); }
+.mw-decisions-result[data-mw-tone="success"] { color: color-mix(in oklab, var(--mw-success) 70%, var(--mw-text)); }
+.mw-decisions-result[data-mw-tone="danger"] { color: color-mix(in oklab, var(--mw-danger) 75%, var(--mw-text)); }
+
+/* ---- waiting on a person ---------------------------------------------- */
+.mw-waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  justify-self: start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--mw-warn) 12%, transparent);
+  color: var(--mw-warn-text);
+  font-size: 11.5px;
+  font-weight: 570;
+}
+
 /* ---- whole-board states ---------------------------------------------- */
 .mw-state {
   flex: 1 1 auto;
@@ -601,8 +670,8 @@ dialog.mw-inspector::backdrop { background: color-mix(in oklab, CanvasText 28%, 
 .mw-inspector .mw-details { border: 0; padding: 0; font-size: 13px; }
 .mw-inspector .mw-details dl { gap: 6px; }
 .mw-inspector .mw-details dt:not(:first-child) { margin-top: 16px; }
-.mw-inspector-actions { flex: none; padding: 14px 18px; border-top: 1px solid var(--mw-line-1); }
-.mw-inspector-actions .mw-button { justify-content: center; width: 100%; box-sizing: border-box; min-height: 36px; }
+.mw-inspector-actions { flex: none; display: grid; gap: 8px; padding: 14px 18px; border-top: 1px solid var(--mw-line-1); }
+.mw-inspector-actions > .mw-button { justify-content: center; width: 100%; box-sizing: border-box; min-height: 36px; }
 .mw-inspector-seat[data-mw-closing] .mw-inspector { opacity: 0; transform: translateX(12px); transition-duration: .15s; }
 .mw-confirmation { pointer-events: none; position: absolute; inset: -1px; border: 2px solid var(--mw-success); border-radius: inherit; background: color-mix(in oklab, var(--mw-success) 8%, transparent); opacity: 0; }
 @starting-style { .mw-inspector { opacity: 0; transform: translateX(12px); } }
@@ -644,11 +713,11 @@ dialog.mw-inspector::backdrop { background: color-mix(in oklab, CanvasText 28%, 
   .mw-lane[data-mw-drop="legal"] { box-shadow: inset 0 0 0 2px var(--mw-accent); }
 }
 @media (forced-colors: active) {
-  .mw-card, .mw-lane, .mw-banner, .mw-chip, .mw-seg { border: 1px solid CanvasText; }
+  .mw-card, .mw-lane, .mw-banner, .mw-chip, .mw-seg, .mw-decision, .mw-waiting, .mw-decisions { border: 1px solid CanvasText; }
   .mw-seg-bar, .mw-chip-dot, .mw-pulse, .mw-lane-head::before { background: Highlight; forced-color-adjust: none; }
   .mw-seg[aria-pressed="true"] { outline: 2px solid Highlight; }
   .mw-lane[data-mw-drop="legal"] { outline: 2px dashed Highlight; }
-  .mw-sheet, .mw-notice, .mw-target { border: 1px solid CanvasText; }
+  .mw-sheet, .mw-notice, .mw-target, .mw-decision-choice { border: 1px solid CanvasText; }
   .mw-drop-line { background: Highlight; forced-color-adjust: none; }
   .mw-seg[data-mw-drop="legal"] { outline: 2px dashed Highlight; }
 }

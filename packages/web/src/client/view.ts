@@ -18,7 +18,17 @@
  */
 
 import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
-import type { BoardCard, BoardMoves, BoardSnapshot, BoardZone, EpochMs, RezoneTarget } from '@dsh-mywork/contracts'
+import type {
+  AttentionEvidence,
+  AttentionRefusalReason,
+  BoardCard,
+  BoardMoves,
+  BoardSnapshot,
+  BoardZone,
+  EpochMs,
+  NeedsAttentionReason,
+  RezoneTarget,
+} from '@dsh-mywork/contracts'
 import { BOARD_LANES, LANE_TONES, laneOfState, type BoardLane, type LaneTone } from './board/lanes.ts'
 import { BOARD_INSPECTOR_MIN_WIDTH_PX } from './board/layout.ts'
 import { createBoardMotion } from './board/motion.ts'
@@ -28,9 +38,107 @@ import type { BoardFeed, FeedLink, FeedState } from './feed.ts'
 import { glyph } from './icons.ts'
 import type { RefusalCode, Translate, WordKey } from './locales.ts'
 import { KNOWN_REFUSALS, type BoardMoves as MovesHandle, type MovesState } from './moves.ts'
+import {
+  ATTENTION_REFUSALS,
+  type AttentionHandle,
+  type AttentionInbox,
+  type AttentionNotice as AttentionNoticeState,
+  type AttentionSheet,
+  type AttentionState,
+} from './attention.ts'
 
 /** Refusal codes that have their own words; anything else reads as `other`. */
 const KNOWN_REFUSAL_WORDS: ReadonlySet<string> = new Set(KNOWN_REFUSALS)
+
+/** Attention refusal discriminants that have their own words. */
+const ATTENTION_REFUSAL_WORDS: ReadonlySet<string> = new Set(ATTENTION_REFUSALS)
+
+/** Refusal codes the shared dictionary can word, mapped onto its keys. */
+const ATTENTION_REFUSAL_KEYS: Readonly<Record<string, RefusalCode>> = Object.freeze({
+  STALE_REVISION: 'STALE_REVISION',
+  TASK_CONFLICT: 'TASK_CONFLICT',
+  REASON_REQUIRED: 'REASON_REQUIRED',
+  ADAPTER_UNAVAILABLE: 'ADAPTER_UNAVAILABLE',
+  CONTRACT_MISMATCH: 'CONTRACT_MISMATCH',
+  LEASE_LOST: 'LEASE_LOST',
+  auth: 'auth',
+  offline: 'offline',
+  other: 'other',
+})
+
+/**
+ * The words for an attention refusal: the discriminator the server put in
+ * `details.refusal` when it named one, else the shared refusal dictionary.
+ * @param code - refusal discriminant or folded code.
+ * @param t - translate.
+ */
+function attentionRefusalText(code: string, t: Translate): string {
+  if (ATTENTION_REFUSAL_WORDS.has(code)) return t(`attention.refusal.${code as AttentionRefusalReason}` as WordKey)
+  const key = ATTENTION_REFUSAL_KEYS[code] ?? (KNOWN_REFUSAL_WORDS.has(code) ? (code as RefusalCode) : 'other')
+  return t(`refusal.${key}`)
+}
+
+/** The trigger a card shows, from the published capability when there is one. */
+interface CardTrigger {
+  /** The concrete trigger, when one is known. */
+  readonly reason?: NeedsAttentionReason
+  /** Where it came from, as the server published it — or as far as the snapshot proves it. */
+  readonly source?: 'recorded' | 'derived' | 'unrecorded'
+  /**
+   * Decision the card waits on, when the server named one.
+   *
+   * LIMIT (T08-F2, Lead-approved): no contract field publishes the attempt
+   * state, so a badge built from this fact says "a decision is pending for this
+   * card" — what the deployment can prove. It must not be read as "the attempt
+   * is `waiting-human`"; a future capability that publishes that state extends
+   * the badge from the published value, never from a guessed one.
+   */
+  readonly decisionId?: string
+}
+
+/**
+ * The provenance of a card's trigger, as far as the published snapshot proves it
+ * (review finding, T08-A independent review).
+ *
+ * A card capability publishes `reasonSource` outright. A controller that holds
+ * no lease publishes no capability at all (`attentionFactsOf` needs the
+ * leadership epoch), and the legacy `BoardAttention` carries only the reason and
+ * the decision — it cannot say whether the trigger was recorded. The client must
+ * not claim "recorded by MyWork" for that: the one derivation the catalogue
+ * itself defines (AF §5.2/§5.4: an expired decision on a `needs-attention` task
+ * *is* the condition for `human-gate-deadline-exceeded`, and no other reason has
+ * a decision-derived condition) is shown as derived when the legacy fact names
+ * both that reason and the decision; every other unpublished trigger is honestly
+ * "not recorded".
+ * @param card - the card.
+ * @param trigger - the reason and decision the card published.
+ * @returns the provenance, or `undefined` when the card names no trigger.
+ */
+function provenanceOf(card: BoardCard, trigger: CardTrigger): CardTrigger['source'] {
+  const capability = card.capabilities?.resolveAttention
+  if (capability !== undefined) return capability.reasonSource
+  if (trigger.reason === undefined) return undefined
+  if (trigger.reason === 'human-gate-deadline-exceeded' && trigger.decisionId !== undefined) return 'derived'
+  return 'unrecorded'
+}
+
+/**
+ * What a card's attention row says. The capability is the authority the server
+ * published (T08-A2); the placement's own `attention` is kept for snapshots
+ * from a build that predates it (or a controller that holds no lease).
+ * @param card - the card.
+ */
+function triggerOf(card: BoardCard): CardTrigger {
+  const capability = card.capabilities?.resolveAttention
+  const decisionId = capability?.decisionId ?? card.attention?.decisionId
+  const reason = capability?.reason ?? card.attention?.reason
+  const base: CardTrigger = {
+    ...(reason === undefined ? {} : { reason }),
+    ...(decisionId === undefined ? {} : { decisionId }),
+  }
+  const source = provenanceOf(card, base)
+  return { ...base, ...(source === undefined ? {} : { source }) }
+}
 
 /** Panel id: the sidebar row's `id` and the `main` seat's `key` (B-26). */
 export const MYWORK_PANEL_ID = 'mywork'
@@ -64,6 +172,8 @@ export interface BoardPanelProps {
   readonly feed: BoardFeed
   /** The moves, from the registration's `inject`. */
   readonly moves: MovesHandle
+  /** The attention commands, from the registration's `inject`. */
+  readonly attention: AttentionHandle
   /** Translate, from the registration's `inject`. */
   readonly t: Translate
 }
@@ -159,9 +269,10 @@ function isLive(card: BoardCard): boolean {
  * @param props - the seat's share plus the registration's face.
  */
 export function BoardPanel(props: BoardPanelProps): ReactElement {
-  const { feed, t, actions, moves } = props
+  const { feed, t, actions, moves, attention } = props
   const state = useSyncExternalStore(feed.subscribe, feed.getState)
   const interaction = useSyncExternalStore(moves.subscribe, moves.getState)
+  const attentionState = useSyncExternalStore(attention.subscribe, attention.getState)
   const view = props.useStore(snapshot => snapshot)
   const snapshot = state.snapshot
   const groups = useMemo(() => snapshot === undefined ? [] : groupByLane(snapshot), [snapshot])
@@ -206,6 +317,23 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
     moves.focusReturned()
   }, [returnFocus, returnTo, moves, selected?.taskId])
 
+  // The resolve sheet asks for focus back the same way: to the card's own title
+  // control, if the card is still on the board, and to "all statuses" when the
+  // server's answer took it off the board (a cancelled card has no node).
+  const attentionFocus = attentionState.returnFocus
+  useEffect(() => {
+    if (attentionFocus === undefined || typeof document === 'undefined') return
+    if (selected !== undefined && selected.taskId !== attentionFocus.taskId) {
+      attention.focusReturned()
+      return
+    }
+    const card = [...document.querySelectorAll<HTMLElement>('[data-mw-card]')].find(node => node.getAttribute('data-mw-card') === attentionFocus.taskId)
+    const control = card?.querySelector<HTMLElement>('.mw-card-toggle')
+    const target = control ?? document.querySelector<HTMLElement>('[data-mw-all]')
+    target?.focus()
+    attention.focusReturned()
+  }, [attentionFocus, attention, selected?.taskId])
+
   // `offline` is the panel's own word: the controller did not answer at all,
   // which is not the contract's `unavailable` (answered, but no task graph).
   const panelState = snapshot?.panelState ?? (state.link === 'offline' ? 'offline' : 'loading')
@@ -231,15 +359,22 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
   } else {
     const sheet = interaction.sheet
     const sheetCard = sheet === undefined ? undefined : allCards.find(card => card.taskId === sheet.taskId)
+    const attentionSheet = attentionState.sheet
+    const attentionSheetCard = attentionSheet === undefined ? undefined : allCards.find(card => card.taskId === attentionSheet.taskId)
     const empty = snapshot.panelState === 'empty' || (snapshot.panelState === 'ready' && visibleCards.length === 0)
     const visibleSheet = !empty && sheetCard !== undefined
     const banner = bannerOf(snapshot, state.now, t)
     if (banner !== undefined) children.push(h(Banner, { key: 'banner', ...banner, t, onRetry: () => void feed.refresh() }))
     // The polite region is always in the document, so a screen reader announces
     // the text put into it rather than missing a region that arrived with it.
-    children.push(h(Announcer, { key: 'announce', notice: interaction.notice, snapshot, t }))
+    children.push(h(Announcer, { key: 'announce', notice: interaction.notice, resolved: attentionState.notice, snapshot, t }))
     if (interaction.notice?.kind === 'refused' && !visibleSheet) {
       children.push(h(Notice, { key: 'notice', notice: interaction.notice, snapshot, moves, t }))
+    }
+    // A refusal shown inside the open resolve sheet is not repeated below it.
+    const resolveAnswer = attentionState.notice
+    if (resolveAnswer !== undefined && resolveAnswer.kind !== 'resolved' && attentionSheet === undefined) {
+      children.push(h(AttentionNoticeView, { key: 'attention-notice', notice: resolveAnswer, snapshot, attention, t }))
     }
     if (empty) {
       children.push(h(BoardState, { key: 'state', kind: 'empty', t }))
@@ -248,11 +383,17 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
         h(Lanes, { groups, view, actions, t, now: state.now, context }),
         selected === undefined ? null : h(Inspector, {
           card: selected, laneCards: groups.find(group => group.lane === laneOfState(selected.exactState))?.cards ?? [], t, context,
+          attention, attentionState, snapshot,
           onClose: () => actions.toggleCard(selected.taskId),
         })))
       if (sheet !== undefined && sheetCard !== undefined) {
         const laneCards = groups.find(group => group.lane === laneOfState(sheetCard.exactState))?.cards ?? []
         children.push(h(MoveSheetView, { key: 'sheet', card: sheetCard, laneCards, context, snapshot, t }))
+      }
+      if (attentionSheet !== undefined && attentionSheetCard !== undefined) {
+        children.push(h(AttentionDialogView, {
+          key: 'attention-sheet', card: attentionSheetCard, sheet: attentionSheet, attention, t,
+        }))
       }
     }
   }
@@ -663,6 +804,7 @@ function Card(props: {
     meta.push(h('span', { key: 'done', className: 'mw-meta-item' }, glyph('clock', 12), t('card.finished', { t: relativeAge(card.completedAt, now, t) })))
   }
   const title = card.title === '' ? card.taskId : card.title
+  const trigger = triggerOf(card)
 
   return h('div', {
     className: 'mw-card',
@@ -672,7 +814,7 @@ function Card(props: {
     'data-mw-tone': toneOfCard(card),
     'data-mw-card-expanded': expanded ? '' : undefined,
     'data-mw-live': isLive(card) && !pending ? '' : undefined,
-    'data-mw-attention': card.attention?.reason,
+    'data-mw-attention': trigger.reason ?? (card.exactState === 'needs-attention' ? 'unrecorded' : undefined),
     'data-mw-pending': pending ? '' : undefined,
     'data-mw-dragging': dragged?.taskId === card.taskId ? '' : undefined,
     'aria-busy': pending ? 'true' : undefined,
@@ -744,9 +886,29 @@ function Card(props: {
         onToggle()
       },
     }, title)),
-  card.attention === undefined
+  trigger.reason === undefined
+    ? card.exactState === 'needs-attention'
+      // The server published no trigger at all: the card says so rather than
+      // inventing one (AF §5.4, D-15).
+      ? h('div', { className: 'mw-attention' }, h('span', null, glyph('alert', 14)), t('attention.unrecorded'))
+      : null
+    : h('div', { className: 'mw-attention' },
+      h('span', null, glyph('alert', 14)),
+      h('span', null,
+        t(`attention.${trigger.reason}`),
+        trigger.source === 'derived'
+          // An inferred trigger is never presented as a recorded one.
+          ? h('span', { className: 'mw-attention-derived', 'data-mw-attention-derived': 'derived' }, ' · ', t('attention.derived'))
+          : null)),
+  // LIMIT (T08-F2, Lead-approved): no contract field publishes the attempt
+  // state, so the badge claims only what the deployment can prove — a decision
+  // is pending for this card (`capability.decisionId`). It is not a claim that
+  // the attempt is `waiting-human`; a future capability that publishes that
+  // fact extends the badge from the published value, never from a guessed one.
+  trigger.decisionId === undefined
     ? null
-    : h('div', { className: 'mw-attention' }, h('span', null, glyph('alert', 14)), t(`attention.${card.attention.reason}`)),
+    : h('span', { className: 'mw-waiting', 'data-mw-waiting': 'decision', title: t('attention.waiting') },
+      glyph('clock', 12), t('attention.waiting')),
   card.moveReason === undefined
     ? null
     : h('p', { className: 'mw-move-reason' }, h('span', { className: 'mw-move-reason-label' }, t('card.reason')), card.moveReason),
@@ -755,9 +917,16 @@ function Card(props: {
 
 /** Responsive inspector: native dialog provides focus trapping on narrow panels. */
 function Inspector(props: {
-  readonly card: BoardCard; readonly laneCards: readonly BoardCard[]; readonly t: Translate; readonly context: MoveContext; readonly onClose: () => void
+  readonly card: BoardCard
+  readonly laneCards: readonly BoardCard[]
+  readonly t: Translate
+  readonly context: MoveContext
+  readonly attention: AttentionHandle
+  readonly attentionState: AttentionState
+  readonly snapshot: BoardSnapshot
+  readonly onClose: () => void
 }): ReactElement {
-  const { card, t, context, onClose } = props
+  const { card, t, context, onClose, attention, attentionState, snapshot } = props
   const seat = useRef<HTMLDivElement | null>(null)
   const dialog = useRef<HTMLDialogElement | null>(null)
   const [overlay, setOverlay] = useState(false)
@@ -804,6 +973,74 @@ function Inspector(props: {
     } else finish()
   }
   const id = `mw-inspector-${card.taskId}`
+  const trigger = triggerOf(card)
+  const capability = card.capabilities?.resolveAttention
+  // The inspector footer shows a command the deployment publishes and the card
+  // was given a capability for, and nothing the client infers from the card's
+  // state, lane or trigger name (§T08:406, D-05..D-08).
+  const resolveOffered = capability !== undefined
+    && snapshot.commands?.includes('task.resolve-attention') === true
+    && snapshot.workspaceId !== undefined
+  const resolvePending = attentionState.pending.includes(card.taskId)
+  const resolving = attentionState.sheet?.taskId === card.taskId
+  const inbox = attentionState.inbox?.taskId === card.taskId ? attentionState.inbox : undefined
+  // The decision inbox is read when the inspector opens on a card whose attempt
+  // may wait on a person. The store guards against a second read of the same
+  // card, so a renderer that runs effects on every pass asks the server once.
+  useEffect(() => {
+    if (card.exactState !== 'needs-attention' || snapshot.workspaceId === undefined) return
+    if (inbox !== undefined) return
+    attention.loadInbox(card, snapshot.workspaceId)
+  }, [card, card.taskId, card.exactState, snapshot.workspaceId, inbox, attention])
+  const attentionBody = trigger.reason === undefined
+    ? card.exactState === 'needs-attention'
+      ? h('div', { className: 'mw-attention', 'data-mw-tone': 'danger', 'data-mw-attention': 'unrecorded' },
+        glyph('alert', 14),
+        h('div', null,
+          h('div', null, t('attention.unrecorded')),
+          h('p', { className: 'mw-attention-body' }, t('attention.unrecorded.body'))))
+      : null
+    : h('div', { className: 'mw-attention', 'data-mw-tone': 'danger' },
+      glyph('alert', 14),
+      h('span', null,
+        t(`attention.${trigger.reason}`),
+        trigger.source === 'derived'
+          ? h('span', { className: 'mw-attention-derived', 'data-mw-attention-derived': 'derived' }, ' · ', t('attention.derived'))
+          : null))
+  const footer: ReactNode[] = []
+  if (context.allowed !== undefined && !context.interaction.pending.includes(card.taskId)) {
+    footer.push(h('button', { key: 'move', type: 'button', className: 'mw-button', onClick: () => { close(false); context.moves.openMenu(card) } }, glyph('move', 14), t('details.move')))
+  }
+  if (resolveOffered && capability !== undefined) {
+    footer.push(h('div', {
+      key: 'resolve',
+      className: 'mw-attention-actions',
+      ...(capability.actions.length === 0 ? {} : { 'data-mw-attention-actions': '' }),
+    },
+    ...capability.actions.map(action => h('button', {
+      key: action.action,
+      type: 'button',
+      className: 'mw-button mw-attention-action',
+      'data-mw-attention-action': action.action,
+      disabled: resolvePending || resolving,
+      'aria-busy': resolvePending ? 'true' : undefined,
+      onClick: () => attention.open(card, action.action),
+    }, t(`attention.action.${action.action}`))),
+    // The evidence an absent action is waiting on, token by token: the card
+    // explains what is missing instead of guessing (§7.5).
+    capability.missing.length === 0
+      ? null
+      : h('p', {
+        key: 'missing',
+        className: 'mw-attention-missing',
+        'data-mw-attention-missing': capability.missing.join(' '),
+      }, t('attention.missing.title'), ' ',
+      ...capability.missing.map((evidence: AttentionEvidence, index: number) =>
+        h('span', { key: evidence }, index === 0 ? '' : ', ', t(`attention.missing.${evidence}`)))),
+    capability.actions.length === 0 && capability.missing.length === 0
+      ? h('p', { key: 'none', className: 'mw-attention-missing' }, t('attention.none'))
+      : null))
+  }
   const contents = [
     h('header', { key: 'head', className: 'mw-inspector-head' },
       h('div', null, h('span', { className: 'mw-inspector-eyebrow' }, t('details.title')), h('span', { className: 'mw-card-id' }, card.taskId)),
@@ -812,11 +1049,13 @@ function Inspector(props: {
       }, glyph('close', 16))),
     h('div', { key: 'body', className: 'mw-inspector-scroll' },
       h('h2', { id: `${id}-title`, className: 'mw-inspector-title' }, card.title || card.taskId),
-      card.attention === undefined ? null : h('div', { className: 'mw-attention', 'data-mw-tone': 'danger' }, glyph('alert', 14), t(`attention.${card.attention.reason}`)),
+      attentionBody,
       card.moveReason === undefined ? null : h('p', { className: 'mw-inspector-reason' }, h('strong', null, t('card.reason')), card.moveReason),
-      h(CardDetails, { card, id: `${id}-facts`, t })),
-    context.allowed === undefined || context.interaction.pending.includes(card.taskId) ? null : h('footer', { key: 'actions', className: 'mw-inspector-actions' },
-      h('button', { type: 'button', className: 'mw-button', onClick: () => { close(false); context.moves.openMenu(card) } }, glyph('move', 14), t('details.move'))),
+      h(CardDetails, { card, id: `${id}-facts`, t }),
+      card.exactState === 'needs-attention' && (inbox !== undefined || capability?.decisionId !== undefined)
+        ? h(DecisionInbox, { key: 'inbox', inbox, attention, t })
+        : null),
+    footer.length === 0 ? null : h('footer', { key: 'actions', className: 'mw-inspector-actions' }, ...footer),
   ]
   return h('div', { className: 'mw-inspector-seat', ref: seat, 'data-mw-closing': closing ? '' : undefined },
     h(overlay ? 'dialog' : 'aside', {
@@ -848,6 +1087,16 @@ function CardDetails(props: { readonly card: BoardCard; readonly id: string; rea
     rows.push(h('dt', { key: `${key}-t` }, label), h('dd', { key: `${key}-d` }, value))
   }
   row('state', t('details.state'), t(`state.${card.exactState}`))
+  if (card.exactState === 'needs-attention') {
+    const trigger = triggerOf(card)
+    // The provenance row never claims more than the snapshot proves: without a
+    // published capability it is the legacy fact's reason (or "not recorded"),
+    // not an assumption that MyWork recorded the trigger (review finding).
+    const source = trigger.source
+    row('attention', t('attention.reason'), trigger.reason === undefined ? t('attention.unrecorded') : t(`attention.${trigger.reason}`))
+    if (source !== undefined) row('attention-source', t('attention.source'), t(`attention.source.${source}`))
+    if (trigger.decisionId !== undefined) row('attention-decision', t('attention.decisionId'), trigger.decisionId)
+  }
   if (card.roleId !== undefined) row('role', t('card.role'), card.roleId)
   if (card.assignee !== undefined) row('holder', t('details.holder'), card.assignee)
   if (card.activeAttemptId !== undefined) row('attempt', t('details.attempt'), card.activeAttemptId)
@@ -863,24 +1112,32 @@ function nameOf(snapshot: BoardSnapshot, taskId: string): string {
 }
 
 /**
- * The polite live region. Always present; it holds the words of the last move
- * that landed — the card moving is the visible answer, this is the audible one.
+ * The polite live region. Always present; it holds the words of the last move or
+ * resolution that landed — the card changing is the visible answer, this is the
+ * audible one. One region for both surfaces, because two polite regions would
+ * make a screen reader race them against each other.
  */
 function Announcer(props: {
   readonly notice: MovesState['notice']
+  readonly resolved: AttentionNoticeState | undefined
   readonly snapshot: BoardSnapshot
   readonly t: Translate
 }): ReactElement {
-  const { notice, snapshot, t } = props
-  const words = notice?.kind !== 'moved'
+  const { notice, resolved, snapshot, t } = props
+  const moved = notice?.kind !== 'moved'
     ? ''
     : notice.position !== undefined
       ? t('notice.reordered', { title: nameOf(snapshot, notice.taskId), n: notice.position.n, of: notice.position.of })
       : t('notice.moved', { title: nameOf(snapshot, notice.taskId), state: t(`state.${notice.code}` as WordKey) })
+  const resolvedWords = resolved?.kind !== 'resolved' || resolved.toState === undefined
+    ? ''
+    : t('attention.resolved', { title: nameOf(snapshot, resolved.taskId), state: t(`state.${resolved.toState}`) })
+  const words = moved === '' ? resolvedWords : moved
   // The words sit in a child keyed by the answer, so the same words for a second
   // answer (Alt+Down twice) are a new node — and are announced again.
+  const at = moved === '' ? resolved?.at : notice?.at
   return h('div', { className: 'mw-visually-hidden', role: 'status', 'aria-live': 'polite' },
-    words === '' ? null : h('span', { key: String(notice?.at ?? 0) }, words))
+    words === '' ? null : h('span', { key: String(at ?? 0) }, words))
 }
 
 /** A refusal: an alert with its reason, until dismissed or replaced by the next answer. */
@@ -908,6 +1165,189 @@ function Notice(props: {
         dialog?.querySelector<HTMLElement>('textarea:not(:disabled), [data-mw-target]:not(:disabled), .mw-sheet-actions button:not(:disabled)')?.focus()
       },
     }, glyph('close', 14)))
+}
+
+/** A refused or unconfirmed resolution: an alert with the server's code, until dismissed. */
+function AttentionNoticeView(props: {
+  readonly notice: AttentionNoticeState
+  readonly snapshot: BoardSnapshot
+  readonly attention: AttentionHandle
+  readonly t: Translate
+}): ReactElement {
+  const { notice, snapshot, attention, t } = props
+  const unknown = notice.kind === 'unknown'
+  return h('div', {
+    className: 'mw-notice mw-attention-notice',
+    role: 'alert',
+    'data-mw-attention-notice': notice.kind,
+    'data-mw-refusal': notice.code,
+    'data-mw-tone': 'danger',
+  },
+  h('span', { className: 'mw-banner-icon' }, glyph('alert', 18)),
+  h('div', null,
+    h('div', { className: 'mw-banner-title' }, unknown ? t('attention.unknown') : t('attention.refused', { title: nameOf(snapshot, notice.taskId) })),
+    h('div', { className: 'mw-banner-body' }, unknown ? t('attention.unknown.body') : attentionRefusalText(notice.code, t))),
+  h('button', {
+    type: 'button', className: 'mw-icon-button', 'aria-label': t('notice.dismiss'),
+    onClick: () => attention.dismiss(),
+  }, glyph('close', 14)))
+}
+
+/**
+ * The confirmation sheet in front of one published action (T08-F2 §7.2): the
+ * action the inspector footer offered, the note an action marked
+ * `noteRequired` cannot be sent without (D-04), and the refusal of its last
+ * attempt. Escape closes it without resolving; Ctrl+Enter confirms.
+ */
+function AttentionDialogView(props: {
+  readonly card: BoardCard
+  readonly sheet: AttentionSheet
+  readonly attention: AttentionHandle
+  readonly t: Translate
+}): ReactElement {
+  const { card, sheet, attention, t } = props
+  const capability = card.capabilities?.resolveAttention
+  const headingId = `mw-attention-${card.taskId}`
+  const noteId = `mw-attention-note-${card.taskId}`
+  const title = card.title === '' ? card.taskId : card.title
+  const sending = sheet.sending === true
+  const blocked = sheet.noteRequired && sheet.note.trim() === ''
+  return h('div', {
+    className: 'mw-sheet mw-attention-dialog',
+    role: 'dialog',
+    'aria-modal': 'false',
+    'aria-labelledby': headingId,
+    'data-mw-attention-dialog': sheet.action,
+    onKeyDown: (event: KeyEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        attention.close()
+      }
+    },
+  },
+  h('header', { className: 'mw-sheet-head' },
+    h('span', { className: 'mw-sheet-kicker' }, glyph('alert', 14), t('attention.actions.title')),
+    h('h2', { className: 'mw-sheet-title', id: headingId }, title),
+    h('span', { className: 'mw-card-id' }, `${card.taskId} · ${t(`state.${card.exactState}`)}`)),
+  capability?.reason === undefined ? null : h('p', { className: 'mw-sheet-target' }, t(`attention.${capability.reason}`)),
+  sheet.error === undefined
+    ? null
+    : h('p', { key: 'error', className: 'mw-sheet-error', role: 'alert', 'data-mw-refusal': sheet.error },
+      glyph('alert', 14), attentionRefusalText(sheet.error, t)),
+  h('label', { key: 'label', className: 'mw-sheet-label', htmlFor: noteId }, sheet.noteRequired ? t('attention.note.required') : t('attention.note')),
+  h('textarea', {
+    key: 'note',
+    id: noteId,
+    className: 'mw-reason',
+    rows: 3,
+    maxLength: 500,
+    value: sheet.note,
+    autoFocus: true,
+    placeholder: t('attention.note'),
+    onChange: (event: { readonly target: { readonly value: string } }) => attention.setNote(event.target.value),
+    onKeyDown: (event: KeyEvent) => {
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault()
+        attention.confirm()
+      }
+    },
+  }),
+  h('div', { key: 'actions', className: 'mw-sheet-actions' },
+    h('button', { type: 'button', className: 'mw-button', onClick: () => attention.close() }, t('attention.cancel')),
+    h('button', {
+      type: 'button',
+      className: 'mw-button mw-button-primary',
+      disabled: sending || blocked,
+      'aria-busy': sending ? 'true' : undefined,
+      onClick: () => attention.confirm(),
+    }, sending ? t('attention.sending') : t(`attention.action.${sheet.action}`))))
+}
+
+/**
+ * The card's pending decisions (T08-F2 §7.4): a **recording** surface over the
+ * existing owner routes. It lists what the server says is open, answers with
+ * the decision's own revision and the inbox's epoch, and shows the result as
+ * recorded — it does not claim the answer reached a session (T08-C/D own that).
+ */
+function DecisionInbox(props: {
+  readonly inbox: AttentionInbox | undefined
+  readonly attention: AttentionHandle
+  readonly t: Translate
+}): ReactElement | null {
+  const { inbox, attention, t } = props
+  if (inbox === undefined) return null
+  const sending = inbox.sending ?? []
+  const result = inbox.result
+  const resultWords = result === undefined
+    ? ''
+    : result.kind === 'recorded'
+      ? t('attention.decision.recorded')
+      : result.kind === 'unknown'
+        ? `${t('attention.unknown')} ${t('attention.unknown.body')}`
+        : attentionRefusalText(result.code ?? 'other', t)
+  const body: ReactNode[] = []
+  if (inbox.loading) body.push(h('p', { key: 'loading', className: 'mw-decisions-note' }, t('attention.decision.loading')))
+  if (inbox.error !== undefined) {
+    body.push(h('p', { key: 'error', className: 'mw-decisions-note', role: 'alert', 'data-mw-tone': 'danger' }, t('attention.decision.unavailable')))
+  }
+  if (!inbox.loading && inbox.error === undefined && inbox.decisions.length === 0) {
+    body.push(h('p', { key: 'none', className: 'mw-decisions-note' }, t('attention.decision.none')))
+  }
+  for (const decision of inbox.decisions) {
+    const held = inbox.drafts?.[decision.decisionId]
+    const waitingOnReason = held !== undefined && held.choice !== undefined && decision.reasonRequired.includes(held.choice)
+    const reasonId = `mw-decision-reason-${decision.decisionId}`
+    body.push(h('div', { key: decision.decisionId, className: 'mw-decision', 'data-mw-decision': decision.decisionId },
+      h('p', { className: 'mw-decision-question' },
+        h('span', { className: 'mw-decision-label' }, t('attention.decision.question')), decision.question),
+      h('div', { className: 'mw-decision-choices', role: 'group', 'aria-label': t('attention.decision.question') },
+        ...decision.choices.map((choice: string) => h('button', {
+          key: choice,
+          type: 'button',
+          className: 'mw-decision-choice',
+          'data-mw-decision-answer': choice,
+          'aria-pressed': held?.choice === choice ? 'true' : 'false',
+          disabled: sending.includes(decision.decisionId),
+          onClick: () => attention.chooseAnswer(decision, choice),
+        }, choice))),
+      waitingOnReason && held !== undefined && held.choice !== undefined
+        ? h('div', { key: 'reason', className: 'mw-decision-reason' },
+          h('label', { className: 'mw-sheet-label', htmlFor: reasonId }, t('attention.decision.reason')),
+          h('textarea', {
+            id: reasonId,
+            className: 'mw-reason',
+            rows: 2,
+            maxLength: 2000,
+            autoFocus: true,
+            value: held.reason,
+            onChange: (event: { readonly target: { readonly value: string } }) => attention.setAnswerReason(decision.decisionId, event.target.value),
+            onKeyDown: (event: KeyEvent) => {
+              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                event.preventDefault()
+                attention.submitAnswer(decision.decisionId)
+              }
+            },
+          }),
+          h('button', {
+            type: 'button',
+            className: 'mw-button mw-button-primary',
+            disabled: held.reason.trim() === '' || sending.includes(decision.decisionId),
+            onClick: () => attention.submitAnswer(decision.decisionId),
+          }, t('attention.decision.answer')))
+        : null))
+  }
+  if (result !== undefined) {
+    body.push(h('p', {
+      key: 'result',
+      className: 'mw-decisions-result',
+      role: result.kind === 'recorded' ? 'status' : 'alert',
+      'data-mw-tone': result.kind === 'recorded' ? 'success' : 'danger',
+      ...(result.kind === 'recorded' ? {} : { 'data-mw-refusal': result.code ?? 'other' }),
+    }, resultWords))
+  }
+  return h('section', { className: 'mw-decisions', 'aria-label': t('attention.decision.title') },
+    h('h3', { className: 'mw-decisions-title' }, glyph('inbox', 14), t('attention.decision.title')),
+    ...body)
 }
 
 /**

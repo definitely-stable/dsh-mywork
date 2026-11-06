@@ -9,7 +9,14 @@
  * @module
  */
 
-import type { NeedsAttentionReason, RezoneTarget, TaskState } from '@dsh-mywork/contracts'
+import type {
+  AttentionAction,
+  AttentionEvidence,
+  AttentionRefusalReason,
+  NeedsAttentionReason,
+  RezoneTarget,
+  TaskState,
+} from '@dsh-mywork/contracts'
 import type { BoardLane } from './board/lanes.ts'
 import type { DropRefusal } from './board/moves.ts'
 
@@ -98,6 +105,40 @@ export interface Dictionary {
   readonly 'notice.partial': string
   readonly 'move.final': string
   readonly 'notice.dismiss': string
+  // Resolving a card that needs a human (T08-F2). The action names, the missing
+  // evidence and the refusal discriminants are typed records below, so a new
+  // catalogue row or token is a compile error until it has words.
+  readonly 'attention.actions.title': string
+  readonly 'attention.note': string
+  readonly 'attention.note.required': string
+  readonly 'attention.cancel': string
+  readonly 'attention.confirm': string
+  readonly 'attention.sending': string
+  readonly 'attention.resolved': string
+  readonly 'attention.refused': string
+  readonly 'attention.unknown': string
+  readonly 'attention.unknown.body': string
+  readonly 'attention.unrecorded': string
+  readonly 'attention.unrecorded.body': string
+  readonly 'attention.missing.title': string
+  readonly 'attention.none': string
+  readonly 'attention.reason': string
+  readonly 'attention.source': string
+  readonly 'attention.source.recorded': string
+  readonly 'attention.source.derived': string
+  readonly 'attention.source.unrecorded': string
+  readonly 'attention.decisionId': string
+  readonly 'attention.derived': string
+  readonly 'attention.integration-committed': string
+  readonly 'attention.waiting': string
+  readonly 'attention.decision.title': string
+  readonly 'attention.decision.loading': string
+  readonly 'attention.decision.question': string
+  readonly 'attention.decision.answer': string
+  readonly 'attention.decision.reason': string
+  readonly 'attention.decision.recorded': string
+  readonly 'attention.decision.none': string
+  readonly 'attention.decision.unavailable': string
 }
 
 /** Refusal codes the panel words (see `KNOWN_REFUSALS`), plus the catch-all. */
@@ -123,12 +164,25 @@ type LaneWords = Readonly<Record<`lane.${BoardLane}`, string>>
 type LaneHints = Readonly<Record<`lane.${BoardLane}.hint`, string>>
 type StateWords = Readonly<Record<`state.${TaskState}`, string>>
 type AttentionWords = Readonly<Record<`attention.${NeedsAttentionReason}`, string>>
+type AttentionActionWords = Readonly<Record<`attention.action.${AttentionAction}`, string>>
+type AttentionMissingWords = Readonly<Record<`attention.missing.${AttentionEvidence}`, string>>
+type AttentionRefusalWords = Readonly<Record<`attention.refusal.${AttentionRefusalReason | 'other'}`, string>>
 type DropWords = Readonly<Record<`drop.${DropRefusal}`, string>>
 type RefusalWords = Readonly<Record<`refusal.${RefusalCode}`, string>>
 type ReasonHints = Readonly<Record<`move.reason.${RezoneTarget}`, string>>
 
 /** The full word set of one language. */
-export type Words = Dictionary & LaneWords & LaneHints & StateWords & AttentionWords & DropWords & RefusalWords & ReasonHints
+export type Words = Dictionary
+  & LaneWords
+  & LaneHints
+  & StateWords
+  & AttentionWords
+  & AttentionActionWords
+  & AttentionMissingWords
+  & AttentionRefusalWords
+  & DropWords
+  & RefusalWords
+  & ReasonHints
 
 /** Any key of {@link Words}. */
 export type WordKey = keyof Words
@@ -220,6 +274,57 @@ const en: Words = {
   'drop.final': 'A finished card stays where it is.',
   'refusal.partial': 'Its state changed in the task graph, but MyWork could not save its place or the reason. It now sits at the end of its lane.',
   'notice.dismiss': 'Dismiss',
+  'attention.actions.title': 'Resolve',
+  'attention.action.retry': 'Retry',
+  'attention.action.abandon': 'Cancel the work',
+  'attention.action.fail': 'Record as failed',
+  'attention.note': 'Why (recorded in the audit)',
+  'attention.note.required': 'This action needs a reason',
+  'attention.cancel': 'Cancel',
+  'attention.confirm': 'Confirm',
+  'attention.sending': 'Sending…',
+  'attention.resolved': '“{title}” is now {state}',
+  'attention.refused': '“{title}” was not resolved',
+  'attention.unknown': 'Not confirmed',
+  'attention.unknown.body': 'The answer did not arrive. The board settles it on the next read.',
+  'attention.unrecorded': 'MyWork did not record why this card needs attention',
+  'attention.unrecorded.body': 'Only cancelling is offered, because it needs no reason. Recovery must record the trigger.',
+  'attention.missing.title': 'Not available yet:',
+  'attention.none': 'No resolution is offered for this card right now.',
+  'attention.reason': 'Why it needs attention',
+  'attention.source': 'Trigger',
+  'attention.source.recorded': 'recorded by MyWork',
+  'attention.source.derived': 'inferred from durable state',
+  'attention.source.unrecorded': 'not recorded',
+  'attention.decisionId': 'Decision',
+  'attention.derived': 'inferred from the decision’s deadline',
+  'attention.integration-committed': 'Integration already recorded a commit',
+  'attention.waiting': 'Waiting for you',
+  'attention.decision.title': 'Waiting for you',
+  'attention.decision.loading': 'Loading decisions…',
+  'attention.decision.question': 'Question',
+  'attention.decision.answer': 'Answer',
+  'attention.decision.reason': 'Why',
+  'attention.decision.recorded': 'Answer recorded',
+  'attention.decision.none': 'No open decision',
+  'attention.decision.unavailable': 'The inbox is unavailable',
+  'attention.missing.durable-reason': 'the recorded reason',
+  'attention.missing.no-live-attempt': 'a finished attempt',
+  'attention.missing.no-live-review': 'a closed review',
+  'attention.missing.no-open-integration': 'a settled integration',
+  'attention.missing.no-pending-decision': 'an answered decision',
+  'attention.missing.decision-terminal': 'a closed decision',
+  'attention.missing.review-terminal': 'a closed review',
+  'attention.missing.integration-not-committed': 'no commit in the repository',
+  'attention.refusal.not-in-attention': 'The card no longer needs attention — another command already resolved it.',
+  'attention.refusal.reason-mismatch': 'The reason on screen is not the one MyWork recorded.',
+  'attention.refusal.action-not-allowed': 'This trigger does not allow that action.',
+  'attention.refusal.evidence-missing': 'Something this action needs is still open.',
+  'attention.refusal.note-required': 'This action needs a reason.',
+  'attention.refusal.integration-commit-recorded': 'Integration already recorded a commit; cancelling would misstate the repository. Resume-integration is not available in this build.',
+  'attention.refusal.foreign-workspace': 'This card belongs to another workspace.',
+  'attention.refusal.unknown-outcome': 'The answer was not confirmed. The board will show the result as soon as it is read again.',
+  'attention.refusal.other': 'The action was refused.',
   'drop.read-only': 'This board is read-only: MyWork has no store or no task graph to write to.',
   'drop.admission': 'Work is started from Ready by admission, never by dragging.',
   'drop.locked': 'Its run, review or attention trigger moves this card.',
@@ -277,6 +382,9 @@ const en: Words = {
   'attention.claim-recovery-refused': 'An interrupted claim could not be recovered',
   'attention.attempt-recovery-refused': 'A lapsed attempt could not be settled',
   'attention.attempt-end-unknown': 'A run stopped without saying how it ended',
+  'attention.review-failed': 'The reviewer could not judge the change; a person must decide',
+  'attention.review-escalated': 'The reviewer asked a person to decide',
+  'attention.decision-delivery-unknown': 'A decision answer could not be delivered to its attempt',
 }
 
 const ru: Words = {
@@ -366,6 +474,57 @@ const ru: Words = {
   'drop.final': 'Завершённая карточка остаётся на месте.',
   'refusal.partial': 'Состояние в графе задач сменилось, но MyWork не сохранил её место и причину. Карточка теперь в конце полосы.',
   'notice.dismiss': 'Скрыть',
+  'attention.actions.title': 'Решить',
+  'attention.action.retry': 'Повторить',
+  'attention.action.abandon': 'Отменить работу',
+  'attention.action.fail': 'Записать как неудачную',
+  'attention.note': 'Причина (попадёт в аудит)',
+  'attention.note.required': 'Для этого действия нужна причина',
+  'attention.cancel': 'Отмена',
+  'attention.confirm': 'Подтвердить',
+  'attention.sending': 'Отправляем…',
+  'attention.resolved': '«{title}» теперь в состоянии «{state}»',
+  'attention.refused': '«{title}» не решена',
+  'attention.unknown': 'Не подтверждено',
+  'attention.unknown.body': 'Ответ не пришёл. Доска уточнит результат при следующем чтении.',
+  'attention.unrecorded': 'MyWork не записал, почему карточке нужно внимание',
+  'attention.unrecorded.body': 'Доступна только отмена: она не требует причины. Триггер должна записать процедура восстановления.',
+  'attention.missing.title': 'Пока недоступно:',
+  'attention.none': 'Сейчас для этой карточки нет доступных действий.',
+  'attention.reason': 'Почему нужно внимание',
+  'attention.source': 'Триггер',
+  'attention.source.recorded': 'записан MyWork',
+  'attention.source.derived': 'выведен из устойчивого состояния',
+  'attention.source.unrecorded': 'не записан',
+  'attention.decisionId': 'Решение',
+  'attention.derived': 'выведено из срока решения',
+  'attention.integration-committed': 'Интеграция уже записала коммит',
+  'attention.waiting': 'Ждёт вашего решения',
+  'attention.decision.title': 'Ждёт вашего решения',
+  'attention.decision.loading': 'Загружаю решения…',
+  'attention.decision.question': 'Вопрос',
+  'attention.decision.answer': 'Ответить',
+  'attention.decision.reason': 'Причина',
+  'attention.decision.recorded': 'Ответ записан',
+  'attention.decision.none': 'Открытых решений нет',
+  'attention.decision.unavailable': 'Входящие недоступны',
+  'attention.missing.durable-reason': 'записанная причина',
+  'attention.missing.no-live-attempt': 'завершённая попытка',
+  'attention.missing.no-live-review': 'закрытое ревью',
+  'attention.missing.no-open-integration': 'завершённая интеграция',
+  'attention.missing.no-pending-decision': 'отвеченное решение',
+  'attention.missing.decision-terminal': 'закрытое решение',
+  'attention.missing.review-terminal': 'закрытое ревью',
+  'attention.missing.integration-not-committed': 'отсутствие коммита в репозитории',
+  'attention.refusal.not-in-attention': 'Карточке больше не нужно внимание — её уже решила другая команда.',
+  'attention.refusal.reason-mismatch': 'Причина на экране не совпадает с записанной в MyWork.',
+  'attention.refusal.action-not-allowed': 'Этот триггер не допускает такое действие.',
+  'attention.refusal.evidence-missing': 'Что-то, что нужно для этого действия, ещё открыто.',
+  'attention.refusal.note-required': 'Для этого действия нужна причина.',
+  'attention.refusal.integration-commit-recorded': 'Интеграция уже записала коммит; отмена исказила бы состояние репозитория. Возобновление интеграции в этой сборке недоступно.',
+  'attention.refusal.foreign-workspace': 'Эта карточка из другого рабочего пространства.',
+  'attention.refusal.unknown-outcome': 'Ответ не подтверждён. Доска покажет результат, как только прочитает его снова.',
+  'attention.refusal.other': 'Действие отклонено.',
   'drop.read-only': 'Доска только для чтения: у MyWork нет хранилища или графа задач для записи.',
   'drop.admission': 'Работу запускает допуск из «Готово к старту», а не перетаскивание.',
   'drop.locked': 'Эту карточку двигает её попытка, проверка или триггер внимания.',
@@ -423,6 +582,9 @@ const ru: Words = {
   'attention.claim-recovery-refused': 'Прерванный захват задачи не удалось восстановить',
   'attention.attempt-recovery-refused': 'Просроченную попытку не удалось закрыть',
   'attention.attempt-end-unknown': 'Прогон остановился, но неизвестно, чем он закончился',
+  'attention.review-failed': 'Ревьюер не смог оценить изменение; решает человек',
+  'attention.review-escalated': 'Ревьюер попросил человека принять решение',
+  'attention.decision-delivery-unknown': 'Ответ человека не удалось доставить в попытку',
 }
 
 /** Dictionaries by language id, as the locale service registers them. */
