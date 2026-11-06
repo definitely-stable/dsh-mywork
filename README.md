@@ -15,6 +15,14 @@ runtime-композиции; реальный запуск попыток вк�
 adoption неопределённого reviewer run в той же сессии и отключение медленного SSE
 с обновлением snapshot при reconnect. [Отчёт и проверки](.work/plan-v0.3/evidence/stage5-review-fixes-2026-11-06/REPORT.md).
 
+Продолжение Stage 5 от 2026-11-07: закрыты хвосты T05-C (стоимость запросов по
+rate-таблице маршрутов, doctor книги запросов, provider-retry envelope, derived
+workspace-day ledger), code-милстоун T09 (шесть work types ADR028 объявлены,
+`done` требует проверенных FinishCriteria, исполняется только `code`) и T10
+(батчевые facts карточки, живые session links, детали единственного инспектора и
+bounded evidence route). [Отчёт кампании, ревью и gate](.work/plan-v0.3/evidence/stage5-tails-2026-11-06/REPORT.md).
+Полный T09 и остаток T05-C остаются открытыми.
+
 Ревью перед этапом 5 от 2026-10-15: [.work/plan-v0.3/evidence/pre-stage5-review-2026-10-15.md](.work/plan-v0.3/evidence/pre-stage5-review-2026-10-15.md).
 Там зафиксированы исправления, регрессионные проверки и оставшиеся границы
 приёмки. Этап 5 выполняется отдельно по мастер-плану.
