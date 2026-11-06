@@ -1,0 +1,31 @@
+✖ a long attempt id still names its diff inside the evidence key budget (2918.7058ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3103.9561
+
+✖ failing tests:
+
+test at tests\production-review-evidence.test.mjs:174:1
+✖ a long attempt id still names its diff inside the evidence key budget (2918.7058ms)
+  AssertionError [ERR_ASSERTION]: dsh-mywork: git worktree add failed for attempt "A-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" (exit 128): Preparing worktree (new branch 'mywork/T-1-A-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy')
+  fatal: '$GIT_DIR' too big
+  
+  false !== true
+  
+      at harness (file:///H:/Repo/DSH-MyWork/tests/production-review-evidence.test.mjs:71:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/production-review-evidence.test.mjs:176:15)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

@@ -98,6 +98,7 @@ async function harness(options = {}) {
   const store = await openLedgerStore()
   const clock = manualClock()
   const epoch = Object.hasOwn(options, 'epoch') ? options.epoch : CONTROLLER_EPOCH
+  const currentEpoch = options.currentEpoch ?? (() => epoch)
   const git = fakeGit(options.git)
   const graph = recordingGraph([
     options.task ?? taskView(options.taskState ?? 'needs-attention', options.taskRevision ?? 7),
@@ -106,7 +107,7 @@ async function harness(options = {}) {
   const gates = fakeGates(git)
   const escalation = fakeEscalation()
   const approval = fakeApproval(options.approval)
-  const integrator = buildIntegrator({ store, git, graph, records, gates, escalation, approval, clock })
+  const integrator = buildIntegrator({ store, git, graph, records, gates, escalation, approval, clock, controllerEpoch: currentEpoch })
   const resumePort = {
     forward: options.crashOnResume === true
       ? async () => {
@@ -126,7 +127,7 @@ async function harness(options = {}) {
     approval: options.approvalMissing === true ? missingApproval() : approval,
     resume: resumePort,
     clock,
-    currentEpoch: () => epoch,
+    currentEpoch,
   })
   if (options.seed !== false) seedRow(store, options.seedRow)
   return { store, clock, git, graph, records, gates, escalation, approval, integrator, resumePort, surface }
@@ -139,6 +140,84 @@ async function assertGraphStill(graph, state, revision) {
   assert.equal(task.revision, revision, 'the task revision must not move on a refusal')
   assert.deepEqual(graph.transitions, [], 'the graph must not have been asked to transition')
 }
+
+for (const boundary of ['journal', 'approval', 'graph']) {
+  test(`recovery fences lease loss after ${boundary} before the next effect`, async () => {
+    let epoch = CONTROLLER_EPOCH
+    const h = await harness({ currentEpoch: () => epoch, approval: { decisions: [[FRESH_GATE, { decisionId: FRESH_GATE, state: 'approved' }]] } })
+    if (boundary === 'journal') {
+      const read = h.git.resolveHead.bind(h.git)
+      h.git.resolveHead = async (...args) => { const result = await read(...args); epoch = undefined; return result }
+    } else if (boundary === 'approval') {
+      const read = h.approval.read.bind(h.approval)
+      h.approval.read = async (...args) => { const result = await read(...args); epoch = undefined; return result }
+    } else {
+      const move = h.graph.transition.bind(h.graph)
+      h.graph.transition = async (...args) => { const task = await move(...args); epoch = undefined; return task }
+    }
+    const result = await h.surface.resumeIntegration(resumeCommand())
+    assert.equal(result.ok, false)
+    assert.equal(result.error.code, 'LEASE_LOST')
+    assert.equal(readRow(h.store, RESUME_OPERATION), undefined, 'a stale owner creates no recovery row')
+    assert.equal(artifactCount(h.store), boundary === 'graph' ? 1 : 0)
+    assert.equal(auditCount(h.store), boundary === 'graph' ? 1 : 0)
+    if (boundary === 'journal') assert.equal(h.approval.calls.length, 0)
+    if (boundary !== 'graph') await assertGraphStill(h.graph, 'needs-attention', 7)
+    assert.equal(h.git.calls.some(call => ['land', 'commit', 'abortLanding'].includes(call.op)), false)
+  })
+}
+
+test('a completed recovery replays its journal without lease or further effects', async () => {
+  let epoch = CONTROLLER_EPOCH
+  const h = await harness({ currentEpoch: () => epoch, approval: { decisions: [[FRESH_GATE, { decisionId: FRESH_GATE, state: 'approved' }]] } })
+  const first = await h.surface.resumeIntegration(resumeCommand())
+  assert.equal(first.ok, true)
+  const calls = h.git.calls.length
+  epoch = undefined
+  const replay = await h.surface.resumeIntegration(resumeCommand())
+  assert.equal(replay.ok, true)
+  assert.equal(replay.value.status, 'already-completed')
+  assert.equal(h.git.calls.length, calls)
+  assert.equal(artifactCount(h.store), 1)
+})
+
+test('a recovery settled in attention replays its refusal without lease', async () => {
+  let epoch = CONTROLLER_EPOCH
+  const h = await harness({ currentEpoch: () => epoch, approval: { decisions: [[FRESH_GATE, { decisionId: FRESH_GATE, state: 'approved' }]] } })
+  const land = h.git.land.bind(h.git)
+  h.git.land = async (...args) => {
+    const result = await land(...args)
+    return core.ok({ ...result.value, conflicted: true, conflictedPaths: ['work.txt'] }, args[1])
+  }
+  const first = await h.surface.resumeIntegration(resumeCommand())
+  assert.equal(first.ok, false)
+  assert.equal(readRow(h.store, RESUME_OPERATION).state, 'needs-attention')
+  const calls = h.git.calls.length
+  epoch = undefined
+  const replay = await h.surface.resumeIntegration(resumeCommand())
+  assert.equal(replay.ok, false)
+  assert.equal(replay.error.code, first.error.code)
+  assert.deepEqual(replay.error.details, first.error.details)
+  assert.equal(h.git.calls.length, calls)
+})
+
+test('mutating caller metadata cannot transfer an in-flight recovery to a new epoch', async () => {
+  let epoch = CONTROLLER_EPOCH
+  const h = await harness({ currentEpoch: () => epoch, approval: { decisions: [[FRESH_GATE, { decisionId: FRESH_GATE, state: 'approved' }]] } })
+  const command = resumeCommand({ meta: { ...meta() } })
+  const read = h.approval.read.bind(h.approval)
+  h.approval.read = async (...args) => {
+    const result = await read(...args)
+    epoch += 1
+    command.meta.controllerEpoch = epoch
+    return result
+  }
+  const result = await h.surface.resumeIntegration(command)
+  assert.equal(result.ok, false)
+  assert.equal(result.error.code, 'LEASE_LOST')
+  assert.equal(artifactCount(h.store), 0)
+  await assertGraphStill(h.graph, 'needs-attention', 7)
+})
 
 test('a resume files a fresh gate and consumes no previous verdict (E-fresh-01)', async () => {
   const h = await harness({
@@ -571,6 +650,7 @@ test('the composed integration surface re-enters a settled operation (deployment
   }
   const approval = fakeApproval({ decisions: [[FRESH_GATE, { decisionId: FRESH_GATE, state: 'approved' }]] })
   const composition = controller.createIntegrationComposition({
+    controllerEpoch: () => CONTROLLER_EPOCH,
     store: () => store,
     graph,
     queue: () => queue,

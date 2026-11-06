@@ -745,6 +745,7 @@ test('the real integrator finalizes a landed operation the stop asked about (non
   })
   const schemaVersion = h.state.store.migrations.find(migration => migration.name === 'integration-operation').version
   const integrator = execution.createIntegrator({
+    controllerEpoch: () => 7,
     store: h.state.store,
     git: gitFake(approvedHead),
     graph: h.graph,

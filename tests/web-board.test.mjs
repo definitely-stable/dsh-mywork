@@ -353,7 +353,7 @@ test('B-29: the locale service supplies the words when the page has one', () => 
 })
 
 test('review M2: a stream the browser closed for good is reopened with backoff, and the board re-read', async () => {
-  const env = scriptedEnvironment([envelope(snapshotWith([['T-1', 'ready']])), envelope(snapshotWith([['T-1', 'executing']], { boardRevision: 8, cursor: 'e.8' }))])
+  const env = scriptedEnvironment([envelope(snapshotWith([['T-1', 'ready']])), envelope(snapshotWith([['T-1', 'ready']])), envelope(snapshotWith([['T-1', 'executing']], { boardRevision: 8, cursor: 'e.8' }))])
   const feed = feedModule.createBoardFeed(env)
   feed.start()
   await flush()
@@ -361,6 +361,7 @@ test('review M2: a stream the browser closed for good is reopened with backoff, 
   env.streams[0].readyState = 1
   env.streams[0].onopen()
   assert.equal(feed.getState().link, 'live')
+  await flush()
 
   // A 404/401 or an HTML answer: the browser closes the stream for good.
   env.streams[0].readyState = feedModule.STREAM_CLOSED
@@ -373,6 +374,29 @@ test('review M2: a stream the browser closed for good is reopened with backoff, 
   assert.equal(env.streams.length, 2, 'the stream is reopened')
   assert.equal(env.streams[0].closed, true, 'the dead stream is released')
   assert.equal(feed.getState().snapshot.boardRevision, 8, 'and the board is re-read, since frames may have been missed')
+  feed.stop()
+})
+
+test('SSE pressure: reopening an existing stream refreshes the snapshot without an invalidate', async () => {
+  const initial = snapshotWith([['T-1', 'ready']])
+  const latest = snapshotWith([['T-1', 'executing']], { boardRevision: 8, cursor: 'e.8' })
+  const env = scriptedEnvironment([envelope(initial), envelope(initial), envelope(latest)])
+  const feed = feedModule.createBoardFeed(env)
+  feed.start()
+  await flush()
+  const stream = env.streams[0]
+  stream.onopen()
+  await flush()
+  const before = env.fetches
+  stream.onerror()
+  stream.onopen()
+  assert.equal(env.fetches, before + 1, 'reconnect reads even when the server has not sent an invalidate')
+  await flush()
+  assert.equal(env.fetches, before + 1, 'one reconnect schedules one snapshot read')
+  assert.equal(feed.getState().snapshot.boardRevision, 8)
+  stream.onmessage({ data: JSON.stringify({ boardRevision: 8, cursor: 'e.8', panelState: 'ready' }) })
+  await flush()
+  assert.equal(env.fetches, before + 1, 'the same cursor still does not refetch')
   feed.stop()
 })
 

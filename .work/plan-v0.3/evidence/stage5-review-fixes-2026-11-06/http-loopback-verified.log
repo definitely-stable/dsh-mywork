@@ -1,0 +1,20 @@
+✔ B-19 (а): a POST without operationId is 400 idempotency-key-required and reaches nothing (3.8687ms)
+✔ B-19 (г): a body that is not application/json is 415 (0.9271ms)
+✔ B-19 (д): a body over the limit is 413, by its declared length or by what it streams (0.7669ms)
+✔ B-19: the fence runs before the envelope, and a non-POST is 405 (0.4136ms)
+✔ B-19: malformed JSON or shape is 400 invalid-request; a read-only board is 503 (1.6129ms)
+✔ B-19: a drop takes the request key; batch members take <key>:<index> (1.4056ms)
+✔ review F7: an intent may not name a key other than its request's, and a batch key leaves room for its suffix (0.6817ms)
+✔ B-19 (б): a repeated POST with the same operationId answers the same and moves no revision (94.0339ms)
+✔ B-19 (в): a stale column revision is 409 STALE_COLUMN_REVISION and changes nothing (89.3283ms)
+✔ review m7: a chunked body over the limit is a 413 on a real socket, not a reset (45.5909ms)
+✔ review nit: an intent that contradicts itself is a 400, a refused move a 409 (84.3203ms)
+✔ review F5: a body that keeps streaming past the drain bound is cut off, not read forever (9.6444ms)
+ℹ tests 12
+ℹ suites 0
+ℹ pass 12
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 432.8288

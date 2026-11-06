@@ -972,6 +972,7 @@ function gatePortOver(app, pieces) {
 /** The deployment's integrator, composed as `app.ts` composes it (§3.2, §3.4). */
 function integratorOver(app, pieces, queue) {
   return controller.createIntegrationComposition({
+    controllerEpoch: () => app.lease?.holdsLease() === true ? app.lease.info().epoch : undefined,
     store: () => app.store,
     graph: pieces.graph.port,
     queue: () => queue,

@@ -54,6 +54,7 @@ import {
   MYWORK_ERROR_CODES,
   type AttemptId,
   type ClockPort,
+  type ControllerEpoch,
   type EpochMs,
   type GateResult,
   type GateRunResult,
@@ -75,7 +76,7 @@ import {
   type WorkspaceId,
 } from '@dsh-mywork/contracts'
 import { assertRevision, fail, isReviewApprovalCurrent, MyWorkError, ok } from '@dsh-mywork/core'
-import type { MyWorkStore } from '@dsh-mywork/storage'
+import type { MyWorkStore, SqlExecutor } from '@dsh-mywork/storage'
 
 import { ExecutionError } from './errors.ts'
 import {
@@ -612,6 +613,8 @@ export interface IntegrationOutcome {
 
 /** What the integrator needs to run. */
 export interface IntegratorDeps {
+  /** Durable lease of this controller; absent ownership forbids new effects. */
+  readonly controllerEpoch: () => ControllerEpoch | undefined
   /** Store opened with the claim-saga schema and the integration ledger. */
   readonly store: MyWorkStore
   /** Git port; the only way this layer touches a repository. */
@@ -788,6 +791,9 @@ function assertApprovalPort(port: unknown): asserts port is IntegrationApprovalP
  */
 export function createIntegrator(deps: IntegratorDeps): Integrator {
   assertApprovalPort(deps.approval)
+  if (typeof deps.controllerEpoch !== 'function') {
+    throw new ExecutionError('invalid-input', 'dsh-mywork: an integrator needs controllerEpoch()')
+  }
   const { store, git, graph, records, gates, escalation, approval } = deps
   store.transaction(tx =>
     assertClaimSchema(tx, [
@@ -797,14 +803,45 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
   )
   const now = (): EpochMs => deps.clock.now()
 
+  function currentEpoch(): ControllerEpoch | undefined {
+    try { return deps.controllerEpoch() } catch { return undefined }
+  }
+
+  function assertLeadership(meta: OperationMeta): void {
+    const epoch = currentEpoch()
+    if (epoch === undefined || meta.controllerEpoch === undefined || epoch !== meta.controllerEpoch) {
+      throw new MyWorkError('LEASE_LOST', 'dsh-mywork: the integration caller no longer holds the controller lease', {
+        details: { expectedEpoch: meta.controllerEpoch ?? null, currentEpoch: epoch ?? null },
+      })
+    }
+  }
+
+  async function writing(meta: OperationMeta, action: (meta: OperationMeta) => Promise<Result<IntegrationOutcome>>): Promise<Result<IntegrationOutcome>> {
+    try {
+      const epoch = currentEpoch()
+      const scoped = Object.freeze({ ...meta, ...(epoch === undefined ? {} : { controllerEpoch: meta.controllerEpoch ?? epoch }) })
+      assertLeadership(scoped)
+      return await action(scoped)
+    } catch (error) {
+      const refusal = refusalShape(error)
+      if (refusal?.code === 'LEASE_LOST') return fail(refusal, meta)
+      throw error
+    }
+  }
+
+  function write<T>(meta: OperationMeta, action: (tx: SqlExecutor) => T): T {
+    return store.transaction(tx => { assertLeadership(meta); return action(tx) })
+  }
+
   /** Read one ledger row. */
   function readRow(operationId: string): IntegrationOperationRecord | undefined {
     return store.transaction(tx => readIntegrationOperation(tx, operationId))
   }
 
   /** Write a refusal into the ledger without moving the operation. */
-  function noteRefusal(record: IntegrationOperationRecord, error: MyWorkErrorShape): void {
-    store.transaction(tx =>
+  function noteRefusal(record: IntegrationOperationRecord, error: MyWorkErrorShape, meta: OperationMeta): void {
+    if (error.code === 'LEASE_LOST') throw error
+    write(meta, tx =>
       advanceIntegrationOperation(tx, record.operationId, record.state, {
         refusal: serializeRefusal(error),
         at: now(),
@@ -846,6 +883,7 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     meta: OperationMeta,
   ): Promise<Result<Task>> {
     try {
+      assertLeadership(meta)
       const task = await graph.transition({ id: taskId, to, expectedRevision, meta })
       return ok(Object.freeze(task), meta)
     } catch (error) {
@@ -1007,9 +1045,10 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
   ): Promise<Result<IntegrationApproval>> {
     let current = record
     if (current.decisionMarker === null) {
+      assertLeadership(meta)
       const requested = await approval.request(current, meta)
       if (!requested.ok) return fail(requested.error, meta)
-      const stored = store.transaction(tx =>
+      const stored = write(meta, tx =>
         advanceIntegrationOperation(tx, current.operationId, current.state, {
           decisionMarker: requested.value,
           at: now(),
@@ -1132,9 +1171,10 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
   ): Promise<Result<IntegrationOperationRecord>> {
     const before = await git.resolveHead(subject.targetPath, meta)
     if (!before.ok) return fail(before.error, meta)
+    assertLeadership(meta)
     const landed = await git.land({ cwd: subject.targetPath, revision: record.approvedHeadSha, strategy: record.strategy }, meta)
     if (!landed.ok) {
-      noteRefusal(record, landed.error)
+      noteRefusal(record, landed.error, meta)
       return fail(landed.error, meta)
     }
     if (landed.value.conflicted) {
@@ -1145,13 +1185,16 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     // depend on a git hook being installed (the card's acceptance criterion).
     // Whether the port left the bring-in staged or committed it itself, the
     // commit below is the one whose body a reader will find the trailer in.
+    assertLeadership(meta)
     const committed = await git.commit(
       { cwd: subject.targetPath, message: integrationCommitMessage(record.taskId, summary) },
       meta,
     )
     if (!committed.ok) {
+      if (committed.error.code === 'LEASE_LOST') throw committed.error
+      assertLeadership(meta)
       const aborted = await git.abortLanding(subject.targetPath, meta)
-      noteRefusal(record, committed.error)
+      noteRefusal(record, committed.error, meta)
       if (!aborted.ok) return fail(aborted.error, meta)
       return fail(committed.error, meta)
     }
@@ -1177,7 +1220,7 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
       // something to continue past.
       return mismatch(record, subject, landedHead.value, landedDiff.value, meta)
     }
-    const stored = store.transaction(tx =>
+    const stored = write(meta, tx =>
       advanceIntegrationOperation(tx, record.operationId, record.state, {
         state: 'landed',
         landedHeadSha: landedHead.value,
@@ -1208,6 +1251,7 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     conflictedPaths: readonly string[],
     meta: OperationMeta,
   ): Promise<Result<IntegrationOperationRecord>> {
+    assertLeadership(meta)
     const aborted = await git.abortLanding(subject.targetPath, meta)
     if (!aborted.ok) return fail(aborted.error, meta)
     const clean = await git.isClean(subject.targetPath, meta)
@@ -1256,6 +1300,8 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     const moved = observed.ok
       ? await transition(record.taskId, 'needs-attention', observed.value, meta)
       : observed
+    if (!moved.ok && moved.error.code === 'LEASE_LOST') return fail(moved.error, meta)
+    assertLeadership(meta)
     const raised = await escalation.raise(
       { taskId: record.taskId, attemptId: record.attemptId, reason: attentionReason, detail, at: now() },
       meta,
@@ -1263,8 +1309,10 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     let decisionMarker: string | undefined
     let escalationFailure: string | undefined
     if (!raised.ok) {
+      if (raised.error.code === 'LEASE_LOST') return fail(raised.error, meta)
       escalationFailure = raised.error.code
     } else {
+      assertLeadership(meta)
       const decision = await escalation.requestDecision(
         {
           taskId: record.taskId,
@@ -1276,6 +1324,7 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
         },
         meta,
       )
+      if (!decision.ok && decision.error.code === 'LEASE_LOST') return fail(decision.error, meta)
       if (decision.ok) decisionMarker = decision.value
       else escalationFailure = decision.error.code
     }
@@ -1288,7 +1337,7 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
         ...(escalationFailure === undefined ? {} : { escalationFailure }),
       }),
     })
-    store.transaction(tx =>
+    write(meta, tx =>
       advanceIntegrationOperation(tx, record.operationId, record.state, {
         state: 'needs-attention',
         refusal: serializeRefusal(error),
@@ -1328,10 +1377,13 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     const moved = observed.ok
       ? await transition(record.taskId, 'needs-attention', observed.value, meta)
       : observed
+    if (!moved.ok && moved.error.code === 'LEASE_LOST') return fail(moved.error, meta)
+    assertLeadership(meta)
     const raised = await escalation.raise(
       { taskId: record.taskId, attemptId: record.attemptId, reason: attentionReason, detail, at: now() },
       meta,
     )
+    if (!raised.ok && raised.error.code === 'LEASE_LOST') return fail(raised.error, meta)
     let escalationFailure: string | undefined
     if (!raised.ok) escalationFailure = raised.error.code
     const error = new MyWorkError(INTEGRATION_REFUSAL_CODES[reason], `dsh-mywork: ${detail}`, {
@@ -1344,7 +1396,7 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
         ...(escalationFailure === undefined ? {} : { escalationFailure }),
       }),
     })
-    store.transaction(tx =>
+    write(meta, tx =>
       advanceIntegrationOperation(tx, record.operationId, record.state, {
         state: 'needs-attention',
         refusal: serializeRefusal(error),
@@ -1390,10 +1442,13 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     const moved = observed.ok
       ? await transition(record.taskId, 'needs-attention', observed.value, meta)
       : observed
+    if (!moved.ok && moved.error.code === 'LEASE_LOST') return fail(moved.error, meta)
+    assertLeadership(meta)
     const raised = await escalation.raise(
       { taskId: record.taskId, attemptId: record.attemptId, reason: attentionReason, detail, at: now() },
       meta,
     )
+    if (!raised.ok && raised.error.code === 'LEASE_LOST') return fail(raised.error, meta)
     let escalationFailure: string | undefined
     if (!raised.ok) escalationFailure = raised.error.code
     const refusal = new MyWorkError(error.code, error.message, {
@@ -1406,7 +1461,7 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
         ...(escalationFailure === undefined ? {} : { escalationFailure }),
       }),
     })
-    store.transaction(tx =>
+    write(meta, tx =>
       advanceIntegrationOperation(tx, record.operationId, record.state, {
         state: 'needs-attention',
         refusal: serializeRefusal(refusal),
@@ -1432,9 +1487,10 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     }
     if (gatesAllPass(parseGates(record.gates))) return ok(record, meta)
 
+    assertLeadership(meta)
     const run = await gates.run({ workspaceId: record.workspaceId, cwd: subject.targetPath, strict: true }, meta)
     if (!run.ok) {
-      noteRefusal(record, run.error)
+      noteRefusal(record, run.error, meta)
       return fail(run.error, meta)
     }
     const headSha = record.landedHeadSha
@@ -1449,7 +1505,7 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     }
     const serialized = JSON.stringify(run.value.results)
     const passing = run.value.refusal === undefined && gatesAllPass(run.value.results)
-    const stored = store.transaction(tx =>
+    const stored = write(meta, tx =>
       advanceIntegrationOperation(tx, record.operationId, record.state, {
         state: passing ? record.state : 'gated',
         gates: serialized,
@@ -1473,7 +1529,7 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
           failed,
         }),
       })
-      noteRefusal({ ...record, state: 'gated' }, error)
+      noteRefusal({ ...record, state: 'gated' }, error, meta)
       return fail(error, meta)
     }
     const next = readRow(record.operationId)
@@ -1571,10 +1627,10 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
 
     const moved = await transition(record.taskId, 'done', expectedRevision, meta)
     if (!moved.ok) {
-      noteRefusal(record, moved.error)
+      noteRefusal(record, moved.error, meta)
       return fail(moved.error, meta)
     }
-    const stored = store.transaction(tx =>
+    const stored = write(meta, tx =>
       advanceIntegrationOperation(tx, record.operationId, record.state, {
         state: 'done',
         graphRevision: moved.value.revision,
@@ -1666,7 +1722,7 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     const task = await readTask(record.taskId, meta)
     if (!task.ok) return fail(task.error, meta)
     if (task.value.state === 'done' && record.landedHeadSha !== null) {
-      store.transaction(tx =>
+      write(meta, tx =>
         advanceIntegrationOperation(tx, record.operationId, record.state, {
           state: 'done',
           graphRevision: task.value.revision,
@@ -1730,7 +1786,8 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
           meta,
         )
       }
-      return resume(existing, meta)
+      const replayed = replay(existing, meta)
+      return replayed ?? writing(meta, scoped => resume(existing, scoped))
     }
 
     // Defence in depth: the authority reads the same record before this call, but
@@ -1776,87 +1833,93 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
       )
     }
 
-    const at = now()
-    const record: IntegrationOperationRecord = Object.freeze({
-      operationId: command.resumeOperationId,
-      taskId: previous.taskId,
-      attemptId: previous.attemptId,
-      workspaceId: previous.workspaceId,
-      state: settled ? 'landed' : 'landing',
-      strategy: previous.strategy,
-      baseSha: previous.baseSha,
-      approvedHeadSha: previous.approvedHeadSha,
-      approvedDiffHash: previous.approvedDiffHash,
-      landedHeadSha,
-      commitSha,
-      graphRevision: null,
-      gates: null,
-      refusal: null,
-      attentionReason: null,
-      attentionMarker: null,
-      decisionMarker: command.decisionId,
-      createdAt: at,
-      updatedAt: at,
-    })
-    // The insert is the start-once guard; a racing caller that lost the insert owns
-    // the same derived row and is answered from it rather than from a second one.
-    const created = store.transaction(tx => insertIntegrationOperation(tx, record))
-    if (!created) {
-      const raced = readRow(command.resumeOperationId)
-      if (raced === undefined) {
-        throw new ExecutionError(
-          'conflict',
-          `dsh-mywork: the integration resume "${command.resumeOperationId}" was inserted but could not be read back`,
-          { details: { resumeOperationId: command.resumeOperationId } },
-        )
+    return writing(meta, async meta => {
+      const at = now()
+      const record: IntegrationOperationRecord = Object.freeze({
+        operationId: command.resumeOperationId,
+        taskId: previous.taskId,
+        attemptId: previous.attemptId,
+        workspaceId: previous.workspaceId,
+        state: settled ? 'landed' : 'landing',
+        strategy: previous.strategy,
+        baseSha: previous.baseSha,
+        approvedHeadSha: previous.approvedHeadSha,
+        approvedDiffHash: previous.approvedDiffHash,
+        landedHeadSha,
+        commitSha,
+        graphRevision: null,
+        gates: null,
+        refusal: null,
+        attentionReason: null,
+        attentionMarker: null,
+        decisionMarker: command.decisionId,
+        createdAt: at,
+        updatedAt: at,
+      })
+      // The insert is the start-once guard; a racing caller that lost the insert owns
+      // the same derived row and is answered from it rather than from a second one.
+      const created = write(meta, tx => insertIntegrationOperation(tx, record))
+      if (!created) {
+        const raced = readRow(command.resumeOperationId)
+        if (raced === undefined) {
+          throw new ExecutionError(
+            'conflict',
+            `dsh-mywork: the integration resume "${command.resumeOperationId}" was inserted but could not be read back`,
+            { details: { resumeOperationId: command.resumeOperationId } },
+          )
+        }
+        return resume(raced, meta)
       }
-      return resume(raced, meta)
-    }
-    return resume(record, meta)
+      return resume(record, meta)
+    })
   }
 
   return Object.freeze({
     async integrate(command: IntegrationCommand): Promise<Result<IntegrationOutcome>> {
       const meta = requireCommand(command)
       const existing = readRow(meta.operationId)
-      if (existing !== undefined) return resume(existing, meta)
+      const replayed = existing === undefined ? undefined : replay(existing, meta)
+      if (replayed !== undefined) return replayed
+      return writing(meta, async meta => {
+        if (existing !== undefined) return resume(existing, meta)
 
-      const admitted = await admit(command, meta)
-      if (!admitted.ok) return fail(admitted.error, meta)
+        const admitted = await admit(command, meta)
+        if (!admitted.ok) return fail(admitted.error, meta)
 
-      const strategy = command.strategy ?? DEFAULT_LANDING_STRATEGY
-      if (!(GIT_LANDING_STRATEGIES as readonly string[]).includes(strategy)) {
-        throw new ExecutionError('invalid-input', `dsh-mywork: unknown landing strategy "${String(strategy)}"`)
-      }
-      const at = now()
-      const record: IntegrationOperationRecord = Object.freeze({
-        operationId: meta.operationId,
-        taskId: admitted.value.taskId,
-        attemptId: admitted.value.attemptId,
-        workspaceId: admitted.value.workspaceId,
-        state: 'landing',
-        strategy,
-        baseSha: admitted.value.baseSha,
-        approvedHeadSha: admitted.value.headSha,
-        approvedDiffHash: admitted.value.diffHash,
-        landedHeadSha: null,
-        commitSha: null,
-        graphRevision: null,
-        gates: null,
-        refusal: null,
-        attentionReason: null,
-        attentionMarker: null,
-        decisionMarker: null,
-        createdAt: at,
-        updatedAt: at,
-      })
-      const created = store.transaction(tx => insertIntegrationOperation(tx, record))
-      if (!created) {
-        return refuse('integration-in-progress', `integration "${meta.operationId}" is already in progress`, {
+        const strategy = command.strategy ?? DEFAULT_LANDING_STRATEGY
+        if (!(GIT_LANDING_STRATEGIES as readonly string[]).includes(strategy)) {
+          throw new ExecutionError('invalid-input', `dsh-mywork: unknown landing strategy "${String(strategy)}"`)
+        }
+        const at = now()
+        const record: IntegrationOperationRecord = Object.freeze({
           operationId: meta.operationId,
-        }, meta)
-      }
-      return resume(record, meta, command.summary)
+          taskId: admitted.value.taskId,
+          attemptId: admitted.value.attemptId,
+          workspaceId: admitted.value.workspaceId,
+          state: 'landing',
+          strategy,
+          baseSha: admitted.value.baseSha,
+          approvedHeadSha: admitted.value.headSha,
+          approvedDiffHash: admitted.value.diffHash,
+          landedHeadSha: null,
+          commitSha: null,
+          graphRevision: null,
+          gates: null,
+          refusal: null,
+          attentionReason: null,
+          attentionMarker: null,
+          decisionMarker: null,
+          createdAt: at,
+          updatedAt: at,
+        })
+        const created = write(meta, tx => insertIntegrationOperation(tx, record))
+        if (!created) {
+          return refuse('integration-in-progress', `integration "${meta.operationId}" is already in progress`, {
+            operationId: meta.operationId,
+          }, meta)
+        }
+        return resume(record, meta, command.summary)
+      })
     },
     async finalize(command: IntegrationFinalizeCommand): Promise<Result<IntegrationOutcome>> {
       const input = requireObject(command, 'a finalize command')
@@ -1870,7 +1933,8 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
           operationId: meta.operationId,
         }, meta)
       }
-      return finalizeRow(record, command.expectedRevision, meta)
+      const replayed = replay(record, meta)
+      return replayed ?? writing(meta, scoped => finalizeRow(record, command.expectedRevision, scoped))
     },
     async resumeIntegration(command: IntegrationResumeCommand): Promise<Result<IntegrationOutcome>> {
       const meta = requireResumeCommand(command)

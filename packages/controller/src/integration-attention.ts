@@ -374,6 +374,7 @@ export function createIntegrationAttention(deps: IntegrationAttentionDeps): Inte
       // open at most one decision (the T07-C table's `request_operation_id` is
       // unique). The prefix keeps the two requests apart.
       const decisionMeta: OperationMeta = Object.freeze({
+        ...meta,
         operationId: `${CONFLICT_OPERATION_PREFIX}${meta.operationId}`,
         correlationId: meta.correlationId,
       })

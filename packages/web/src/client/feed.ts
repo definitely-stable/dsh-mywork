@@ -260,10 +260,9 @@ export function createBoardFeed(env: FeedEnvironment): BoardFeed {
     source.onopen = () => {
       if (stream !== source) return
       streamOpen = true
-      // A reconnect that resumes at the held cursor gets no frame, so a board
-      // that has nothing (or last failed) must ask for itself.
-      if (state.snapshot === undefined || state.failureStatus !== undefined) void refresh()
-      else publish({ link: 'live' })
+      if (state.snapshot !== undefined && state.failureStatus === undefined) publish({ link: 'live' })
+      // Reconnect may follow a slow-reader disconnect without a final invalidate.
+      void refresh()
     }
     source.onmessage = event => {
       if (stream !== source) return

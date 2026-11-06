@@ -219,10 +219,9 @@ export interface IntegrationContinuationDeps {
   /**
    * Epoch of the controller holding the lease now; `undefined` when none does.
    *
-   * Declared because the composition surface names it and a later pass may gate a
-   * write on it; this pass writes nothing of its own, so it is not read.
+   * Captured per pass and checked again before each call after graph reads.
    */
-  readonly controllerEpoch?: () => ControllerEpoch | undefined
+  readonly controllerEpoch: () => ControllerEpoch | undefined
   /** Write one line per record to stderr. Default false. */
   readonly diagnostics?: boolean
   /** Starts one pass may issue; {@link DEFAULT_MAX_INTEGRATION_STARTS_PER_PASS} when absent. */
@@ -262,6 +261,9 @@ export function createIntegrationContinuation(deps: IntegrationContinuationDeps)
   if (deps.clock === null || typeof deps.clock !== 'object' || typeof deps.clock.now !== 'function') {
     throw new TypeError('dsh-mywork: an integration continuation needs a clock with now()')
   }
+  if (typeof deps.controllerEpoch !== 'function') {
+    throw new TypeError('dsh-mywork: an integration continuation needs a controllerEpoch() resolver')
+  }
   const maxStartsPerPass = deps.maxStartsPerPass ?? DEFAULT_MAX_INTEGRATION_STARTS_PER_PASS
   if (!Number.isSafeInteger(maxStartsPerPass) || maxStartsPerPass <= 0) {
     throw new TypeError(
@@ -288,6 +290,7 @@ export function createIntegrationContinuation(deps: IntegrationContinuationDeps)
 
   /** The mutable half of one pass: counters plus the records it wrote. */
   interface PassBeing {
+    readonly epoch: ControllerEpoch | undefined
     readonly at: EpochMs
     readonly admitting: boolean
     started: number
@@ -353,10 +356,11 @@ export function createIntegrationContinuation(deps: IntegrationContinuationDeps)
   }
 
   /** The operation identity one call carries. */
-  function metaOf(operationId: string): ReturnType<typeof defineOperationMeta> {
+  function metaOf(operationId: string, controllerEpoch: ControllerEpoch): ReturnType<typeof defineOperationMeta> {
     return defineOperationMeta({
       operationId,
       correlationId: INTEGRATION_CONTINUATION_CORRELATION_ID,
+      controllerEpoch,
     })
   }
 
@@ -380,11 +384,17 @@ export function createIntegrationContinuation(deps: IntegrationContinuationDeps)
       ...(input.reviewId === undefined ? {} : { reviewId: input.reviewId }),
     }
     let result: Result<IntegrationOutcome>
+    if (pass.epoch === undefined || currentEpoch() !== pass.epoch) {
+      emit(pass, { ...base, outcome: 'refused', code: 'LEASE_LOST', reason: 'the continuation no longer owns the controller lease' })
+      return
+    }
+    if (input.reviewId === undefined) { pass.resumed += 1; counters.resumed += 1 }
+    else { pass.started += 1; counters.started += 1 }
     try {
       result = await integration.integrate({
         attemptId: input.attemptId,
         expectedRevision: input.expectedRevision,
-        meta: metaOf(input.operationId),
+        meta: metaOf(input.operationId, pass.epoch),
       })
     } catch (error) {
       emit(pass, {
@@ -429,6 +439,10 @@ export function createIntegrationContinuation(deps: IntegrationContinuationDeps)
     })
   }
 
+  function currentEpoch(): ControllerEpoch | undefined {
+    try { return deps.controllerEpoch() } catch { return undefined }
+  }
+
   /**
    * Run one reconciliation pass: resume the open operations, then start what
    * admission allows.
@@ -438,6 +452,7 @@ export function createIntegrationContinuation(deps: IntegrationContinuationDeps)
   async function runPass(options?: { readonly admitting?: boolean }): Promise<IntegrationContinuationPass> {
     const admitting = options?.admitting ?? true
     const state: PassBeing = {
+      epoch: currentEpoch(),
       at: deps.clock.now(),
       admitting,
       started: 0,
@@ -448,6 +463,10 @@ export function createIntegrationContinuation(deps: IntegrationContinuationDeps)
       deferred: 0,
       failed: 0,
       records: [],
+    }
+    if (state.epoch === undefined) {
+      emit(state, { at: state.at, operationId: '', outcome: 'refused', code: 'LEASE_LOST', reason: 'the continuation holds no controller lease' })
+      return finish(state)
     }
     const integration = deps.integration()
     if (integration === undefined) {
@@ -501,8 +520,6 @@ export function createIntegrationContinuation(deps: IntegrationContinuationDeps)
         })
         continue
       }
-      state.resumed += 1
-      counters.resumed += 1
       await run(state, integration, {
         operationId: operation.operationId,
         attemptId: operation.attemptId,
@@ -574,8 +591,6 @@ export function createIntegrationContinuation(deps: IntegrationContinuationDeps)
           // `approved` is the only state the integrator admits; a review whose
           // task already moved on is not this pass's work.
           if (task.state !== 'approved') continue
-          state.started += 1
-          counters.started += 1
           await run(state, integration, {
             operationId,
             attemptId: claim.attemptId,

@@ -3037,6 +3037,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                 || integrationApprovalPort === undefined
                 ? undefined
                 : createIntegrationComposition({
+                    controllerEpoch: integrationGateEpoch,
                     store: () => controller,
                     graph,
                     queue: () => reviewQueue,

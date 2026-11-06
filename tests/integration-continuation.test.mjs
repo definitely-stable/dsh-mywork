@@ -178,7 +178,7 @@ async function harness(options = {}) {
     queue: () => (options.queueClosed === true ? undefined : queue),
     integration: () => (options.integrationClosed === true ? undefined : integration),
     clock,
-    controllerEpoch: () => 3,
+    controllerEpoch: options.controllerEpoch ?? (() => 3),
     ...(options.maxStartsPerPass === undefined ? {} : { maxStartsPerPass: options.maxStartsPerPass }),
     ...(options.diagnostics === true ? { diagnostics: true } : {}),
   })
@@ -190,6 +190,33 @@ function value(result) {
   assert.equal(result.ok, true, result.ok ? '' : `${result.error.code}: ${result.error.message}`)
   return result.value
 }
+
+test('continuation requires ownership and refuses a pass whose epoch changed during graph reads', async () => {
+  let epoch = 3
+  const h = await harness({ controllerEpoch: () => epoch })
+  try {
+    const get = h.graph.get.bind(h.graph)
+    h.graph.get = async id => { const task = await get(id); epoch = 4; return task }
+    const pass = await h.continuation.reconcile()
+    assert.equal(pass.started, 0)
+    assert.equal(pass.records[0].code, 'LEASE_LOST')
+    assert.equal(h.integration.calls.length, 0)
+    epoch = undefined
+    const lost = await h.continuation.reconcile({ admitting: false })
+    assert.equal(lost.records[0].code, 'LEASE_LOST')
+    assert.equal(h.integration.calls.length, 0)
+  } finally { h.close() }
+})
+
+test('continuation carries its lease epoch while admission is held', async () => {
+  const operationId = controller.integrationOperationId('R-1')
+  const h = await harness({ ledger: [[operationId, operationRecord({ operationId })]] })
+  try {
+    const pass = await h.continuation.reconcile({ admitting: false })
+    assert.equal(pass.resumed, 1)
+    assert.equal(h.integration.calls[0].meta.controllerEpoch, 3)
+  } finally { h.close() }
+})
 
 test('T05-D2a: the operation id is deterministic from the review and fits the id budget', () => {
   const id = controller.integrationOperationId('R-1')

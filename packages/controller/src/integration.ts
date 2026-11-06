@@ -70,6 +70,7 @@ import {
   type MyWorkErrorShape,
   type NeedsAttentionReason,
   type OperationMeta,
+  type ControllerEpoch,
   type Result,
   type Review,
   type SchedulerEventType,
@@ -149,9 +150,8 @@ const SEAM_DETAIL = 'integrationSeam'
 /**
  * Where the deployment keeps the two durable artefacts of an escalation.
  *
- * `D14`'s `HumanDecision` entity does not exist in this repository yet and §34's
- * audit catalogue names no "escalation recorded" event, so this module does not
- * choose a carrier on the deployment's behalf: it states the two writes — one for
+ * The production carrier uses `HumanDecision` and attention evidence. This module
+ * states the two writes — one for
  * the board row the reason belongs to, one for the question a human answers — and
  * the deployment answers with its carrier's own marker. Both are **required**: an
  * integration that could settle `needs-attention` with nothing written down would
@@ -180,6 +180,8 @@ export interface IntegrationAttentionWriter {
 
 /** Everything the composition reads and writes through. */
 export interface IntegrationCompositionDeps {
+  /** Durable lease ownership, independent of whether new work is admitted. */
+  readonly controllerEpoch: () => ControllerEpoch | undefined
   /**
    * The open controller store, resolved per call.
    *
@@ -535,6 +537,19 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
   }
   if (typeof deps.gates !== 'function' || typeof deps.integrationSchemaVersion !== 'function') {
     throw new TypeError('dsh-mywork: an integration composition needs gates() and integrationSchemaVersion() resolvers')
+  }
+  if (typeof deps.controllerEpoch !== 'function') {
+    throw new TypeError('dsh-mywork: an integration composition needs a controllerEpoch() resolver')
+  }
+
+  function assertLeadership(meta: OperationMeta): void {
+    let current: ControllerEpoch | undefined
+    try { current = deps.controllerEpoch() } catch { /* Unreadable ownership fails closed. */ }
+    if (current === undefined || current !== meta.controllerEpoch) {
+      throw new MyWorkError('LEASE_LOST', 'the integration no longer owns the controller lease', {
+        details: { expected: meta.controllerEpoch, current },
+      })
+    }
   }
 
   const ring: IntegrationRecord[] = []
@@ -920,6 +935,7 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
         headSha: head.value,
       })
       try {
+        assertLeadership(meta)
         return await port.run(pinned, meta)
       } catch (error) {
         return fail(thrownShape(error, `the gate run of integration "${meta.operationId}"`, 'ADAPTER_UNAVAILABLE'), meta)
@@ -948,12 +964,14 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
     if (task.state === ATTENTION_STATE) return 'already'
     if (!canTransitionTask(task.state, ATTENTION_STATE)) return 'no-edge'
     const transitionMeta: AttentionTransitionMeta = Object.freeze({
+      ...meta,
       operationId: `integration-attention:${meta.operationId}`,
       correlationId: meta.correlationId,
       reason: request.reason,
       attemptId: request.attemptId,
       detail: request.detail,
     })
+    assertLeadership(meta)
     try {
       await graph.transition({
         id: request.taskId,
@@ -963,6 +981,7 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
       })
       return 'moved'
     } catch (error) {
+      if (refusalShape(error)?.code === 'LEASE_LOST') throw error
       return refusalShape(error) === undefined ? 'unavailable' : 'refused'
     }
   }
@@ -974,6 +993,7 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
     meta: OperationMeta,
   ): Promise<Result<string>> {
     try {
+      assertLeadership(meta)
       return await call()
     } catch (error) {
       return fail(thrownShape(error, what, 'ADAPTER_UNAVAILABLE'), meta)
@@ -1035,6 +1055,7 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
     if (bound !== undefined && bound.store === store && bound.version === version) return ok(bound.integrator, meta)
     try {
       const integrator = createIntegrator({
+        controllerEpoch: deps.controllerEpoch,
         store,
         git: gitPort,
         graph,

@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
+import { Writable } from 'node:stream'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 
@@ -48,6 +49,7 @@ function fakeResponse() {
     if (chunk !== undefined) res.chunks.push(chunk)
     res.ended = true
   }
+  res.destroy = () => { res.destroyed = true; res.emit('close'); return res }
   return res
 }
 
@@ -442,6 +444,37 @@ test('events: a write that throws closes the stream instead of escaping', async 
   assert.equal(board.calls.unsubscribe, 1)
   assert.equal(timers.active.size, 0)
 })
+
+for (const trigger of ['initial', 'invalidate', 'heartbeat']) {
+  test(`SSE pressure: ${trigger} closes a slow writer and stops its buffer growth`, async () => {
+    let blocked = trigger === 'initial'
+    const res = new Writable({ highWaterMark: 1, write(_chunk, _encoding, callback) {
+      if (!blocked) callback()
+    } })
+    res.writeHead = () => res
+    const board = fakeBoard()
+    const timers = fakeTimers()
+    const set = controller.createBoardRouteSet({ board, connection: fakeConnection(undefined), timers })
+    const route = set.routes.find(route => route.path === EVENTS_PATH)
+    await route.handler(fakeRequest({ url: EVENTS_PATH }), res)
+    if (trigger !== 'initial') {
+      blocked = true
+      if (trigger === 'heartbeat') timers.fire()
+      else board.emit({ ...FRAME, boardRevision: 4, cursor: 'e1.4' })
+    }
+    assert.equal(res.destroyed, true, 'write=false must close the socket rather than queue later frames')
+    assert.equal(set.openStreams(), 0)
+    assert.equal(board.listeners.size, 0)
+    assert.equal(timers.active.size, 0)
+    const queued = res.writableLength
+    for (let i = 5; i < 10005; i++) board.emit({ ...FRAME, boardRevision: i, cursor: `e1.${i}` })
+    timers.fire()
+    assert.ok(res.writableLength <= queued, 'later invalidates do not grow the slow client buffer')
+    set.closeAll()
+    await settle()
+    assert.equal(board.calls.unsubscribe, trigger === 'initial' ? 0 : 1)
+  })
+}
 
 /** A board whose subscriptions remember their end callback, as the real service does. */
 function endingBoard() {

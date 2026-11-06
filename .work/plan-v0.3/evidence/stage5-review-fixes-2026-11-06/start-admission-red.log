@@ -1,0 +1,28 @@
+✖ pre-prompt recovery identity cannot confirm a stop or resume while start is still admitting (3.3457ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 114.8243
+
+✖ failing tests:
+
+test at tests\attempt-run-port.test.mjs:500:1
+✖ pre-prompt recovery identity cannot confirm a stop or resume while start is still admitting (3.3457ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  true !== false
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/attempt-run-port.test.mjs:528:14)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

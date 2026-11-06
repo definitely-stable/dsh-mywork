@@ -497,6 +497,43 @@ test('concurrent starts of one run call the owner only once', async () => {
   }
 })
 
+test('pre-prompt recovery identity cannot confirm a stop or resume while start is still admitting', async () => {
+  let release
+  let entered
+  const pendingStart = new Promise(resolve => { release = resolve })
+  const bound = new Promise(resolve => { entered = resolve })
+  let stops = 0
+  let resumes = 0
+  const runtime = {
+    async start(request, options) {
+      await options.beforePrompt({ sessionId: 'session-fake-1', turnFloor: 0 })
+      entered()
+      await pendingStart
+      return { runId: request.runId, sessionId: 'session-fake-1', turnFloor: 0 }
+    },
+    async resume(request) { resumes += 1; return request },
+    async stop() { stops += 1 },
+    async status(handle) { return { ...handle, running: false, lastTurnEnd: { turn: 1, kind: 'completed' } } },
+  }
+  const port = controller.createAttemptRunPort({ runtime })
+  const request = runRequest()
+  const running = port.run(request, meta())
+  try {
+    await bound
+    for (const answer of [
+      await port.stop({ runId: request.runId, attemptId: request.attemptId }, meta()),
+      await port.status(request.runId, meta()),
+      await port.resume(resumeRequest(), meta()),
+    ]) {
+      assert.equal(answer.ok, false)
+      assert.equal(answer.error.code, 'TASK_CONFLICT')
+    }
+    assert.equal(stops, 0)
+    assert.equal(resumes, 0)
+  } finally { release(); await running }
+  assert.equal((await port.status(request.runId, meta())).ok, true, 'the guard ends when start admission ends')
+})
+
 test('a rebuilt port restores the exact started session from SQLite before status and resume', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'dsh-mywork-run-checkpoint-'))
   const path = join(directory, 'state.sqlite')
@@ -627,6 +664,24 @@ test('T08-C: stop confirms a quiescent run under a cleanup signal of its own', a
   assert.equal(stops.length, 1)
   assert.equal(stops[0].signal instanceof AbortSignal, true)
   assert.notEqual(stops[0].signal, caller.signal, 'the port creates its own cleanup controller and never reuses the run signal')
+})
+
+test('stop remains available while a successfully admitted run is being observed', async () => {
+  const { fake, port, clock } = harness({ runningPolls: 1 })
+  const request = runRequest()
+  const running = port.run(request, meta())
+  await flush()
+  const stops = recordStops(fake)
+  settledOwner(fake)
+  try {
+    const answer = await port.stop({ runId: request.runId, attemptId: request.attemptId }, meta())
+    assert.equal(answer.ok, true)
+    assert.equal(answer.value.state, 'confirmed')
+    assert.equal(stops.length, 1)
+  } finally {
+    await clock.advance(controller.ATTEMPT_RUN_POLL_MS)
+    await running
+  }
 })
 
 test('T08-C: a stop nobody observes is unknown, and the unknown carries why', async () => {

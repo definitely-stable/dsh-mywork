@@ -460,6 +460,7 @@ async function scenario(options = {}) {
   const attention = attentionWriter(options.attention)
   const approval = approvalPort()
   const composition = controller.createIntegrationComposition({
+    controllerEpoch: () => 1,
     store: () => store,
     graph: graph.port,
     queue: () => queue,
@@ -903,6 +904,7 @@ test('the retained window is bounded, frozen, and counted', async () => {
 
 test('a composition mistake fails where it was wired, not as an integration', () => {
   const base = () => ({
+    controllerEpoch: () => 1,
     store: () => undefined,
     graph: graphPort({}).port,
     queue: () => undefined,
@@ -931,6 +933,46 @@ test('a composition mistake fails where it was wired, not as an integration', ()
   assert.throws(() => controller.createIntegrationComposition({ ...base(), git: undefined }), TypeError)
   assert.throws(() => controller.createIntegrationComposition({ ...base(), gates: undefined }), TypeError)
   assert.throws(() => controller.createIntegrationComposition({ ...base(), integrationSchemaVersion: undefined }), TypeError)
+  assert.throws(() => controller.createIntegrationComposition({ ...base(), controllerEpoch: undefined }), TypeError)
+})
+
+test('composition fences gate launch after its asynchronous head read', async () => {
+  let epoch = 1
+  const h = await scenario({ deps: { controllerEpoch: () => epoch } })
+  const read = h.git.resolveHead.bind(h.git)
+  h.git.resolveHead = async (...args) => {
+    const result = await read(...args)
+    if (h.composition.operation('op-1')?.state === 'landed') epoch = undefined
+    return result
+  }
+  const result = await h.composition.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() })
+  assert.equal(result.ok, false)
+  assert.equal(result.error.code, 'LEASE_LOST')
+  assert.equal(h.gates.calls.length, 0)
+  assert.equal(h.composition.operation('op-1').state, 'landed')
+  assert.equal(h.composition.operation('op-1').refusal, null)
+})
+
+test('composition fences attention writes after a failed move and asynchronous reread', async () => {
+  let epoch = 1
+  const h = await scenario({
+    deps: { controllerEpoch: () => epoch },
+    git: { conflict: true },
+    graph: { refusals: [{ to: 'needs-attention', code: 'STALE_REVISION', why: 'concurrent movement' }] },
+  })
+  const read = h.graph.port.get.bind(h.graph.port)
+  h.graph.port.get = async (...args) => {
+    const task = await read(...args)
+    if (h.graph.commands.some(command => command.to === 'needs-attention')) epoch = undefined
+    return task
+  }
+  const result = await h.composition.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() })
+  assert.equal(result.ok, false)
+  assert.equal(result.error.code, 'LEASE_LOST')
+  assert.equal(h.graph.commands.filter(command => command.to === 'needs-attention').length, 1)
+  assert.equal(h.attention.raised.length, 0)
+  assert.equal(h.attention.decisions.length, 0)
+  assert.equal(h.composition.operation('op-1').state, 'landing')
 })
 
 test('the suite drives the composition through injected fakes: no process, no repository', () => {

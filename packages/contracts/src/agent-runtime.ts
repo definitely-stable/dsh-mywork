@@ -111,8 +111,10 @@ export interface AgentStartOptions extends AgentCallOptions {
    * prompt is admitted, so the caller can bind the session to its own records
    * while no model request of the run can have been made yet. A throw refuses the start: the prompt is never
    * admitted, and the start fails with what was thrown.
+   * `turnFloor` is the highest observed turn before scope/prompt admission, so a
+   * checkpoint can retain it even if the subsequent start cannot be observed.
    */
-  readonly beforePrompt?: (session: { readonly sessionId: SessionId }) => void | Promise<void>
+  readonly beforePrompt?: (session: { readonly sessionId: SessionId; readonly turnFloor?: number }) => void | Promise<void>
 }
 
 /** Controls for one event read. */

@@ -573,9 +573,11 @@ export function createIntegrationResume(deps: IntegrationResumeDeps): Integratio
         reason: 'epoch-stale',
       }, meta)
     }
-    if (epoch === undefined) {
-      return refusal('LEASE_LOST', 'no controller holds the lease, so no integration can be resumed', {
+    if (epoch === undefined || epoch !== meta.controllerEpoch) {
+      return refusal('LEASE_LOST', 'the integration recovery no longer owns the controller lease', {
         reason: 'epoch-stale',
+        expected: meta.controllerEpoch,
+        current: epoch,
       }, meta)
     }
     return ok(epoch, meta)
@@ -610,6 +612,8 @@ export function createIntegrationResume(deps: IntegrationResumeDeps): Integratio
       recovery,
     })
     try {
+      const lease = readLease(meta)
+      if (!lease.ok) return fail(lease.error, meta)
       const moved = await deps.graph.transition({
         id: taskId,
         to: 'integrating',
@@ -841,6 +845,8 @@ export function createIntegrationResume(deps: IntegrationResumeDeps): Integratio
     }))
     try {
       opened.value.transaction(tx => {
+        const lease = readLease(meta)
+        if (!lease.ok) throw lease.error
         putArtifact(tx, {
           artifactId,
           kind: 'gate-decision',
@@ -864,6 +870,8 @@ export function createIntegrationResume(deps: IntegrationResumeDeps): Integratio
         })
       })
     } catch (error) {
+      const carried = refusalShape(error)
+      if (carried !== undefined) return fail(carried, meta)
       // A replay of the same resume appends the same audit id with the same facts
       // and a different clock reading; the first record stands and proves this one.
       if (isEvidenceError(error) && error.code === 'audit-conflict') return ok(artifactId, meta)
@@ -926,10 +934,10 @@ export function createIntegrationResume(deps: IntegrationResumeDeps): Integratio
   /** One resume command, through the validation order documented on the factory. */
   async function attempt(command: IntegrationResumeCommand): Promise<Result<IntegrationResumeOutcome>> {
       const invalid = commandRefusal(command)
-      const meta = (invalid === undefined ? command.meta : undefined) ?? Object.freeze({
+      const meta = Object.freeze({ ...((invalid === undefined ? command.meta : undefined) ?? {
         operationId: 'integration-resume-command',
         correlationId: 'integration-resume',
-      })
+      }) })
       if (invalid !== undefined) return fail(invalid, meta)
 
       const { previousOperationId, taskId, expectedRevision } = command
@@ -950,18 +958,14 @@ export function createIntegrationResume(deps: IntegrationResumeDeps): Integratio
       const existing = readRow(store, resumeOperationId, meta)
       if (!existing.ok) return fail(existing.error, meta)
 
-      // Step 2 — lease. A replay still needs it: a superseded controller must not
-      // report progress it no longer owns, let alone write.
-      const lease = readLease(meta)
-      if (!lease.ok) return fail(lease.error, meta)
-      if (command.meta.controllerEpoch !== lease.value) {
-        return refusal('LEASE_LOST', `the controller epoch ${String(command.meta.controllerEpoch)} lost the lease to epoch ${lease.value}`, {
-          reason: 'epoch-stale',
-          expected: command.meta.controllerEpoch,
-          current: lease.value,
-        }, meta)
+      // A settled replay reads only the ledger; an open operation needs ownership.
+      if (existing.value !== undefined) {
+        if (existing.value.state !== 'done' && existing.value.state !== 'needs-attention') {
+          const lease = readLease(meta)
+          if (!lease.ok) return fail(lease.error, meta)
+        }
+        return replayExisting(command, store, existing.value, ledgerMeta)
       }
-      if (existing.value !== undefined) return replayExisting(command, store, existing.value, ledgerMeta)
 
       // Step 3 — the previous record. It is the identity of the work: its task
       // must be this task, and its absence is a refusal, never a new integration.
@@ -1013,6 +1017,8 @@ export function createIntegrationResume(deps: IntegrationResumeDeps): Integratio
         if (!replayed.ok) return fail(replayed.error, meta)
         return ok(completedOutcome(resumeOperationId, replayed.value), meta)
       }
+      const lease = readLease(meta)
+      if (!lease.ok) return fail(lease.error, meta)
       if (record.state !== 'needs-attention') {
         return refusal('TASK_CONFLICT', `integration "${previousOperationId}" is "${record.state}", not settled in "needs-attention"`, {
           reason: 'integration-in-progress',
@@ -1076,6 +1082,8 @@ export function createIntegrationResume(deps: IntegrationResumeDeps): Integratio
       const view = approvalView(record, resumeOperationId, decisionId, journal, clock.now())
       let requested
       try {
+        const lease = readLease(meta)
+        if (!lease.ok) return fail(lease.error, meta)
         requested = await deps.approval.request(view, meta)
       } catch (error) {
         return refusal('ADAPTER_UNAVAILABLE', `the fresh approval of resume "${resumeOperationId}" could not be filed: ${messageOf(error)}`, {
@@ -1135,6 +1143,8 @@ export function createIntegrationResume(deps: IntegrationResumeDeps): Integratio
       }
 
       // Step 11 — re-enter the ledger through the new row and finish the work.
+      const stillLeading = readLease(meta)
+      if (!stillLeading.ok) return fail(stillLeading.error, meta)
       const resumed = await deps.resume.resumeIntegration(integratorCommand(command, resumeOperationId, freshDecisionId, journal, ledgerMeta))
       if (!resumed.ok) return fail(resumed.error, meta)
       // This call performed the recovery, even when it finished it: `already-completed`

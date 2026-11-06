@@ -398,6 +398,7 @@ async function scenario(options = {}) {
   const escalation = options.escalation ?? escalationPort()
   const approval = options.approval ?? approvalPort()
   const integrator = execution.createIntegrator({
+    controllerEpoch: () => 1,
     store,
     git: git_,
     graph: graph.port,

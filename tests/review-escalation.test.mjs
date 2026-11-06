@@ -27,8 +27,8 @@
  * book's `failedPendingEscalation` read, the durable escalation acknowledgement and
  * fair rotation that keep the bounded sweep from starving a 17th+ failure (the
  * deep-review P1 fix), the deterministic identities of the carrier (all ≤64
- * characters, R-84), and the unknown-terminal limit T05-D1 closes and T05-D2b
- * escalates to a human.
+ * characters, R-84), and recovery of an unknown/interrupted run in its original
+ * bound session before any terminal failure is declared.
  *
  * Every test uses **real SQLite**, the **real review queue**, the **real review
  * path** and the **real decision store**; only the model run port and the task graph
@@ -1326,33 +1326,94 @@ test('T05-D2b fix P1: permanently failing escalations rotate behind the others i
   }
 })
 
-// ---------------------------------------- unknown-terminal behaviour (limit, not a fix)
+// ---------------------------------------- an unknown end preserves the bound session
 
-test('T05-D2b limit: an unreadable end on a bound session escalates; the same session’s late verdict cannot be recorded', async () => {
+test('review recovery: a real attempt port retains a session when start throws after binding', async () => {
   const h = await harness()
   try {
-    const { runner } = runnerOver(h, { runs: fakeRuns({ unknown: true }) })
-    const step = await runner.admit(admissionOf(h))
-    assert.equal(step.outcome, 'failed')
-    assert.equal(step.code, 'NO_VERDICT', 'a bound session that stated nothing is a terminal failure')
-    assert.equal(h.book.read(h.reviewId).state, 'failed')
-
-    // The terminal failure becomes durable attention by design (T05-D2b)...
-    assert.equal(h.queue.reviewOf(h.reviewId).state, 'escalated')
-    assert.equal(await h.taskState(), 'needs-attention')
-    const attentionId = controller.reviewAttentionArtifactId(h.reviewId, 'review-failed')
-    assert.equal(h.attentionAudits().filter(entry => entry.artifactId === attentionId).length, 1)
-    assert.equal(h.decisions.pendingDecisions({ taskId: TASK }).length, 0, 'a failure files no decision')
-
-    // ...and the same session's late verdict no longer counts. This is T05-D1's
-    // documented fail-closed rule, not a D2b change: the human resolves the review.
-    const late = h.book.record('S-1', { verdict: 'approve', summary: 'it is fine after all' })
-    assert.equal(late.ok, false)
-    assert.match(late.reason, /takes no verdict/)
-    const row = h.state.store.transaction(tx => tx.get('SELECT code, reason FROM review_run WHERE review_id = ?', h.reviewId))
-    assert.equal(row.code, 'NO_VERDICT')
-    assert.match(row.reason, /no verdict/)
-  } finally {
-    h.close()
-  }
+    let starts = 0
+    const adopted = []
+    const checkpoints = controller.createAttemptRunCheckpointStore(() => h.state.store, h.clock)
+    const runtime = {
+      async start(request, options) {
+        starts += 1
+        await options.beforePrompt({ sessionId: 'S-real', turnFloor: 4 })
+        throw new Error('transport lost after prompt admission')
+      },
+      async resume(request) {
+        adopted.push(request.sessionId)
+        assert.equal(h.book.record(request.sessionId, { verdict: 'approve', summary: 'Recovered the original session.' }).ok, true)
+        return { runId: request.runId, sessionId: request.sessionId, turnFloor: 99 }
+      },
+      async status(handle) {
+        assert.equal(handle.turnFloor, 4, 'adoption preserves the pre-prompt floor')
+        return { ...handle, running: false, lastTurnEnd: { turn: 5, kind: 'completed' } }
+      },
+      async events() { return [] },
+    }
+    const { runner } = runnerOver(h, { runs: { port: sessions => controller.createAttemptRunPort({ runtime, clock: h.clock, sessions, checkpoints }) } })
+    const first = await runner.admit(admissionOf(h))
+    assert.equal(first.outcome, 'refused')
+    assert.equal(first.code, 'RUN_INTERRUPTED')
+    const row = h.book.read(h.reviewId)
+    assert.equal(row.state, 'running')
+    assert.equal(checkpoints.load(row.runId).handle.sessionId, 'S-real')
+    const [recovered] = await runner.reconcile({ admitting: false })
+    assert.equal(recovered.outcome, 'ruled')
+    assert.deepEqual(adopted, ['S-real'])
+    assert.equal(starts, 1)
+    assert.equal(h.attentionAudits().length, 0)
+  } finally { h.close() }
 })
+
+for (const outage of ['unknown', 'refused', 'throws', 'yielded', 'verdict-then-throws']) {
+  test(`review recovery: ${outage} preserves the bound run and accepts its original session's verdict`, async () => {
+    const h = await harness()
+    try {
+      const runs = fakeRuns({ unknown: true })
+      const startPort = runs.port
+      const adopted = []
+      let healthy = false
+      runs.port = sessions => ({
+        ...startPort(sessions),
+        async resume(request, meta) {
+          adopted.push(request.sessionId)
+          if (healthy || outage === 'verdict-then-throws') {
+            assert.equal(h.book.record(request.sessionId, { verdict: 'approve', summary: 'Verified after recovery.' }).ok, true)
+            if (outage === 'verdict-then-throws') throw new Error('status became unreadable after the verdict')
+            return core.ok({ ...request, outcome: 'completed', artifactRefs: [] }, meta)
+          }
+          if (outage === 'throws') throw new Error('temporary adoption outage')
+          if (outage === 'refused') return core.fail(new core.MyWorkError('ADAPTER_UNAVAILABLE', 'temporary owner refusal'), meta)
+          return core.ok({ ...request, report: outage === 'yielded' ? 'yielded' : 'state-unknown',
+            reason: 'temporary observation outage', decisionId: 'decision', artifactRefs: [] }, meta)
+        },
+      })
+      const { runner } = runnerOver(h, { runs })
+      const first = await runner.admit(admissionOf(h))
+      assert.equal(first.outcome, 'refused')
+      assert.equal(first.code, 'RUN_INTERRUPTED')
+      assert.equal(h.book.read(h.reviewId).state, 'running')
+      const [next] = await runner.reconcile({ admitting: false })
+      if (outage !== 'verdict-then-throws') {
+        assert.equal(next.outcome, 'refused')
+        assert.equal(h.book.read(h.reviewId).state, 'running')
+        assert.equal(h.queue.reviewOf(h.reviewId).state, 'reviewing')
+        assert.equal(h.attentionAudits().length, 0)
+        healthy = true
+        const [recovered] = await runner.reconcile({ admitting: false })
+        assert.equal(recovered.outcome, 'ruled')
+      } else {
+        assert.equal(next.outcome, 'ruled', 'a recorded verdict wins over a later observation failure')
+      }
+      assert.equal(h.book.read(h.reviewId).state, 'ruled')
+      assert.equal(h.queue.reviewOf(h.reviewId).state, 'approved')
+      assert.equal(runs.calls.filter(([kind]) => kind === 'run').length, 1, 'recovery never creates or prompts a replacement')
+      assert.ok(adopted.length > 0)
+      assert.ok(adopted.every(id => id === 'S-1'))
+      assert.equal(h.decisions.pendingDecisions({ taskId: TASK }).length, 0)
+    } finally {
+      h.close()
+    }
+  })
+}

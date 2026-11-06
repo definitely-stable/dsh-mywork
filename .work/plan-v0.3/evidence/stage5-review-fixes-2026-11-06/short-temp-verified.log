@@ -1,0 +1,14 @@
+✔ the package is the run's own references and the diff of the attempt's checkout (2855.8374ms)
+✔ a package with a hole, a foreign or altered reference, or no store is refused (1179.9974ms)
+✔ a long attempt id still names its diff inside the evidence key budget (3293.6673ms)
+✔ a port that throws is a typed refusal, never a rejected promise (1399.7948ms)
+✔ a head that moves while the diff is read is refused, not stored (2129.5304ms)
+✔ a checkout whose diff does not hash to the reviewed value is refused, not stored (1686.2446ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 12851.4859

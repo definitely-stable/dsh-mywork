@@ -1,0 +1,46 @@
+Scope: 3 of 16 workspace projects
+$ tsdown
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\execution\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 5 files
+ℹ lib\index.js        490.67 kB │ gzip: 122.18 kB
+ℹ lib\index.js.map      1.85 MB
+ℹ lib\index.d.ts.map   53.82 kB │ gzip:  17.37 kB
+ℹ lib\index.d.ts      276.35 kB │ gzip:  75.32 kB
+ℹ 4 files, total: 2.67 MB
+[PLUGIN_TIMINGS] Your build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:fake-js (49%)
+  - rolldown-plugin-dts:generate (47%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+✔ Build complete in 47192ms
+$ node --max-old-space-size=8192 ../../node_modules/tsdown/dist/run.mjs && node scripts/build-client.mjs
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\web\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 9 files
+ℹ lib\index.js        1.09 kB │ gzip: 0.64 kB
+ℹ lib\index.js.map    1.23 kB │ gzip: 0.70 kB
+ℹ lib\index.d.ts.map  0.15 kB │ gzip: 0.14 kB
+ℹ lib\index.d.ts      1.13 kB │ gzip: 0.64 kB
+ℹ 4 files, total: 3.59 kB
+✔ Build complete in 956ms
+web: wrote lib/client.js (183531 bytes) and lib/types/client/index.d.ts
+$ tsdown
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\controller\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 2 files
+ℹ lib\index.js  1.99 MB
+ℹ 1 files, total: 1.99 MB
+✔ Build complete in 143ms

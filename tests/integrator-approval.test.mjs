@@ -367,6 +367,7 @@ async function scenario(options = {}) {
   const escalation = escalationPort()
   const approval = options.approval ?? approvalPort(options.approvalOptions)
   const integrator = execution.createIntegrator({
+    controllerEpoch: options.controllerEpoch ?? (() => 1),
     store,
     git,
     graph: graph.port,
@@ -401,6 +402,86 @@ function openOperations(store) {
 function effects(git) {
   return git.state.calls.filter(call => call.startsWith('land:') || call.startsWith('commit:'))
 }
+
+test('leadership: a pending operation writes nothing after takeover, and the current owner resumes it', async () => {
+  let epoch = 1
+  const f = await scenario({ controllerEpoch: () => epoch, approvalOptions: { state: 'pending' } })
+  try {
+    unwrap(await f.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() }))
+    const before = f.integrator.operation('op-1')
+    epoch = undefined
+    f.approval.state.state = 'approved'
+    const denied = await f.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() })
+    assert.equal(denied.ok, false)
+    assert.equal(denied.error.code, 'LEASE_LOST')
+    assert.deepEqual(f.integrator.operation('op-1'), before)
+    assert.deepEqual(effects(f.git), [])
+    assert.equal(f.graph.tasks.get('T-1').state, 'approved')
+    epoch = 2
+    assert.equal(unwrap(await f.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() })).state, 'done')
+    epoch = undefined
+    const count = f.git.state.calls.length
+    assert.equal(unwrap(await f.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() })).state, 'done')
+    assert.equal(unwrap(await f.integrator.finalize({ expectedRevision: 3, meta: meta() })).state, 'done')
+    assert.equal(f.git.state.calls.length, count, 'terminal replay does not need new writer authority')
+  } finally { f.store.close() }
+})
+
+for (const boundary of ['diff', 'land', 'commit']) {
+  test(`leadership: loss during ${boundary} prevents every subsequent mutation including abort and journal writes`, async () => {
+    let epoch = 1
+    const f = await scenario({ controllerEpoch: () => epoch })
+    try {
+      const method = boundary === 'diff' ? 'diffHash' : boundary
+      const original = f.git[method]
+      f.git[method] = async (...args) => {
+        const result = await original(...args)
+        epoch = undefined
+        return result
+      }
+      const result = await f.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta() })
+      assert.equal(result.ok, false)
+      assert.equal(result.error.code, 'LEASE_LOST')
+      assert.equal(f.graph.tasks.get('T-1').state, boundary === 'diff' ? 'approved' : 'integrating')
+      const writes = effects(f.git)
+      assert.equal(writes.filter(call => call.startsWith('land:')).length, boundary === 'diff' ? 0 : 1)
+      assert.equal(writes.filter(call => call.startsWith('commit:')).length, boundary === 'commit' ? 1 : 0)
+      assert.equal(f.git.state.calls.includes('abortLanding'), false, 'a former owner must not compensate another owner’s repository')
+      const row = f.integrator.operation('op-1')
+      if (boundary === 'diff') assert.equal(row, undefined, 'no journal insert after the asynchronous admission lost its epoch')
+      else {
+        assert.equal(row.state, 'landing')
+        assert.equal(row.refusal, null, 'even diagnostics must not update the old owner’s journal')
+      }
+    } finally { f.store.close() }
+  })
+}
+
+test('leadership: concurrent calls on one integrator keep their captured epochs independent', async () => {
+  let epoch = 1
+  const f = await scenario({ controllerEpoch: () => epoch, approvalOptions: { state: 'pending' } })
+  let release
+  let entered
+  const waiting = new Promise(resolve => { entered = resolve })
+  const barrier = new Promise(resolve => { release = resolve })
+  const read = f.records.read
+  f.records.read = async (...args) => {
+    if (args[1].operationId === 'old-call') { entered(); await barrier }
+    return read(...args)
+  }
+  try {
+    const old = f.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta({ operationId: 'old-call' }) })
+    await waiting
+    epoch = 2
+    unwrap(await f.integrator.integrate({ attemptId: 'A-1', expectedRevision: 3, meta: meta({ operationId: 'new-call' }) }))
+    release()
+    const denied = await old
+    assert.equal(denied.ok, false)
+    assert.equal(denied.error.code, 'LEASE_LOST')
+    assert.equal(f.integrator.operation('old-call'), undefined)
+    assert.equal(f.integrator.operation('new-call').state, 'landing')
+  } finally { release(); f.store.close() }
+})
 
 /**
  * Insert a `landed` operation row directly, as a crash after a landing leaves it.
@@ -765,6 +846,7 @@ test('the integrator refuses to be built without a usable approval port', async 
   // must fail at construction rather than as a TypeError on the first `integrate`.
   const fixture = await scenario()
   const deps = {
+    controllerEpoch: () => 1,
     store: fixture.store,
     git: fixture.git,
     graph: fixture.graph.port,
@@ -784,6 +866,7 @@ test('the integrator refuses to be built without a usable approval port', async 
   }
   const valid = execution.createIntegrator({ ...deps, approval: fixture.approval })
   assert.equal(typeof valid.integrate, 'function')
+  assert.throws(() => execution.createIntegrator({ ...deps, approval: fixture.approval, controllerEpoch: undefined }), error => error.code === 'invalid-input')
 })
 
 test('finalize requires a recorded approved decision, and replays settled rows unchanged', async () => {

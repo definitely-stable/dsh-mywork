@@ -497,6 +497,7 @@ export function answer(approval, decisionId, state = 'approved') {
 /** The integrator over the store and the fakes above. */
 export function buildIntegrator(deps) {
   return execution.createIntegrator({
+    controllerEpoch: deps.controllerEpoch ?? (() => CONTROLLER_EPOCH),
     store: deps.store,
     git: deps.git,
     graph: deps.graph,

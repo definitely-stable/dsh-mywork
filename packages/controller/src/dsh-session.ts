@@ -862,7 +862,7 @@ export class DshAgentRuntime implements AgentRuntimePort {
     }
     // The caller binds the session before the first model request can exist,
     // which may come from a turn the scope opens.
-    await options.beforePrompt?.({ sessionId: session.sessionId })
+    await options.beforePrompt?.({ sessionId: session.sessionId, turnFloor })
     const route = await this.#assertScope(session.sessionId, request.scope, options.signal)
     refuseIfAborted(options.signal, `starting run "${request.runId}"`)
     await this.#prompt(session.sessionId, request.runId, request.prompt, options.signal)

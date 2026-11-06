@@ -47,11 +47,12 @@
  * `interrupted`, `forked` or `unknown` end, a status read that refuses — is
  * {@link AttemptRunStateUnknown}: the attempt is not settled on a guess.
  *
- * **Restart identity.** The production composition saves the started handle,
+ * **Restart identity.** Before scope/prompt admission the production composition saves the handle,
  * workspace, attempt and scope as immutable checkpoint evidence. A new process
  * adopts that exact session before reading its status; it never starts a replacement
- * when a checkpoint is missing. A failed checkpoint write cancels the untracked run.
- * shortcut: a crash between owner.start and checkpoint persistence needs human orphan recovery; upgrade when the owner supports durable run lookup.
+ * when a checkpoint is missing. A failed pre-prompt checkpoint prevents admission;
+ * a runtime without the hook is checkpointed on return and stopped if that fails.
+ * shortcut: runtimes that omit beforePrompt still have a start-to-checkpoint crash window; upgrade those adapters to the pre-prompt hook.
  * @module
  */
 
@@ -582,6 +583,7 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
     meta: OperationMeta,
     signal: AbortSignal | undefined,
   ): Promise<Result<AttemptRunCheckpoint>> {
+    if (starting.has(runId)) return fail(new MyWorkError('TASK_CONFLICT', `dsh-mywork: run "${runId}" is still starting`), meta)
     let placed: AttemptRunCheckpoint | undefined
     try { placed = find(runId) } catch (error) {
       return fail(new MyWorkError('ADAPTER_UNAVAILABLE', describe(error)), meta)
@@ -680,6 +682,7 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
       starting.add(request.runId)
       try {
         let handle: AgentRuntimeHandle
+        let admitted: AttemptRunCheckpoint | undefined
         try {
           if (find(request.runId) !== undefined) {
             return fail(new MyWorkError('TASK_CONFLICT', `dsh-mywork: run "${request.runId}" already has a started handle; resume it instead`), meta)
@@ -693,26 +696,38 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
             },
             {
               ...callOptions(signal),
-              ...(options.sessions === undefined ? {} : {
-                beforePrompt: (session: { readonly sessionId: SessionId }) =>
-                  options.sessions!.register(session.sessionId, request.attemptId),
-              }),
+              beforePrompt: async session => {
+                await options.sessions?.register(session.sessionId, request.attemptId)
+                const checkpoint = structuredClone({
+                  handle: { runId: request.runId, ...session },
+                  workspacePath: request.worktree.path, attemptId: request.attemptId, scope: request.scope,
+                })
+                known.set(request.runId, checkpoint)
+                options.checkpoints?.save(request.runId, checkpoint, meta)
+                admitted = checkpoint
+              },
             },
           )
         } catch (error) {
+          if (admitted !== undefined) {
+            return ok(unknownOf({ runId: request.runId, attemptId: request.attemptId,
+              sessionId: admitted.handle.sessionId, reason: `the admitted run's start could not be observed: ${describe(error)}` }), meta)
+          }
           return ok(faultOf({ runId: request.runId, attemptId: request.attemptId, error, signal }), meta)
         }
         const checkpoint = structuredClone({ handle, workspacePath: request.worktree.path, attemptId: request.attemptId, scope: request.scope })
         // Retain the started identity even when persistence or cancellation fails; it must never start twice.
         known.set(request.runId, checkpoint)
         try {
-          options.checkpoints?.save(handle.runId, checkpoint, meta)
+          // The pre-prompt artifact is immutable; adoption resolves the route again.
+          if (admitted === undefined) options.checkpoints?.save(handle.runId, checkpoint, meta)
         } catch (error) {
           let reason = `attempt-run checkpoint failed: ${describe(error)}`
           try { await owner.stop(handle) } catch (stopError) { reason += `; cancelling the untracked run failed: ${describe(stopError)}` }
           return ok(outcomeOf({ runId: handle.runId, attemptId: request.attemptId, sessionId: handle.sessionId,
             outcome: 'failed', reason }), meta)
         }
+        starting.delete(request.runId)
         return await awaitTurnEnd(handle, request.attemptId, meta, signal)
       } finally {
         starting.delete(request.runId)
@@ -724,6 +739,7 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
       meta: OperationMeta,
       call: AttemptRunCallOptions = {},
     ): Promise<Result<AttemptRunAnswer>> {
+      if (starting.has(request.runId)) return fail(new MyWorkError('TASK_CONFLICT', `dsh-mywork: run "${request.runId}" is still starting`), meta)
       const signal = call.signal
       if (aborted(signal)) {
         return ok(cancelledOf({ runId: request.runId, attemptId: request.attemptId }), meta)

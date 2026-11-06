@@ -22,8 +22,10 @@
  *   `ReviewLaunch.rule` with the reviewer's grant and the attempt's checkout.
  *   Gate results are judged before a review exists (`requestReview`), so a model
  *   that claims its tests pass changes nothing.
- * - **No verdict is not a verdict.** A run that ends without one, or with one the
- *   path cannot execute, settles the row as `failed`. From T05-D2b on, a terminal
+ * - **No verdict is not a verdict.** A known terminal run without one settles as
+ *   `failed`; an unknown, refused or interrupted bound run stays adoptable in the
+ *   same session. A recorded verdict wins even if the transport later fails.
+ *   From T05-D2b on, a terminal
  *   failure of a review the run claimed is not the end of the story: the escalation
  *   sweep turns it into durable `needs-attention` evidence (`review-failed`), and the
  *   reviewer's own structured `escalate` verdict becomes a human decision
@@ -66,7 +68,7 @@ import {
   type TaskId,
   type WorkspaceId,
 } from '@dsh-mywork/contracts'
-import { defineOperationMeta, systemClock } from '@dsh-mywork/core'
+import { defineOperationMeta, fail, MyWorkError, systemClock } from '@dsh-mywork/core'
 import {
   readAttemptWorktree,
   type ReviewActor,
@@ -979,7 +981,7 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
   }
 
   /**
-   * Keep a recorded verdict for a later pass. A refusal that can pass — the path
+   * Keep a bound run or recorded verdict for a later pass. A refusal that can pass — the path
    * is not composed, this controller does not lead, another writer moved the
    * review, an adapter failed — must not discard what the reviewer already
    * decided; the review path resumes from the state the review and task are in.
@@ -988,7 +990,9 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
     return record({
       reviewId: row.reviewId, taskId: row.taskId, outcome: 'refused', code,
       ...(row.verdict === undefined ? {} : { verdict: row.verdict.verdict }),
-      reason: `${reason}; the verdict is kept and the next pass rules it again`,
+      reason: row.verdict === undefined
+        ? `${reason}; the bound session is kept for observation on the next pass`
+        : `${reason}; the verdict is kept and the next pass rules it again`,
     })
   }
 
@@ -1286,17 +1290,22 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
   }
 
   /**
-   * Finish a run whose port answered: rule its verdict, or fail it. A run that
+   * Finish a run whose port answered: rule its verdict, preserve an unknown end,
+   * or fail a confirmed terminal run. A run that
    * never bound its session never prompted the model (the binding precedes the
    * prompt), so it fails with the code of the cause, and a cause that can pass
-   * lets a later pass start it again; a bound one that stated nothing is over.
+   * lets a later pass start it again; an unreadable bound run may still be working.
    */
-  async function finish(reviewId: ReviewId, taskId: string, how: { readonly code: string; readonly reason: string }, actor: ReviewActor): Promise<ReviewRunRecord> {
+  async function finish(reviewId: ReviewId, taskId: string, answer: Result<AttemptRunAnswer>, actor: ReviewActor): Promise<ReviewRunRecord> {
     const row = deps.book.read(reviewId)
     if (row === undefined) return record({ reviewId, taskId, outcome: 'failed', code: 'NO_RUN', reason: 'the run row vanished' })
     // A recorded verdict stands on its own: it came from the bound session through
     // the structured tool, and how the session ended afterwards does not change it.
     if (row.state === 'verdict') return await rule(row, actor)
+    const how = howOf(answer)
+    if (row.state === 'running' && (!answer.ok || isAttemptRunStateUnknown(answer.value) || isAttemptRunYielded(answer.value))) {
+      return held(row, 'RUN_INTERRUPTED', how.reason)
+    }
     if (row.state === 'starting') return failed(row, how.code, `the reviewer session never started; ${how.reason}`)
     return failed(row, 'NO_VERDICT', `the reviewer stated no verdict; ${how.reason}`)
   }
@@ -1388,9 +1397,9 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
       read: deps.artifact,
     })
     if (!prompt.ok) return failed(row, prompt.code, prompt.reason)
-    let how: { readonly code: string; readonly reason: string }
+    let answer: Result<AttemptRunAnswer>
     try {
-      how = howOf(await deps.runs(sessionsOf(reviewId)).run(
+      answer = await deps.runs(sessionsOf(reviewId)).run(
         {
           runId: reviewRunId(reviewId),
           attemptId,
@@ -1400,11 +1409,11 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
           prompt: prompt.prompt,
         },
         metaOf(reviewId, 'run'),
-      ))
+      )
     } catch (error) {
-      how = { code: 'ADAPTER_UNAVAILABLE', reason: `the reviewer session threw: ${describe(error)}` }
+      answer = fail(new MyWorkError('ADAPTER_UNAVAILABLE', `the reviewer session threw: ${describe(error)}`), metaOf(reviewId, 'run'))
     }
-    return await finish(reviewId, row.taskId, how, actor)
+    return await finish(reviewId, row.taskId, answer, actor)
   }
 
   async function admit(admission: SchedulerAdmission): Promise<ReviewRunRecord | undefined> {
@@ -1467,7 +1476,9 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
         actor: actorOf(String(admission.agentId), declared.permissions),
       })
     } catch (error) {
-      return failed({ reviewId, taskId, state: 'starting' }, 'FAILED', `the review run threw: ${describe(error)}`)
+      return await finish(reviewId as ReviewId, taskId,
+        fail(new MyWorkError('ADAPTER_UNAVAILABLE', `the review run threw: ${describe(error)}`), metaOf(reviewId, 'run')),
+        actorOf(String(admission.agentId), declared.permissions))
     } finally {
       inFlight.delete(reviewId)
     }
@@ -1485,6 +1496,7 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
     for (const row of rows) {
       if (inFlight.has(row.reviewId)) continue
       inFlight.add(row.reviewId)
+      let actor: ReviewActor | undefined
       try {
         const declared = deps.reviewer(row.reviewerId, row.blueprintId)
         if (declared === undefined) {
@@ -1494,7 +1506,7 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
           }
           continue
         }
-        const actor = actorOf(row.reviewerId, declared.permissions)
+        actor = actorOf(row.reviewerId, declared.permissions)
         if (row.state === 'verdict') {
           records.push(await rule(row, actor))
         } else if (row.sessionId === undefined) {
@@ -1523,10 +1535,14 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
             },
             metaOf(row.reviewId, 'resume'),
           )
-          records.push(await finish(row.reviewId, row.taskId, howOf(answer), actor))
+          records.push(await finish(row.reviewId, row.taskId, answer, actor))
         }
       } catch (error) {
-        records.push(failed(row, 'FAILED', `the review run could not be finished: ${describe(error)}`))
+        const reason = `the review run could not be observed: ${describe(error)}`
+        records.push(actor === undefined
+          ? held(row, 'ADAPTER_UNAVAILABLE', reason)
+          : await finish(row.reviewId, row.taskId,
+            fail(new MyWorkError('ADAPTER_UNAVAILABLE', reason), metaOf(row.reviewId, 'resume')), actor))
       } finally {
         inFlight.delete(row.reviewId)
       }

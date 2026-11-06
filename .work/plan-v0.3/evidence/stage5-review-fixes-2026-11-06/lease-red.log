@@ -1,0 +1,100 @@
+✖ leadership: a pending operation writes nothing after takeover, and the current owner resumes it (62.9066ms)
+✖ leadership: loss during diff prevents every subsequent mutation including abort and journal writes (52.1962ms)
+✖ leadership: loss during land prevents every subsequent mutation including abort and journal writes (53.8814ms)
+✖ leadership: loss during commit prevents every subsequent mutation including abort and journal writes (51.9693ms)
+✖ leadership: concurrent calls on one integrator keep their captured epochs independent (55.0298ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 0
+ℹ fail 5
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 904.2516
+
+✖ failing tests:
+
+test at tests\integrator-approval.test.mjs:406:1
+✖ leadership: a pending operation writes nothing after takeover, and the current owner resumes it (62.9066ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  true !== false
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/integrator-approval.test.mjs:415:12)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\integrator-approval.test.mjs:431:3
+✖ leadership: loss during diff prevents every subsequent mutation including abort and journal writes (52.1962ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  true !== false
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/integrator-approval.test.mjs:443:14)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\integrator-approval.test.mjs:431:3
+✖ leadership: loss during land prevents every subsequent mutation including abort and journal writes (53.8814ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  true !== false
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/integrator-approval.test.mjs:443:14)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\integrator-approval.test.mjs:431:3
+✖ leadership: loss during commit prevents every subsequent mutation including abort and journal writes (51.9693ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  true !== false
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/integrator-approval.test.mjs:443:14)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\integrator-approval.test.mjs:460:1
+✖ leadership: concurrent calls on one integrator keep their captured epochs independent (55.0298ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  true !== false
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/integrator-approval.test.mjs:479:12)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

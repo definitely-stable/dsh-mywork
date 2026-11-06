@@ -490,13 +490,16 @@ export function createBoardRouteSet(options: BoardRoutesOptions): BoardRouteSet 
         }
       }
       open.add(end)
-      const write = (chunk: string): void => {
-        if (closed) return
+      const write = (chunk: string): boolean => {
+        if (closed) return false
         try {
-          res.write(chunk)
+          if (res.write(chunk) !== false) return true
         } catch {
-          close()
+          // A failed or backpressured stream reconnects through the current snapshot.
         }
+        close()
+        res.destroy()
+        return false
       }
       const send = (frame: BoardEventFrame): void => {
         if (closed || frame.cursor === held) return
@@ -506,7 +509,7 @@ export function createBoardRouteSet(options: BoardRoutesOptions): BoardRouteSet 
 
       req.once('close', close)
       res.once('close', close)
-      write(`retry: ${String(BOARD_SSE_RETRY_MS)}\n\n`)
+      if (!write(`retry: ${String(BOARD_SSE_RETRY_MS)}\n\n`)) return
       // A board that stops (the controller unloading) ends the stream with it.
       unsubscribe = board.subscribe(send, end)
       // `subscribe` may have run listeners synchronously or the stream may have

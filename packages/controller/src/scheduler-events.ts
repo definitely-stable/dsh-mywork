@@ -108,9 +108,9 @@ export const SCHEDULER_EVENT_PRODUCERS: Readonly<Record<SchedulerEventType, Sche
       kind: 'producer',
       owner:
         'the integration path (`integration.ts` → `Integrator.finalize` → the revision-guarded `graph.transition` to '
-        + '`done` at `packages/execution/src/integrator.ts:1104`): finalizing a task is the transition that closes the '
+        + '`done` in `packages/execution/src/integrator.ts`): finalizing a task is the transition that closes the '
         + 'dependencies waiting on it, and the record of the integration carries the event that transition produces',
-      at: 'packages/controller/src/integration.ts:126',
+      at: 'packages/controller/src/integration.ts:127',
     },
     'review.requested': {
       kind: 'producer',

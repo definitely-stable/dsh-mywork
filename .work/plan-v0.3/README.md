@@ -1,5 +1,7 @@
 # План v0.3 — DSH-MyWork (карта документов)
 
+**Актуальное продолжение 2026-11-06:** T05-D2b и T08 доставлены в `26df393`; текущая работа закрывает шесть находок глубокого ревью и S5-08 по [плану исправлений](25-STAGE5-REVIEW-FIXES-2026-11-06.md). [Результат, проверки и ограничения](evidence/stage5-review-fixes-2026-11-06/REPORT.md). Текущий статус и порядок дальнейших задач — [план 24 §1.1](24-STAGE5-CONTINUATION-2026-11-02.md#11-оперативный-срез-исполнения-и-принятый-gui--2026-11-06). Следующие абзацы — исторические срезы: открытые там T05-D2b/T08 уже реализованы; T05 целиком и Stage5 остаются открытыми.
+
 **Продолжение 2026-11-04 — T05-D2a:** [human-gated autonomous integration](evidence/stage5-t05d2a-2026-11-04.md) (`ec4402e`) закрывает автоматический approve → integration gate → answer → land → gates → done с durable `HumanDecision` перед Git, continuation на safety tick и composed acceptance на fake model с mutation-контролями. Открыты T05-D2b (failed/escalated review), delivery/yield T08, GUI/CLI inbox, T09.
 
 **Продолжение 2026-11-04 — T07-C:** [операторские команды HumanDecision](evidence/stage5-t07c-operator-decisions-2026-11-04.md) подключают application/HTTP inbox и ответы с durable lease/head/CAS/replay; это предпосылка integration gate, доставленная в T05-D2a; delivery/yield T08 остаются открытыми.
