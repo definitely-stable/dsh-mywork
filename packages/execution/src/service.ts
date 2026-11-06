@@ -99,6 +99,7 @@ import {
 } from './store.ts'
 import { assertAttemptWorktreeSchema, insertAttemptWorktree, readAttemptWorktree } from './worktree-store.ts'
 import { CLAIM_SAGA_SCHEMA_NAME, CLAIM_SAGA_SCHEMA_VERSION } from './schema.ts'
+import type { TaskStopIntentStore } from './stop-intent.ts'
 
 /** What the saga needs to run. */
 export interface ClaimSagaDeps {
@@ -136,6 +137,16 @@ export interface ClaimSagaDeps {
    * attempt will work next to, through the port, rather than inventing one.
    */
   readonly git?: GitPort
+  /**
+   * The durable per-task admission close of `task.stop-and-cancel` (T08-B).
+   *
+   * Absent means this deployment composes no operator stop, and a claim is
+   * admitted exactly as before — which is what keeps every existing saga
+   * composition working. Present means a task an operator is stopping admits no
+   * new attempt: the check runs before the intent row is inserted, so a refused
+   * claim leaves no durable residue (`UNSCHEDULABLE`, reason `task-stopping`).
+   */
+  readonly stopIntents?: TaskStopIntentStore
 }
 
 /** The three dependencies isolation needs, resolved once when the saga is built. */
@@ -1203,6 +1214,35 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
           }),
           meta,
         )
+      }
+
+      // The per-task admission close (plan 24 :407, T08-B). It runs before §9
+      // step 1 writes anything, so a claim refused because an operator is
+      // stopping the task leaves no intent row, no step journal and no `to be
+      // recovered` saga: the refusal is a decision, not a fault. The read is a
+      // transaction of its own, exactly as the design freezes it — the stop
+      // intent is written by the controller, and a claim racing it is refused by
+      // this observation rather than by a lock the saga does not hold.
+      const stopIntents = deps.stopIntents
+      if (stopIntents !== undefined) {
+        const open = stopIntents.openFor(command.taskId)
+        if (open !== undefined && open.operationId !== meta.operationId) {
+          return fail(
+            new MyWorkError(
+              'UNSCHEDULABLE',
+              `dsh-mywork: task "${command.taskId}" is being stopped by operation "${open.operationId}" and admits no attempt`,
+              {
+                details: {
+                  taskId: command.taskId,
+                  operationId: open.operationId,
+                  phase: open.phase,
+                  reason: 'task-stopping',
+                },
+              },
+            ),
+            meta,
+          )
+        }
       }
 
       const at = now()

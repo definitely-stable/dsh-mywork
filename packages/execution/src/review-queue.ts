@@ -204,6 +204,8 @@ interface ClaimRow {
   readonly requested_at: number
   readonly settled_at: number | null
   readonly updated_at: number
+  /** JSON {@link AttentionRequest} written when the review escalated; NULL otherwise. */
+  readonly escalation: string | null
 }
 
 /** A stored artifact reference, as the approval column carries it. */
@@ -252,6 +254,15 @@ export interface ReviewClaim {
   readonly settledAt?: EpochMs
   /** Clock reading of the last accepted change. */
   readonly updatedAt: EpochMs
+  /**
+   * The human-decision request the row recorded when it escalated (T05-D2b).
+   *
+   * The `escalation` column used to be write-only; reading it back is what lets
+   * the board state the recorded trigger instead of guessing one (T08-A2). It is
+   * absent on every row that never escalated, and on a row whose column this
+   * build cannot read.
+   */
+  readonly escalation?: AttentionRequest
 }
 
 /** Everything the queue needs to run. */
@@ -521,6 +532,36 @@ export interface AttentionRequest {
   readonly requestedAt: EpochMs
 }
 
+/**
+ * Withdraw one review because the work it was about was cancelled (T08 D-16).
+ *
+ * The review is not the task: an operator cancelling a card may find a review
+ * still queued, claimed or under way, and leaving it live would let a reviewer
+ * rule on work that no longer exists. This is the queue's own writer for that
+ * state change — `cancelled` is already an edge of the §18.3 machine
+ * (`packages/core/src/review.ts:49-58`) but had no writer before.
+ */
+export interface CancelReviewCommand {
+  /** Review to withdraw. */
+  readonly reviewId: ReviewId
+  /** Revision the caller observed; a moved row is `STALE_REVISION`. */
+  readonly expectedRevision: Revision
+  /** Why the review is withdrawn; the caller's own provenance (`attention:<action>`, `task-cancelled`). */
+  readonly reason: string
+  /**
+   * Who asked, when the caller established an actor.
+   *
+   * Optional, and not stored by this queue: the operator path stamps its actor
+   * in the audit record it writes around this command, and a reviewer that may
+   * not cancel its own claim never reaches here with one. Kept in the frozen
+   * signature so a caller that does have an actor can carry it without a
+   * contract change.
+   */
+  readonly actor?: ReviewActor
+  /** Operation identity. */
+  readonly meta: OperationMeta
+}
+
 /** The reject-flow's answer: the task asks for changes and a new attempt exists. */
 export interface ReviewRejectionOutcome {
   /** The claim, in `rejected`. */
@@ -589,12 +630,64 @@ export interface RejectReviewCommand extends ReviewRevisionCommand {
 
 /** A request to escalate a review to a human (§28, E-24). */
 export interface EscalateReviewCommand extends ReviewRevisionCommand {
-  /** §28 gate the decision belongs to. */
-  readonly gate: HumanGate
+  /**
+   * §28 gate the decision belongs to.
+   *
+   * Optional because the **failure** escalation of T05-D2b has no gate to name: a
+   * reviewer run that died without a verdict never chose a §28 category, and
+   * inventing a sixth gate would need a migration (the five are frozen in
+   * `human-decision-schema.ts`). The reviewer path, which did choose one, always
+   * passes it; {@link ReviewQueue.escalateUnresolvedReview} is the path that omits
+   * it, and {@link AttentionRequest.gate} is already optional for exactly this case.
+   */
+  readonly gate?: HumanGate
   /** Why the task needs attention; from the closed catalogue. */
   readonly reason: NeedsAttentionReason
   /** What the human is being asked, in one line. */
   readonly detail: string
+}
+
+/**
+ * A request to record a review whose run ended without a ruleable verdict as a human
+ * escalation (T05-D2b).
+ *
+ * It is deliberately not {@link EscalateReviewCommand}: that one speaks for a
+ * reviewer who **did** state a verdict and a gate, while this one speaks for a
+ * failed run that stated neither. The claim may be `queued`, `claimed`, `reviewing`,
+ * or `needs-evidence` when the failure lands, and each is walked to `escalated`
+ * rather than left behind:
+ *
+ * - `claimed`/`reviewing`/`needs-evidence` are moved by the ordinary machine
+ *   transitions (`beginReviewing` takes no actor);
+ * - `queued` is the pre-claim failure: the queue refused `claimReview` (the reviewer
+ *   was not admissible, the claim was stale, a live attempt held the task), so the
+ *   failed run never held the review. Leaving it `queued` would strand it forever —
+ *   the `review_run` row makes every later admission a duplicate, and the book only
+ *   reopens retryable unbound failures — so the escalation walks it through the
+ *   machine trustedly: it records the failed run's reviewer as the holder and takes
+ *   `queued → claimed → reviewing → escalated`. This is not a reviewer grant and not
+ *   a verdict: the caller is the controller's own review runner (the only caller),
+ *   the walk grants nothing the machine does not already allow, and the task is
+ *   moved to `needs-attention` for the closed `review-failed` reason rather than
+ *   approved. It requires {@link EscalateUnresolvedReviewCommand.expectedReviewerId},
+ *   so the trusted holder is always the identity of the run that failed.
+ */
+export interface EscalateUnresolvedReviewCommand extends ReviewRevisionCommand {
+  /** Why the task needs attention; from the closed catalogue. */
+  readonly reason: NeedsAttentionReason
+  /** What the human is being asked, in one line. */
+  readonly detail: string
+  /**
+   * Reviewer identity the failed run belonged to.
+   *
+   * The failure sweep passes the `review_run` row's reviewer. On a held review the
+   * queue refuses `TASK_CONFLICT` when the claim is held by anyone else: a terminal
+   * failure must never wrestle a review it does not own. On a `queued` review this
+   * identity is the trusted holder the escalation records (see above), and the walk
+   * is refused when it is absent. Absent on a held review, the ownership check is
+   * skipped (a direct caller that read the claim itself).
+   */
+  readonly expectedReviewerId?: AgentId
 }
 
 /** Outcome of {@link ReviewQueue.escalateReview}. */
@@ -690,6 +783,28 @@ export interface ReviewQueue {
   rejectReview(command: RejectReviewCommand): Promise<Result<ReviewRejectionOutcome>>
   /** Escalate to a human: the task enters `needs-attention` with a named reason (§28). */
   escalateReview(command: EscalateReviewCommand): Promise<Result<ReviewEscalationOutcome>>
+  /**
+   * Record a review whose run ended without a ruleable verdict as a human
+   * escalation (T05-D2b): walk the claim (a `queued` review through the trusted
+   * pre-claim walk, a held one through `beginReviewing`), then move it — and its
+   * task — exactly as {@link escalateReview} does, with **no** §28 gate. A held
+   * review this caller does not own is refused; a `queued` review needs
+   * `expectedReviewerId` so the trusted holder is the failed run's identity.
+   */
+  escalateUnresolvedReview(command: EscalateUnresolvedReviewCommand): Promise<Result<ReviewEscalationOutcome>>
+  /**
+   * Withdraw one review because the work it was about was cancelled (D-16).
+   *
+   * A review that is already `cancelled` answers its claim unchanged (the
+   * request is satisfied), any other terminal state answers the claim as it
+   * stands, and `approved` is refused `TASK_CONFLICT`: an approval may already
+   * be integrated, so withdrawing it afterwards would misstate the repository.
+   * The CAS on `revision` is what keeps this command and a concurrent reviewer
+   * from both winning. It returns the claim rather than a `ReviewProgress`
+   * because a withdrawn **queued** review has no reviewer, and the `Review`
+   * contract value cannot exist without one.
+   */
+  cancelReview(command: CancelReviewCommand): Result<ReviewClaim>
   /** Hand an automatic approver's answer to the D15 rule; it never moves the review. */
   ruleOnAutomaticVerdict(command: AutomaticVerdictCommand): Result<AutomaticVerdictOutcome>
   /** One review, if it exists. */
@@ -752,8 +867,50 @@ function fingerprintOf(value: unknown): string {
   return createHash('sha256').update(canonical(value), 'utf8').digest('hex')
 }
 
+/**
+ * Parse the `escalation` column into the request the queue recorded, when it is
+ * readable.
+ *
+ * The column is additive: a row that never escalated has NULL, and a row this
+ * build cannot read (a future {@link AttentionRequest} shape, or corruption)
+ * simply carries no escalation rather than failing every read of the table —
+ * the same "absent fact" semantics the board's attention read uses. Every field
+ * is checked because the value is stored JSON, not a typed column.
+ * @param text - the raw column value.
+ * @returns the frozen request, or `undefined` when the column holds none this build understands.
+ */
+function storedEscalation(text: string | null): AttentionRequest | undefined {
+  if (text === null) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  if (parsed === null || typeof parsed !== 'object') return undefined
+  const request = parsed as AttentionRequest
+  if (
+    typeof request.taskId !== 'string'
+    || typeof request.reason !== 'string'
+    || !(NEEDS_ATTENTION_REASONS as readonly string[]).includes(request.reason)
+    || typeof request.detail !== 'string'
+    || typeof request.requestedAt !== 'number'
+    || (request.gate !== undefined && typeof request.gate !== 'string')
+  ) {
+    return undefined
+  }
+  return Object.freeze({
+    taskId: request.taskId,
+    reason: request.reason,
+    ...(request.gate === undefined ? {} : { gate: request.gate }),
+    detail: request.detail,
+    requestedAt: request.requestedAt,
+  })
+}
+
 /** Read one row into the stored claim shape. */
 function rowToClaim(row: ClaimRow): ReviewClaim {
+  const escalation = storedEscalation(row.escalation ?? null)
   return Object.freeze({
     reviewId: String(row.review_id),
     attemptId: String(row.attempt_id),
@@ -768,6 +925,7 @@ function rowToClaim(row: ClaimRow): ReviewClaim {
     requestedAt: Number(row.requested_at),
     ...(row.settled_at === null ? {} : { settledAt: Number(row.settled_at) }),
     updatedAt: Number(row.updated_at),
+    ...(escalation === undefined ? {} : { escalation }),
   })
 }
 
@@ -1736,6 +1894,180 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
     }
   }
 
+  /**
+   * Move a stored claim one edge to `reviewing`, inside a transaction.
+   *
+   * The transition is the §18.3 machine's, so the edge is legal only from
+   * `claimed`/`needs-evidence`; a review with no reviewer is refused (the machine
+   * names one, and `toReview` throws without it — a queued review has to be claimed
+   * by a reviewer, not started on its own). Shared by {@link ReviewQueue.beginReviewing}
+   * and {@link ReviewQueue.escalateUnresolvedReview}, which walks a failed run's
+   * claim to the state its escalation can leave from.
+   * @param reviewId - review to move.
+   * @param expectedRevision - revision the caller observed.
+   * @param meta - operation identity carried by the refusal.
+   */
+  function moveReviewing(
+    reviewId: ReviewId,
+    expectedRevision: Revision,
+    meta: OperationMeta,
+  ): Result<ReviewProgress> {
+    return store.transaction(tx => {
+      assertSchema(tx)
+      const claim = readClaim(tx, reviewId)
+      if (claim === undefined) {
+        return refuse('TASK_CONFLICT', `dsh-mywork: review "${reviewId}" does not exist`, { reviewId }, meta)
+      }
+      if (claim.reviewerId === undefined) {
+        return refuse(
+          'TASK_CONFLICT',
+          `dsh-mywork: review "${claim.reviewId}" has no reviewer; claim it before starting`,
+          { reviewId: claim.reviewId, state: claim.state },
+          meta,
+        )
+      }
+      return applyTransition(tx, claim, { to: 'reviewing', expectedRevision, at: clock.now() }, meta)
+    })
+  }
+
+  /**
+   * Claim a queued review for the reviewer whose run failed, trustedly.
+   *
+   * `claimReview` is the only ordinary way into `claimed`, and it admits a reviewer
+   * grant: independence, read-only permission, and the refusals after them. A terminal
+   * failure **before** the claim (the queue refused that admission) leaves a queued
+   * review beside a failed `review_run`; no later admission can run it — the book
+   * answers `duplicate` and only retryable unbound failures reopen — so the review
+   * would be stranded with its task in `awaiting-review` and no human ever told.
+   *
+   * This walk is the escalation path out of that state, not a second way to run a
+   * review. Its caller is the controller's own review runner (the only caller of the
+   * escalation path); it records the failed run's reviewer as the holder so the
+   * machine can apply `queued → claimed`, and the only transitions it enables are the
+   * immediate `→ reviewing → escalated` escalation — no verdict, approval, rejection
+   * or session grant is reachable from it, and the caller then calls
+   * {@link escalateWalked}, which only moves the task to `needs-attention` and stores
+   * the catalogue `AttentionRequest`. The reviewer identity is the durable trace of
+   * which failed run the review belongs to.
+   * @param claim - the queued claim, read by the caller.
+   * @param reviewerId - reviewer of the failed run; the trusted holder.
+   * @param meta - operation identity.
+   */
+  function claimQueuedTrustedly(
+    claim: ReviewClaim,
+    reviewerId: AgentId,
+    meta: OperationMeta,
+  ): Result<ReviewProgress> {
+    return store.transaction(tx => {
+      assertSchema(tx)
+      const stored = readClaim(tx, claim.reviewId)
+      if (stored === undefined) {
+        return refuse('TASK_CONFLICT', `dsh-mywork: review "${claim.reviewId}" does not exist`, { reviewId: claim.reviewId }, meta)
+      }
+      if (stored.state !== 'queued') {
+        return refuse(
+          'TASK_CONFLICT',
+          `dsh-mywork: review "${stored.reviewId}" is "${stored.state}", not "queued"; the trusted pre-claim walk cannot take it`,
+          { reviewId: stored.reviewId, state: stored.state },
+          meta,
+        )
+      }
+      if (stored.reviewerId !== undefined) {
+        return refuse(
+          'TASK_CONFLICT',
+          `dsh-mywork: review "${stored.reviewId}" is held by "${String(stored.reviewerId)}"; the trusted pre-claim walk does not replace a holder`,
+          { reviewId: stored.reviewId, reviewerId: stored.reviewerId },
+          meta,
+        )
+      }
+      const changed = tx.run(
+        `UPDATE ${REVIEW_CLAIM_TABLE}
+            SET reviewer_id = ?, state = 'claimed', revision = revision + 1, updated_at = ?
+          WHERE review_id = ? AND state = 'queued' AND revision = ? AND reviewer_id IS NULL`,
+        reviewerId,
+        clock.now(),
+        stored.reviewId,
+        stored.revision,
+      )
+      if (changed !== 1) {
+        return refuse(
+          'TASK_CONFLICT',
+          `dsh-mywork: review "${stored.reviewId}" moved while the trusted pre-claim walk held it`,
+          { reviewId: stored.reviewId, expectedRevision: stored.revision },
+          meta,
+        )
+      }
+      // The row now carries the failed run's reviewer; the contract value the machine
+      // would have produced for `queued → claimed` is rebuilt from the stored row.
+      const claimed = settledClaim(tx, stored.reviewId, 'was trustedly claimed')
+      return ok(Object.freeze({ claim: claimed, review: toReview(claimed, findingsOf(tx, claimed)) }), meta)
+    })
+  }
+
+  /**
+   * Move one review that is under way to `escalated` and its task to `needs-attention`.
+   *
+   * The shared half of the queue's two escalations (T05-D2b): the reviewer's own
+   * `escalate` verdict, which named a §28 gate, and the runner's unresolved failure,
+   * which has none. The task is moved first and idempotently — `moveTask` answers a
+   * task already in `needs-attention` as it is — then one transaction settles the
+   * review and stores the {@link AttentionRequest}. `gate` is written only when one
+   * was actually named: a failure has no §28 category to invent, and the five
+   * categories `HUMAN_GATES` freezes in SQL need no sixth.
+   * @param claim - the review, read by the caller.
+   * @param expectedRevision - revision the caller observed after any walk.
+   * @param reason - catalogue reason the task needs attention for.
+   * @param gate - the §28 gate a reviewer named, when it named one.
+   * @param detail - what the human is being asked, in one line.
+   * @param meta - operation identity.
+   */
+  async function escalateWalked(
+    claim: ReviewClaim,
+    expectedRevision: Revision,
+    reason: NeedsAttentionReason,
+    gate: HumanGate | undefined,
+    detail: string,
+    meta: OperationMeta,
+  ): Promise<Result<ReviewEscalationOutcome>> {
+    const moved = await moveTask(claim.taskId, 'needs-attention', meta)
+    if (!moved.ok) return fail(moved.error, meta)
+    const at = clock.now()
+    const attention: AttentionRequest = Object.freeze({
+      taskId: claim.taskId,
+      reason,
+      ...(gate === undefined ? {} : { gate }),
+      detail,
+      requestedAt: at,
+    })
+    return store.transaction(tx => {
+      assertSchema(tx)
+      const stored = readClaim(tx, claim.reviewId)
+      if (stored === undefined) {
+        return refuse('TASK_CONFLICT', `dsh-mywork: review "${claim.reviewId}" does not exist`, { reviewId: claim.reviewId }, meta)
+      }
+      const escalated = applyTransition(
+        tx,
+        stored,
+        { to: 'escalated', expectedRevision, at },
+        meta,
+      )
+      if (!escalated.ok) return fail(escalated.error, meta)
+      tx.run(
+        `UPDATE ${REVIEW_CLAIM_TABLE} SET escalation = ? WHERE review_id = ?`,
+        JSON.stringify(attention),
+        stored.reviewId,
+      )
+      return ok(
+        Object.freeze({
+          claim: settledClaim(tx, stored.reviewId, 'was escalated'),
+          review: escalated.value.review,
+          attention,
+        }),
+        meta,
+      )
+    })
+  }
+
   return {
     async requestReview(command: RequestReviewCommand): Promise<Result<ReviewRequestOutcome>> {
       const meta = command.meta
@@ -1898,23 +2230,7 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
     },
 
     beginReviewing(command: ReviewRevisionCommand): Result<ReviewProgress> {
-      const meta = command.meta
-      return store.transaction(tx => {
-        assertSchema(tx)
-        const claim = readClaim(tx, command.reviewId)
-        if (claim === undefined) {
-          return refuse('TASK_CONFLICT', `dsh-mywork: review "${command.reviewId}" does not exist`, { reviewId: command.reviewId }, meta)
-        }
-        if (claim.reviewerId === undefined) {
-          return refuse(
-            'TASK_CONFLICT',
-            `dsh-mywork: review "${claim.reviewId}" has no reviewer; claim it before starting`,
-            { reviewId: claim.reviewId, state: claim.state },
-            meta,
-          )
-        }
-        return applyTransition(tx, claim, { to: 'reviewing', expectedRevision: command.expectedRevision, at: clock.now() }, meta)
-      })
+      return moveReviewing(command.reviewId, command.expectedRevision, command.meta)
     },
 
     async submitVerdict(command: SubmitVerdictCommand): Promise<Result<ReviewVerdictOutcome>> {
@@ -2410,42 +2726,155 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
       if (claim === undefined) {
         return refuse('TASK_CONFLICT', `dsh-mywork: review "${command.reviewId}" does not exist`, { reviewId: command.reviewId }, meta)
       }
-      const moved = await moveTask(claim.taskId, 'needs-attention', meta)
-      if (!moved.ok) return fail(moved.error, meta)
-      const at = clock.now()
-      const attention: AttentionRequest = Object.freeze({
-        taskId: claim.taskId,
-        reason: command.reason,
-        gate: command.gate,
-        detail: command.detail,
-        requestedAt: at,
+      return await escalateWalked(
+        claim,
+        command.expectedRevision,
+        command.reason,
+        command.gate,
+        command.detail,
+        meta,
+      )
+    },
+
+    /**
+     * Record a terminal reviewer failure as a human escalation (T05-D2b).
+     *
+     * The observed revision is enforced first, before any walk and before the task
+     * move: the sweep passes the revision it just read, so the main path is unchanged,
+     * while a stale caller gets `STALE_REVISION` and nothing moves.
+     *
+     * The ownership rule is the heart of the held-review path: a claim held by another
+     * reviewer belongs to that reviewer's run, so the failure says nothing about this
+     * caller's right to move it (`TASK_CONFLICT`, recorded as skipped by the sweep).
+     * A **queued** review is the pre-claim failure — no holder exists because the
+     * admission itself was refused — and it is escalated through the trusted
+     * pre-claim walk ({@link claimQueuedTrustedly}), which requires the failed run's
+     * reviewer identity; leaving it queued would strand the review forever.
+     *
+     * A review that is already past `reviewing` is likewise a conflict: the machine
+     * would refuse the edge anyway, but the refusal here says why *before* the task
+     * is moved (the one irreversible half of the escalation).
+     */
+    async escalateUnresolvedReview(command: EscalateUnresolvedReviewCommand): Promise<Result<ReviewEscalationOutcome>> {
+      const meta = command.meta
+      if (!(NEEDS_ATTENTION_REASONS as readonly string[]).includes(command.reason)) {
+        throw new TypeError(`dsh-mywork: "${String(command.reason)}" is not a needs-attention reason (v0.2 §5.7)`)
+      }
+      const claim = store.transaction(tx => {
+        assertSchema(tx)
+        return readClaim(tx, command.reviewId)
       })
+      if (claim === undefined) {
+        return refuse('TASK_CONFLICT', `dsh-mywork: review "${command.reviewId}" does not exist`, { reviewId: command.reviewId }, meta)
+      }
+      // The command extends `ReviewRevisionCommand`, so the observed revision is a
+      // precondition like every other queue command's: a caller that saw another
+      // revision is told so before anything moves.
+      if (claim.revision !== command.expectedRevision) {
+        return refuse(
+          'STALE_REVISION',
+          `dsh-mywork: review "${claim.reviewId}" is at revision ${claim.revision} in state "${claim.state}", not at the `
+            + `revision ${String(command.expectedRevision)} the caller observed; re-read it and escalate again`,
+          {
+            reviewId: claim.reviewId,
+            expectedRevision: command.expectedRevision,
+            currentRevision: claim.revision,
+            currentState: claim.state,
+          },
+          meta,
+        )
+      }
+      let revision: Revision = claim.revision
+      let state: Review['state'] = claim.state
+      if (state === 'queued') {
+        // Pre-claim failure: the review must be taken by the trusted walk, which can
+        // only happen for the failed run's own reviewer identity.
+        const reviewerId = command.expectedReviewerId
+        if (reviewerId === undefined) {
+          return refuse(
+            'TASK_CONFLICT',
+            `dsh-mywork: review "${claim.reviewId}" is "queued" and a pre-claim failure is escalated only for the failed run's reviewer; the request names none`,
+            { reviewId: claim.reviewId, state: claim.state, reason: 'expected-reviewer-required' },
+            meta,
+          )
+        }
+        const trusted = claimQueuedTrustedly(claim, reviewerId, meta)
+        if (!trusted.ok) return fail(trusted.error, meta)
+        revision = trusted.value.claim.revision
+        state = trusted.value.claim.state
+      } else if (command.expectedReviewerId !== undefined && claim.reviewerId !== command.expectedReviewerId) {
+        return refuse(
+          'TASK_CONFLICT',
+          `dsh-mywork: review "${claim.reviewId}" is held by "${String(claim.reviewerId ?? '')}", not by the failed run's reviewer "${command.expectedReviewerId}"; its failure is not this review's`,
+          { reviewId: claim.reviewId, reviewerId: claim.reviewerId ?? null, expectedReviewerId: command.expectedReviewerId, state: claim.state },
+          meta,
+        )
+      }
+      if (state === 'claimed' || state === 'needs-evidence') {
+        const began = moveReviewing(claim.reviewId, revision, meta)
+        if (!began.ok) return fail(began.error, meta)
+        revision = began.value.claim.revision
+        state = began.value.claim.state
+      }
+      if (state !== 'reviewing') {
+        return refuse(
+          'TASK_CONFLICT',
+          `dsh-mywork: review "${claim.reviewId}" is "${state}" and not under way, so a failed run cannot escalate it`,
+          { reviewId: claim.reviewId, state },
+          meta,
+        )
+      }
+      return await escalateWalked(claim, revision, command.reason, undefined, command.detail, meta)
+    },
+
+    cancelReview(command: CancelReviewCommand): Result<ReviewClaim> {
+      const meta = command.meta
+      if (typeof command.reason !== 'string' || command.reason.trim() === '') {
+        return refuse(
+          'CONTRACT_MISMATCH',
+          `dsh-mywork: withdrawing review "${String(command.reviewId)}" needs a reason`,
+          { reviewId: String(command.reviewId), reason: 'cancel-reason-required' },
+          meta,
+        )
+      }
+      const at = clock.now()
       return store.transaction(tx => {
         assertSchema(tx)
-        const stored = readClaim(tx, command.reviewId)
-        if (stored === undefined) {
+        const claim = readClaim(tx, command.reviewId)
+        if (claim === undefined) {
           return refuse('TASK_CONFLICT', `dsh-mywork: review "${command.reviewId}" does not exist`, { reviewId: command.reviewId }, meta)
         }
-        const escalated = applyTransition(
-          tx,
-          stored,
-          { to: 'escalated', expectedRevision: command.expectedRevision, at },
-          meta,
-        )
-        if (!escalated.ok) return fail(escalated.error, meta)
-        tx.run(
-          `UPDATE ${REVIEW_CLAIM_TABLE} SET escalation = ? WHERE review_id = ?`,
-          JSON.stringify(attention),
-          stored.reviewId,
-        )
-        return ok(
-          Object.freeze({
-            claim: settledClaim(tx, stored.reviewId, 'was escalated'),
-            review: escalated.value.review,
-            attention,
-          }),
-          meta,
-        )
+        // A review already withdrawn answers its stored claim: the request is
+        // satisfied and the row is the record of the call that won.
+        if (claim.state === 'cancelled') return ok(claim, meta)
+        // An approval may already be integrated; cancelling it afterwards would
+        // misstate the repository. This refusal is the queue's, not the caller's.
+        if (claim.state === 'approved') {
+          return refuse(
+            'TASK_CONFLICT',
+            `dsh-mywork: review "${claim.reviewId}" is approved and may already be integrated; it cannot be withdrawn`,
+            { reviewId: claim.reviewId, state: claim.state, reason: 'review-approved' },
+            meta,
+          )
+        }
+        // Any other terminal state is a review this command is too late for; it
+        // is answered as it stands rather than refused (AF design §3.5).
+        if (claim.state === 'rejected' || claim.state === 'escalated') return ok(claim, meta)
+        // Defence in depth: the edge comes from the §18.3 dictionary, so a state
+        // it does not allow to reach `cancelled` is a refusal, not a raw UPDATE.
+        if (!canTransitionReview(claim.state, 'cancelled')) {
+          return refuse(
+            'TASK_CONFLICT',
+            `dsh-mywork: review "${claim.reviewId}" cannot move from "${claim.state}" to "cancelled"`,
+            { reviewId: claim.reviewId, from: claim.state, to: 'cancelled' },
+            meta,
+          )
+        }
+        if (claim.revision !== command.expectedRevision) return staleRevision(tx, claim, command.expectedRevision, meta)
+        if (!casClaim(tx, claim, 'cancelled', at, { settle: true })) {
+          return staleRevision(tx, claim, command.expectedRevision, meta)
+        }
+        return ok(settledClaim(tx, claim.reviewId, 'was withdrawn'), meta)
       })
     },
 

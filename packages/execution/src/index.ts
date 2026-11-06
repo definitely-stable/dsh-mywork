@@ -72,11 +72,14 @@ export {
 export { createClaimSaga, type ClaimSaga, type ClaimSagaDeps } from './service.ts'
 export {
   createReconciler,
+  renewWaitingAttempts,
   type ClaimReconciler,
   type RecoveryAttention,
   type RecoveryEntry,
   type RecoveryOutcome,
   type ReconcilerDeps,
+  type WaitingLeaseInput,
+  type WaitingLeasePass,
 } from './reconcile.ts'
 export {
   DEFAULT_STALL_AFTER_MS,
@@ -95,10 +98,47 @@ export {
 } from './stall.ts'
 export { evidenceIdentifier } from '@dsh-mywork/evidence'
 export { composeAttemptPrompt, renderContextSnapshot, CONTEXT_PAYLOAD_HEADER, CONTEXT_PAYLOAD_MAX_BYTES, type ContextPayloadRecord, type RenderedContext } from './context-payload.ts'
-export { ATTEMPT_END_UNKNOWN, buildAttemptPrompt, contextSnapshotArtifactId, createWorker, gateResultArtifactId, workerReportArtifactId, CONTEXT_SNAPSHOT_ARTIFACT_PREFIX, GATE_RESULT_ARTIFACT_PREFIX, WORKER_REPORT_ARTIFACT_PREFIX, WORKER_REPORT_SCHEMA, type AttemptContextPort, type AttemptContextRequest, type AttemptRunReport, type Worker, type WorkerAdmission, type WorkerDeps, type WorkerResumeRequest, type WorkerRunOptions } from './worker.ts'
+export { ATTEMPT_END_UNKNOWN, ATTEMPT_SETTLED_REPORT, ATTEMPT_WAIT_REPORT, buildAttemptPrompt, contextSnapshotArtifactId, createWorker, gateResultArtifactId, isAttemptWaitReport, workerReportArtifactId, CONTEXT_SNAPSHOT_ARTIFACT_PREFIX, GATE_RESULT_ARTIFACT_PREFIX, WORKER_REPORT_ARTIFACT_PREFIX, WORKER_REPORT_SCHEMA, type AttemptContextPort, type AttemptContextRequest, type AttemptRunReport, type AttemptSettledReport, type AttemptWaitReport, type Worker, type WorkerAdmission, type WorkerDeps, type WorkerResumeRequest, type WorkerRunOptions } from './worker.ts'
 export { assertGatesSatisfied, readGateResults, REVIEW_ADMISSION_REFUSAL, type GateAdmission, type GateAdmissionOptions } from './gates-admission.ts'
-export { INTEGRATION_OPERATION_DDL, INTEGRATION_OPERATION_INDEX_DDL, INTEGRATION_SCHEMA_NAME, INTEGRATION_STATES, INTEGRATION_TERMINAL_STATES, advanceIntegrationOperation, createIntegrationMigration, insertIntegrationOperation, isIntegrationTerminal, listOpenIntegrationOperations, readIntegrationOperation, type IntegrationOperationPatch, type IntegrationOperationRecord, type IntegrationState } from './integration-schema.ts'
-export { DEFAULT_LANDING_STRATEGY, INTEGRATION_DECISION_OPTIONS, INTEGRATION_REFUSAL_CODES, INTEGRATION_REFUSAL_REASONS, INTEGRATION_REF_PREFIX, createIntegrator, integrationCommitMessage, staleApprovalCode, taskRefTrailer, type IntegrationApproval, type IntegrationApprovalPort, type IntegrationApprovalState, type IntegrationAttentionRequest, type IntegrationCommand, type IntegrationDecisionRequest, type IntegrationEscalation, type IntegrationEscalationPort, type IntegrationFinalizeCommand, type IntegrationGatePort, type IntegrationGateRequest, type IntegrationOutcome, type IntegrationRecordPort, type IntegrationRefusalReason, type IntegrationSubject, type Integrator, type IntegratorDeps } from './integrator.ts'
+export { INTEGRATION_OPERATION_DDL, INTEGRATION_OPERATION_INDEX_DDL, INTEGRATION_SCHEMA_NAME, INTEGRATION_STATES, INTEGRATION_TERMINAL_STATES, INTEGRATION_STATE_CHECK, INTEGRATION_CANCELLED_STATE_CHECK, advanceIntegrationOperation, createIntegrationMigration, insertIntegrationOperation, isIntegrationTerminal, listOpenIntegrationOperations, readIntegrationOperation, type IntegrationOperationPatch, type IntegrationOperationRecord, type IntegrationState } from './integration-schema.ts'
+export { TASK_STOP_INTENT_SCHEMA_NAME, TASK_STOP_INTENT_TABLE, TASK_STOP_PHASE_CHECK, TASK_STOP_OPEN_PHASES_CHECK, assertTaskStopIntentSchema, createTaskStopIntentMigration } from './stop-schema.ts'
+export {
+  TASK_STOP_PHASES,
+  TASK_STOP_OPEN_PHASES,
+  TASK_STOP_TERMINAL_PHASES,
+  TASK_STOP_PHASE_TRANSITIONS,
+  createTaskStopIntentStore,
+  isTaskStopTerminal,
+  isTaskStopOpen,
+  taskStopRequestDigest,
+  type TaskStopIntent,
+  type TaskStopIntentChange,
+  type TaskStopIntentOpen,
+  type TaskStopIntentStore,
+  type TaskStopIntentStoreOptions,
+  type TaskStopIntentWrite,
+  type TaskStopPhase,
+} from './stop-intent.ts'
+export {
+  ATTEMPT_WAIT_RECORD_DDL,
+  ATTEMPT_WAIT_RECORD_SCHEMA_NAME,
+  ATTEMPT_WAIT_RECORD_STATE_CHECK,
+  ATTEMPT_WAIT_RECORD_TABLE,
+  createAttemptWaitRecordMigration,
+} from './wait-schema.ts'
+export {
+  assertAttemptWaitRecordSchema,
+  createAttemptWaitStore,
+  type AttemptWaitAdoption,
+  type AttemptWaitClose,
+  type AttemptWaitRenewal,
+  type AttemptWaitResume,
+  type AttemptWaitStore,
+  type AttemptWaitStoreOptions,
+  type AttemptWaitWrite,
+  type AttemptWaitWriteOutcome,
+} from './wait-store.ts'
+export { DEFAULT_LANDING_STRATEGY, INTEGRATION_DECISION_OPTIONS, INTEGRATION_REFUSAL_CODES, INTEGRATION_REFUSAL_REASONS, INTEGRATION_REF_PREFIX, INTEGRATION_RESUME_RECONCILIATIONS, INTEGRATION_RESUME_OPERATION_PREFIX, createIntegrator, integrationCommitMessage, integrationResumeOperationId, staleApprovalCode, taskRefTrailer, type IntegrationApproval, type IntegrationApprovalPort, type IntegrationApprovalState, type IntegrationAttentionRequest, type IntegrationCommand, type IntegrationDecisionRequest, type IntegrationEscalation, type IntegrationEscalationPort, type IntegrationFinalizeCommand, type IntegrationGatePort, type IntegrationGateRequest, type IntegrationOutcome, type IntegrationRecordPort, type IntegrationRefusalReason, type IntegrationResumeCommand, type IntegrationResumeReconciliation, type IntegrationSubject, type Integrator, type IntegratorDeps } from './integrator.ts'
 export {
   DEFAULT_MAX_REVIEW_LOOPS,
   REVIEW_AGENT_PRESET,
@@ -112,8 +152,10 @@ export {
   type AttentionRequest,
   type AutomaticVerdictCommand,
   type AutomaticVerdictOutcome,
+  type CancelReviewCommand,
   type ClaimReviewCommand,
   type EscalateReviewCommand,
+  type EscalateUnresolvedReviewCommand,
   type RejectReviewCommand,
   type RequestReviewCommand,
   type ReviewActor,

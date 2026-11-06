@@ -169,16 +169,19 @@ import type {
   ClaimOutcome,
   ClaimRecoveryAction,
   ClockPort,
+  ControllerEpoch,
+  EpochMs,
   NeedsAttentionReason,
   PlanDecision,
   Result,
   WorkspaceId,
 } from '@dsh-mywork/contracts'
-import { GIT_SHA_LENGTH } from '@dsh-mywork/contracts'
+import { ATTEMPT_WAIT_LEASE_MS, GIT_SHA_LENGTH } from '@dsh-mywork/contracts'
 import type { MyWorkStore } from '@dsh-mywork/storage'
 
 import type { ClaimSaga } from './service.ts'
 import { readAttempt } from './store.ts'
+import type { AttemptWaitStore } from './wait-store.ts'
 import { listUnsettledHeads, settleAttemptWorktree } from './worktree-store.ts'
 
 /** What one pass decided about one saga or one attempt. */
@@ -300,6 +303,12 @@ export interface ReconcilerDeps {
    * witness seam mounted and every unsettled binding is counted as unwitnessed.
    */
   readonly heads?: ReconcileHeadReader
+  /**
+   * Durable human waits (T08-C, plan 24 §7.4). When composed, each pass renews
+   * the lease of every open wait — or adopts it under a newer epoch — before it
+   * considers leases, so the reaper below never finds a lapsed question.
+   */
+  readonly waits?: AttemptWaitStore
 }
 
 /** One recovery pass. */
@@ -445,6 +454,80 @@ function refusalAttention(
   })
 }
 
+/** Counters of one waiting-lease pass (T08-C). */
+export interface WaitingLeasePass {
+  /** Waits whose lease was extended. */
+  readonly renewed: number
+  /** Waits transferred to a newer controller epoch. */
+  readonly adopted: number
+}
+
+/** What {@link renewWaitingAttempts} reads. */
+export interface WaitingLeaseInput {
+  /** The durable waits. */
+  readonly waits: AttemptWaitStore
+  /** Clock reading of the pass. */
+  readonly at: EpochMs
+  /** Epoch of the controller holding the lease; absent means nobody may adopt. */
+  readonly currentEpoch?: ControllerEpoch
+  /** Lease window to extend to; the contract default when absent. */
+  readonly leaseMs?: number
+  /** Restrict the pass to one workspace; absent means every workspace. */
+  readonly workspaceId?: WorkspaceId
+}
+
+/**
+ * Renew the leases of open human waits, and adopt those left by an earlier epoch
+ * (T08-C, plan 24 §7.4).
+ *
+ * A wait is bounded by its decision's deadline, not by a model lease: the
+ * controller that holds leadership keeps the wait's lease ahead of the reaper, so
+ * a human question can stay open for days without the attempt being revoked as
+ * stalled. A wait recorded under an older epoch is transferred to the current one
+ * first — renewal under a stale epoch changes nothing, because every write is
+ * compare-and-set on the epoch — and the adoption itself renews the lease.
+ *
+ * Renewal is only due in the last third of the lease window, so a repeated pass
+ * does not write on unchanged state (`wait > lease interval` stays cheap). Both
+ * operations are the store's own compare-and-set; a row that moved is skipped,
+ * never forced.
+ * @param input - the waits, the clock reading, the leadership, and the bounds.
+ * @returns how many waits were renewed and how many adopted.
+ */
+export function renewWaitingAttempts(input: WaitingLeaseInput): WaitingLeasePass {
+  const leaseMs = input.leaseMs ?? ATTEMPT_WAIT_LEASE_MS
+  if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0) return Object.freeze({ renewed: 0, adopted: 0 })
+  const renewBefore = input.at + Math.floor(leaseMs / 3)
+  const epoch = input.currentEpoch
+  let renewed = 0
+  let adopted = 0
+  for (const wait of input.waits.openWaits(input.workspaceId)) {
+    if (epoch !== undefined && wait.controllerEpoch !== epoch) {
+      // Only a strictly newer epoch may take a wait over; an older one has lost
+      // leadership and must not renew what it no longer owns.
+      if (epoch > wait.controllerEpoch && input.waits.adopt({
+        attemptId: wait.attemptId,
+        fromEpoch: wait.controllerEpoch,
+        toEpoch: epoch,
+        at: input.at,
+        leaseMs,
+      })) {
+        adopted += 1
+      }
+      continue
+    }
+    if (wait.leaseExpiresAt >= renewBefore) continue
+    if (input.waits.renew({
+      attemptId: wait.attemptId,
+      fence: wait.fence,
+      controllerEpoch: wait.controllerEpoch,
+      at: input.at,
+      leaseMs,
+    })) renewed += 1
+  }
+  return Object.freeze({ renewed, adopted })
+}
+
 /**
  * Create the §49 recovery pass.
  * @param deps - saga, clock, liveness predicate, and scope.
@@ -480,6 +563,15 @@ export function createReconciler(deps: ReconcilerDeps): ClaimReconciler {
     entries: RecoveryEntry[],
     attention: RecoveryAttention[],
   ): Promise<number> {
+    // A human question is bounded by its decision's deadline, not by a model
+    // lease: the reaper must never revoke a wait, or a person taking a day to
+    // answer would silently kill the attempt §7.4 promises to continue. An
+    // expired wait is closed by the human-wait lifecycle, which settles the
+    // attempt as `timed-out` with the catalogue reason in one ordered pass.
+    if (attempt.state === 'waiting-human') {
+      entries.push(entry('attempt', attempt.operationId, attempt.taskId, 'skipped', 'waiting-human'))
+      return 0
+    }
     if (attempt.leaseExpiresAt > at) {
       // Still inside its window: a worker may legitimately hold this, and the
       // pass has no business asking whether it is alive.
@@ -681,6 +773,19 @@ export function createReconciler(deps: ReconcilerDeps): ClaimReconciler {
       const attention: RecoveryAttention[] = []
       let operations = 0
       let leases = 0
+
+      // A durable human wait is renewed — or adopted under the new epoch — before
+      // the lease pass, so the loop below finds no lapsed question to revoke and a
+      // leader change cannot strand one (T08-C, plan 24 §7.4). This is bookkeeping,
+      // not state change: no entry is recorded for it.
+      if (deps.waits !== undefined) {
+        renewWaitingAttempts({
+          waits: deps.waits,
+          at,
+          ...(epoch === undefined ? {} : { currentEpoch: epoch }),
+          ...(deps.workspaceId === undefined ? {} : { workspaceId: deps.workspaceId }),
+        })
+      }
 
       // The sagas that still owe work, read before the leases so the pass can tell
       // a leftover whose saga is still open from one whose saga already ended —

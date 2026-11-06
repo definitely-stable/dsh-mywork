@@ -35,8 +35,8 @@ export const INTEGRATION_SCHEMA_NAME = 'integration-operation'
  * Where one integration operation is in its lifecycle.
  *
  * The first three states are *in progress*: a retry resumes from them instead of
- * starting over. The last two are settled: a retry replays the recorded outcome
- * and touches neither the repository nor the graph.
+ * starting over. The rest are settled: a retry replays the recorded outcome and
+ * touches neither the repository nor the graph.
  */
 export type IntegrationState =
   /** The operation was admitted and the landing is in progress. */
@@ -45,6 +45,12 @@ export type IntegrationState =
   | 'landed'
   /** Gates ran and at least one was not green; the head may be gated again. */
   | 'gated'
+  /**
+   * Terminal: the operation was withdrawn before any commit was made. No revert
+   * is attempted; the branch is left exactly as the barrier observation found it
+   * (plan 24 `:409`, T08-B).
+   */
+  | 'cancelled'
   /** Terminal: the graph records the task as `done`. */
   | 'done'
   /** Terminal: a human must decide; the graph records `needs-attention`. */
@@ -55,15 +61,41 @@ export const INTEGRATION_STATES: readonly IntegrationState[] = Object.freeze([
   'landing',
   'landed',
   'gated',
+  'cancelled',
   'done',
   'needs-attention',
 ])
 
 /** States from which a retry replays the recorded outcome instead of working. */
-export const INTEGRATION_TERMINAL_STATES: readonly IntegrationState[] = Object.freeze(['done', 'needs-attention'])
+export const INTEGRATION_TERMINAL_STATES: readonly IntegrationState[] = Object.freeze([
+  'cancelled',
+  'done',
+  'needs-attention',
+])
 
-/** Candidate states as a SQL list, derived from the dictionary above. */
-const STATE_SQL = INTEGRATION_STATES.map(state => `'${state}'`).join(', ')
+/**
+ * Candidate states the ledger table accepts **as created** (frozen literal).
+ *
+ * Frozen rather than derived from {@link INTEGRATION_STATES}: a fresh database
+ * must create exactly the definition earlier databases carry, and the widening
+ * migration (`integration-cancelled`) replaces this text with
+ * {@link INTEGRATION_CANCELLED_STATE_CHECK}. Deriving it from the contract would
+ * make a fresh database skip the rebuild — and the rebuild's text match is what
+ * proves the stored definition is the one the migration was written for (§3.4,
+ * the `ATTEMPT_STATE_CHECK` precedent in `schema.ts:60-62`).
+ */
+export const INTEGRATION_STATE_CHECK = "('landing', 'landed', 'gated', 'done', 'needs-attention')"
+
+/**
+ * Candidate states after the `integration-cancelled` rebuild (frozen literal).
+ *
+ * The terminal `cancelled` sits after `gated`, exactly where
+ * {@link INTEGRATION_STATES} lists it; keeping the frozen text beside the
+ * contract is what lets the rebuild assert it recognises the definition it
+ * changes.
+ */
+export const INTEGRATION_CANCELLED_STATE_CHECK =
+  "('landing', 'landed', 'gated', 'cancelled', 'done', 'needs-attention')"
 
 /** Terminal states as a SQL list, derived from the dictionary above so the two cannot drift. */
 const TERMINAL_STATE_SQL = INTEGRATION_TERMINAL_STATES.map(state => `'${state}'`).join(', ')
@@ -86,7 +118,7 @@ CREATE TABLE integration_operation (
   task_id            TEXT    NOT NULL,
   attempt_id         TEXT    NOT NULL,
   workspace_id       TEXT    NOT NULL,
-  state              TEXT    NOT NULL CHECK (state IN (${STATE_SQL})),
+  state              TEXT    NOT NULL CHECK (state IN ${INTEGRATION_STATE_CHECK}),
   strategy           TEXT    NOT NULL CHECK (strategy IN (${STRATEGY_SQL})),
   base_sha           TEXT    NOT NULL,
   approved_head_sha  TEXT    NOT NULL,

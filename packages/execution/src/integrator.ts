@@ -95,7 +95,6 @@ export const DEFAULT_LANDING_STRATEGY: GitLandingStrategy = 'merge-no-ff'
 
 /** Prefix of the trailer that links a task to the commit that integrated it. */
 export const INTEGRATION_REF_PREFIX = 'Refs: mw-'
-
 /**
  * Why an integration was refused.
  *
@@ -243,6 +242,60 @@ export function integrationCommitMessage(taskId: TaskId, summary?: string): stri
   const subject = summary === undefined || summary.trim() === '' ? `Integrate ${taskId}` : summary.trim()
   return `${subject}\n\n${taskRefTrailer(taskId)}\n`
 }
+
+/** Prefix of the derived ledger identity of one integration resume (T08-E). */
+export const INTEGRATION_RESUME_OPERATION_PREFIX = 'resume-integrate-'
+
+/** Characters of the digest kept in a resume operation id (64-char budget, R-84). */
+const RESUME_OPERATION_FINGERPRINT_CHARS = 32
+
+/** Salt that keeps a resume operation id apart from every other derived id. */
+const RESUME_OPERATION_SALT = 'integration-resume'
+
+/**
+ * The ledger identity of one resume (T08-E).
+ *
+ * Derived from the settled operation and the command's own operation id: a
+ * retried command derives the same identity, while a genuinely new recovery
+ * attempt derives a new one — and therefore a new approval gate, because a gate
+ * id is a pure function of the operation id (`integration-approval.ts`). The
+ * settled row is never reopened: an approval decision id is a pure function of
+ * the operation id, and one operation can never carry two human verdicts
+ * (plan 24 :410).
+ * @param previousOperationId - the operation that settled in `needs-attention`.
+ * @param commandOperationId - the operation id of the resume command.
+ * @returns `resume-integrate-<32 hex>`.
+ */
+export function integrationResumeOperationId(previousOperationId: string, commandOperationId: string): string {
+  const digest = createHash('sha256')
+    .update(`${RESUME_OPERATION_SALT}:${previousOperationId}:${commandOperationId}`)
+    .digest('hex')
+  return `${INTEGRATION_RESUME_OPERATION_PREFIX}${digest.slice(0, RESUME_OPERATION_FINGERPRINT_CHARS)}`
+}
+
+/**
+ * What the journal said about a settled operation a resume continues (T08-E).
+ *
+ * The three cases the recovery may be admitted on: a commit landed and the book
+ * was kept, a commit landed and the book was lost, or nothing landed at all.
+ * Anything else is a foreign head and is refused by the authority before this
+ * layer is reached; the integrator uses the value only to choose the row it
+ * inserts.
+ */
+export type IntegrationResumeReconciliation =
+  /** The target head is the recorded landed head: gates and finalize only. */
+  | 'commit-landed'
+  /** The target head carries the approved diff but no ledger row recorded it. */
+  | 'commit-adopted-from-journal'
+  /** The target head is still the recorded base: the landing is owed. */
+  | 'nothing-landed'
+
+/** Every reconciliation a resume may be admitted on. */
+export const INTEGRATION_RESUME_RECONCILIATIONS: readonly IntegrationResumeReconciliation[] = Object.freeze([
+  'commit-landed',
+  'commit-adopted-from-journal',
+  'nothing-landed',
+])
 
 /** What the integrator must know about an attempt before it may land it. */
 export interface IntegrationSubject {
@@ -478,6 +531,33 @@ export interface IntegrationFinalizeCommand {
   readonly meta: OperationMeta
 }
 
+/**
+ * A request to re-enter one integration that settled in `needs-attention` (T08-E).
+ *
+ * Every field is evidence the authority has already proven: the exact settled
+ * record, the derived identity of the resume, the journal reconciliation that
+ * decides where the resume row starts, and the fresh approval that covers it.
+ * The integrator re-reads the ledger itself — it does not trust its caller about
+ * the book — but it never re-derives the reconciliation: that is the authority's
+ * reading of the repository.
+ */
+export interface IntegrationResumeCommand {
+  /** The settled operation this resume continues. */
+  readonly previousOperationId: string
+  /** The derived ledger identity of this resume (`integrationResumeOperationId`). */
+  readonly resumeOperationId: string
+  /** What the journal proved about the previous operation. */
+  readonly reconciliation: IntegrationResumeReconciliation
+  /** Head carrying the integrated commit; required unless reconciliation is `nothing-landed`. */
+  readonly landedHeadSha?: string
+  /** Commit carrying the integrated patch; required unless reconciliation is `nothing-landed`. */
+  readonly commitSha?: string
+  /** Fresh approval decision that covers this resume (`gate-<hash(resumeOperationId)>`). */
+  readonly decisionId: string
+  /** Operation identity; `operationId` is the idempotency key of the command. */
+  readonly meta: OperationMeta
+}
+
 /** The escalation an operation settled with; `null` when it settled without one. */
 export interface IntegrationEscalation {
   /** Why the task needs a human. */
@@ -568,13 +648,28 @@ export interface IntegratorDeps {
  *
  * `integrate` runs admission, landing, gates, and finalize. `finalize` is the same
  * last step on its own, for a caller that has to finish an operation a crash left
- * behind; both are idempotent per `operationId`.
+ * behind; `resumeIntegration` re-enters an operation that settled in
+ * `needs-attention` through a recovery row. All three are idempotent per
+ * `operationId`.
  */
 export interface Integrator {
   /** Admit, land, gate, and finalize one approved attempt. */
   integrate(command: IntegrationCommand): Promise<Result<IntegrationOutcome>>
   /** Finish an admitted operation: move the task to `done`, exactly once. */
   finalize(command: IntegrationFinalizeCommand): Promise<Result<IntegrationOutcome>>
+  /**
+   * Re-enter a settled operation through a recovery row (T08-E).
+   *
+   * The caller has already proven the task's revision, the lease, the previous
+   * record, the journal and the fresh approval; this method's job is the book:
+   * insert the resume row in the state reconciliation proved, record the decision
+   * marker, and delegate to the same resume path every retry takes. It never
+   * lands when reconciliation says a commit exists, never reopens the settled
+   * row, and touches no repository state before the ledger decision.
+   * @param command - the settled record's identity, the new operation identity,
+   *   the reconciliation, and the fresh decision.
+   */
+  resumeIntegration(command: IntegrationResumeCommand): Promise<Result<IntegrationOutcome>>
   /** Read the ledger row of one operation, for an operator or a test. */
   operation(operationId: string): IntegrationOperationRecord | undefined
 }
@@ -1597,6 +1692,129 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     return ok(Object.freeze({ ...finalized.value, approval: verdict.value }), meta)
   }
 
+  /**
+   * Admit a recovery row and re-enter the operation (T08-E).
+   *
+   * The whole body is the book, in one order: replay a resume row that already
+   * exists (a retried command, or the crash window after the insert), re-read the
+   * settled row and refuse anything that is not `needs-attention`, insert the
+   * resume row in the state reconciliation proved, then delegate to the ordinary
+   * {@link resume} path. Nothing here lands when reconciliation says a commit
+   * exists — {@link resume} skips the landing for a row that carries a
+   * `landedHeadSha` — and no repository read or write happens before the row
+   * exists, so a crash cannot leave a Git effect with no ledger identity.
+   */
+  async function resumeFrom(
+    command: IntegrationResumeCommand,
+    meta: OperationMeta,
+  ): Promise<Result<IntegrationOutcome>> {
+    const existing = readRow(command.resumeOperationId)
+    if (existing !== undefined) {
+      // A derived id reused for another operation is the one reuse this method can
+      // evidence without the command's task: the row names a different attempt.
+      const previous = readRow(command.previousOperationId)
+      if (previous !== undefined && existing.attemptId !== previous.attemptId) {
+        return fail(
+          new MyWorkError(
+            'OPERATION_ID_REUSED',
+            `dsh-mywork: the resume operation "${command.resumeOperationId}" already names attempt "${existing.attemptId}", not the previous operation's "${previous.attemptId}"`,
+            {
+              details: Object.freeze({
+                resumeOperationId: command.resumeOperationId,
+                previousOperationId: command.previousOperationId,
+                recordedAttemptId: existing.attemptId,
+                previousAttemptId: previous.attemptId,
+              }),
+            },
+          ),
+          meta,
+        )
+      }
+      return resume(existing, meta)
+    }
+
+    // Defence in depth: the authority reads the same record before this call, but
+    // the integrator does not trust its caller for the book. The settled row is
+    // never reopened; a `done` one answers with its recorded outcome.
+    const previous = readRow(command.previousOperationId)
+    if (previous === undefined) {
+      return refuse(
+        'integration-not-found',
+        `no integration was admitted under "${command.previousOperationId}", so there is nothing to resume`,
+        { operationId: command.previousOperationId },
+        meta,
+      )
+    }
+    if (previous.state === 'done') {
+      const replayed = replay(previous, meta)
+      if (replayed !== undefined) return replayed
+    }
+    if (previous.state !== 'needs-attention') {
+      return refuse(
+        'integration-in-progress',
+        `integration "${previous.operationId}" is "${previous.state}", not settled in "needs-attention"`,
+        { operationId: previous.operationId, previousState: previous.state },
+        meta,
+      )
+    }
+
+    const settled = command.reconciliation !== 'nothing-landed'
+    const landedHeadSha = command.landedHeadSha ?? null
+    const commitSha = command.commitSha ?? null
+    if (settled && (landedHeadSha === null || commitSha === null)) {
+      throw new ExecutionError(
+        'invalid-input',
+        `dsh-mywork: a "${command.reconciliation}" resume must name both the landed head and the commit`,
+        { details: { reconciliation: command.reconciliation } },
+      )
+    }
+    if (!settled && (landedHeadSha !== null || commitSha !== null)) {
+      throw new ExecutionError(
+        'invalid-input',
+        'dsh-mywork: a "nothing-landed" resume must not name a landed head or a commit',
+        { details: { reconciliation: command.reconciliation } },
+      )
+    }
+
+    const at = now()
+    const record: IntegrationOperationRecord = Object.freeze({
+      operationId: command.resumeOperationId,
+      taskId: previous.taskId,
+      attemptId: previous.attemptId,
+      workspaceId: previous.workspaceId,
+      state: settled ? 'landed' : 'landing',
+      strategy: previous.strategy,
+      baseSha: previous.baseSha,
+      approvedHeadSha: previous.approvedHeadSha,
+      approvedDiffHash: previous.approvedDiffHash,
+      landedHeadSha,
+      commitSha,
+      graphRevision: null,
+      gates: null,
+      refusal: null,
+      attentionReason: null,
+      attentionMarker: null,
+      decisionMarker: command.decisionId,
+      createdAt: at,
+      updatedAt: at,
+    })
+    // The insert is the start-once guard; a racing caller that lost the insert owns
+    // the same derived row and is answered from it rather than from a second one.
+    const created = store.transaction(tx => insertIntegrationOperation(tx, record))
+    if (!created) {
+      const raced = readRow(command.resumeOperationId)
+      if (raced === undefined) {
+        throw new ExecutionError(
+          'conflict',
+          `dsh-mywork: the integration resume "${command.resumeOperationId}" was inserted but could not be read back`,
+          { details: { resumeOperationId: command.resumeOperationId } },
+        )
+      }
+      return resume(raced, meta)
+    }
+    return resume(record, meta)
+  }
+
   return Object.freeze({
     async integrate(command: IntegrationCommand): Promise<Result<IntegrationOutcome>> {
       const meta = requireCommand(command)
@@ -1654,10 +1872,36 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
       }
       return finalizeRow(record, command.expectedRevision, meta)
     },
+    async resumeIntegration(command: IntegrationResumeCommand): Promise<Result<IntegrationOutcome>> {
+      const meta = requireResumeCommand(command)
+      if (!(INTEGRATION_RESUME_RECONCILIATIONS as readonly string[]).includes(command.reconciliation)) {
+        throw new ExecutionError(
+          'invalid-input',
+          `dsh-mywork: unknown integration reconciliation "${String(command.reconciliation)}"`,
+          { details: { reconciliation: String(command.reconciliation) } },
+        )
+      }
+      return resumeFrom(command, meta)
+    },
     operation(operationId: string): IntegrationOperationRecord | undefined {
       return readRow(operationId)
     },
   })
+}
+
+/** Reject a malformed resume command before any port is called. */
+function requireResumeCommand(command: IntegrationResumeCommand): OperationMeta {
+  const input = requireObject(command, 'an integration resume command')
+  requireText(input['previousOperationId'], 'previousOperationId')
+  requireText(input['resumeOperationId'], 'resumeOperationId')
+  requireText(input['decisionId'], 'decisionId')
+  requireText(input['reconciliation'], 'reconciliation')
+  if (input['landedHeadSha'] !== undefined) requireText(input['landedHeadSha'], 'landedHeadSha')
+  if (input['commitSha'] !== undefined) requireText(input['commitSha'], 'commitSha')
+  const meta = requireObject(input['meta'], 'the operation identity')
+  requireText(meta['operationId'], 'operationId')
+  requireText(meta['correlationId'], 'correlationId')
+  return command.meta
 }
 
 /** Reject a malformed integration command before any port is called. */

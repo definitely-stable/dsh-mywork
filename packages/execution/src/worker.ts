@@ -47,11 +47,14 @@ import type {
   AttemptRunOutcomeKind,
   AttemptRunStateUnknown,
   AttemptRunPort,
+  AttemptRunYielded,
   AttemptState,
+  AttemptWaitCheckpoint,
   ClockPort,
   ContextSnapshot,
   EpochMs,
   FrozenRevisions,
+  HumanDecision,
   MyWorkErrorCode,
   MyWorkErrorShape,
   OperationId,
@@ -67,13 +70,16 @@ import type {
 } from '@dsh-mywork/contracts'
 import {
   ATTEMPT_RUN_STATE_UNKNOWN,
+  ATTEMPT_WAIT_LEASE_MS,
+  ATTEMPT_WAIT_SCHEMA,
   attemptRunId,
   GIT_SHA_LENGTH,
   isAttemptRunStateUnknown,
+  isAttemptRunYielded,
   MYWORK_ERROR_CODES,
   resolveWorktreeRefusal,
 } from '@dsh-mywork/contracts'
-import { fail, MyWorkError, ok } from '@dsh-mywork/core'
+import { attemptYieldRefusal, fail, MyWorkError, ok } from '@dsh-mywork/core'
 import type { ArtifactStore } from '@dsh-mywork/evidence'
 import type { MyWorkStore } from '@dsh-mywork/storage'
 
@@ -89,6 +95,7 @@ import { evidenceIdentifier, sha256Hex } from '@dsh-mywork/evidence'
 import { assertGatesSatisfied, REVIEW_ADMISSION_REFUSAL, type GateAdmission } from './gates-admission.ts'
 import type { ClaimSaga } from './service.ts'
 import { readAttempt, requireCounter, requireObject, requireText } from './store.ts'
+import type { AttemptWaitStore, AttemptWaitWriteOutcome } from './wait-store.ts'
 import { readAttemptWorktree, settleAttemptWorktree } from './worktree-store.ts'
 import { ATTEMPT_WORKTREE_TABLE } from './worktree-schema.ts'
 
@@ -274,8 +281,16 @@ export interface WorkerRunOptions {
   readonly signal?: AbortSignal
 }
 
-/** What one attempt run produced, as the caller reads it. */
-export interface AttemptRunReport {
+/** Discriminant of a settled report. */
+export const ATTEMPT_SETTLED_REPORT = 'settled'
+
+/** Discriminant of a wait report (T08-C). */
+export const ATTEMPT_WAIT_REPORT = 'waiting'
+
+/** What one settled attempt run produced, as the caller reads it. */
+export interface AttemptSettledReport {
+  /** Discriminant: the attempt settled; a wait report is the other kind. */
+  readonly report: typeof ATTEMPT_SETTLED_REPORT
   /** Operation the attempt belongs to. */
   readonly operationId: OperationId
   /** Task the attempt worked on. */
@@ -302,6 +317,53 @@ export interface AttemptRunReport {
   readonly evidenceFailure?: string
   /** True when the attempt had already settled and no port was touched. */
   readonly reused: boolean
+}
+
+/**
+ * A run that yielded to a person (T08-C, plan 24 §7.4).
+ *
+ * Nothing settled and nothing escalated: the attempt keeps its task and its
+ * lease and is `waiting-human`, the durable wait is written, and the person's
+ * answer continues the same attempt. A caller that reads only `outcome` must
+ * therefore narrow on {@link isAttemptWaitReport} first — there is no outcome
+ * here, and reporting one would settle an attempt that is still owned.
+ */
+export interface AttemptWaitReport {
+  /** Discriminant: this report is a wait, not a settlement. */
+  readonly report: typeof ATTEMPT_WAIT_REPORT
+  /** Operation the attempt belongs to. */
+  readonly operationId: OperationId
+  /** Task the attempt worked on. */
+  readonly taskId: TaskId
+  /** Attempt that yielded. */
+  readonly attemptId: AttemptId
+  /** Run identifier the session was opened under. */
+  readonly runId: string
+  /** The pending decision the run asked; the answer continues this attempt. */
+  readonly decisionId: string
+  /** The decision's own deadline; the wait's real bound. */
+  readonly decisionDeadlineAt: EpochMs
+  /** The attempt state this report leaves behind; never terminal. */
+  readonly attemptState: 'waiting-human'
+  /** Real session identity the run executed in; the answer continues it. */
+  readonly sessionId: SessionId
+  /** Revisions the attempt was frozen with (§35). */
+  readonly frozen: FrozenRevisions
+  /** Evidence the attempt produced, in the order it was written. */
+  readonly artifactRefs: readonly ArtifactRef[]
+  /** A yield never reports a reuse: a settled attempt cannot yield. */
+  readonly reused: false
+}
+
+/** What one worker call answers: a settlement or a wait. */
+export type AttemptRunReport = AttemptSettledReport | AttemptWaitReport
+
+/**
+ * Whether a worker answer is a wait rather than a settlement.
+ * @param value - the report to test.
+ */
+export function isAttemptWaitReport(value: AttemptRunReport): value is AttemptWaitReport {
+  return (value as { readonly report?: unknown }).report === ATTEMPT_WAIT_REPORT
 }
 
 /** Everything the worker drives; every one of them is injected. */
@@ -353,6 +415,21 @@ export interface WorkerDeps {
   readonly readHead?: (cwd: string) => Promise<string>
   /** Artifact store the attempt's evidence is written to (§32). */
   readonly evidence: ArtifactStore
+  /**
+   * Durable human waits (T08-C, plan 24 §7.4), resolved per yield like every
+   * store-bound seam: the store exists only while this controller leads, so a
+   * captured instance would be a handle to a database a later leadership already
+   * closed. Optional: a composition whose run port never recognises a yield keeps
+   * the pre-wait behaviour exactly, and a yield this worker cannot persist is
+   * refused rather than settled.
+   */
+  readonly waits?: () => AttemptWaitStore | undefined
+  /**
+   * Read one human decision by identity, so a yield persists the question's own
+   * deadline instead of inventing a bound (T08-C). Composed from the controller's
+   * decision store.
+   */
+  readonly readDecision?: (decisionId: string) => HumanDecision | undefined
   /** Time source; a fake clock keeps the worker deterministic in tests. */
   readonly clock: ClockPort
 }
@@ -872,6 +949,7 @@ export function createWorker(deps: WorkerDeps): Worker {
     const observed = attemptById(attempt.id) ?? attempt
     return ok(
       Object.freeze({
+        report: ATTEMPT_SETTLED_REPORT,
         operationId: input.meta.operationId,
         taskId: observed.taskId,
         attemptId: observed.id,
@@ -1456,6 +1534,138 @@ export function createWorker(deps: WorkerDeps): Worker {
     })
   }
 
+  /**
+   * Persist one confirmed yield and answer with the wait report (T08-C).
+   *
+   * A yield is **not** a settlement: the attempt stays live and owned, the
+   * durable wait is written in one local transaction, and no report artifact, no
+   * head write and no gate verdict is produced for work that did not finish. The
+   * admissibility decision is the pure guard (`attemptYieldRefusal`): the attempt
+   * still `running` under this worker, the decision pending, bound to it, not
+   * older than the attempt and not expired. A refusal here means the port and
+   * the durable state disagree, which is a conflict — never a settlement.
+   *
+   * The wait checkpoint carries the decision's own deadline, read through the
+   * injected decision reader: the worker must not invent the bound a person's
+   * answer races. A composition without a wait store or a decision reader cannot
+   * persist a yield, and answers `ADAPTER_UNAVAILABLE` instead of settling the
+   * attempt: a run that asked a person must never be reported as finished.
+   */
+  async function yielded(
+    attempt: AttemptRecord,
+    run: AttemptRunYielded,
+    base: Omit<SettlementInput, 'outcome' | 'reused'>,
+  ): Promise<Result<AttemptRunReport>> {
+    const { meta } = base
+    const waits = deps.waits?.()
+    const readDecision = deps.readDecision
+    if (waits === undefined || readDecision === undefined) {
+      return fail(
+        new MyWorkError(
+          'ADAPTER_UNAVAILABLE',
+          `dsh-mywork: run "${run.runId}" yielded to decision "${run.decisionId}", but this worker is not composed with a wait store and a decision reader, so the wait cannot be persisted`,
+          { details: { attemptId: attempt.id, decisionId: run.decisionId, reason: 'wait-store-not-composed' } },
+        ),
+        meta,
+      )
+    }
+    const decision = readDecision(run.decisionId)
+    if (decision === undefined) {
+      return fail(
+        new MyWorkError(
+          'CONTRACT_MISMATCH',
+          `dsh-mywork: run "${run.runId}" yielded to decision "${run.decisionId}", but the decision cannot be read`,
+          { details: { attemptId: attempt.id, decisionId: run.decisionId, reason: 'decision-unreadable' } },
+        ),
+        meta,
+      )
+    }
+    const at = now()
+    const refusal = attemptYieldRefusal({ attempt, decision, boundary: run.boundary, at })
+    if (refusal !== undefined) {
+      return fail(
+        new MyWorkError('TASK_CONFLICT', `dsh-mywork: attempt "${attempt.id}" may not yield to a person: ${refusal}`, {
+          details: { attemptId: attempt.id, decisionId: run.decisionId, reason: refusal },
+        }),
+        meta,
+      )
+    }
+    const frozenSnapshot = base.contextPayload?.snapshot
+    if (frozenSnapshot === undefined) {
+      return fail(
+        new MyWorkError(
+          'CONTRACT_MISMATCH',
+          `dsh-mywork: attempt "${attempt.id}" yielded without a frozen context snapshot, so the wait has no evidence to bind`,
+          { details: { attemptId: attempt.id, decisionId: run.decisionId, reason: 'wait-snapshot-missing' } },
+        ),
+        meta,
+      )
+    }
+    const checkpoint: AttemptWaitCheckpoint = Object.freeze({
+      schema: ATTEMPT_WAIT_SCHEMA,
+      decisionId: run.decisionId,
+      attemptId: attempt.id,
+      taskId: attempt.taskId,
+      workspaceId: attempt.workspaceId,
+      runId: run.runId,
+      sessionId: run.sessionId,
+      turnFloor: run.boundary.turnFloor,
+      endTurn: run.boundary.endTurn,
+      endKind: run.boundary.endKind,
+      frozenSnapshot,
+      fence: attempt.fence,
+      controllerEpoch: attempt.controllerEpoch,
+      decisionDeadlineAt: decision.deadlineAt,
+      leaseExpiresAt: at + ATTEMPT_WAIT_LEASE_MS,
+      yieldedAt: at,
+    })
+    // The wait write is the one durable step between the run and the report. A
+    // store that throws (a missing table, a closed database, a broken seam) must
+    // not turn the yield into a settlement: the attempt is left live and the
+    // refusal names why, so recovery can escalate it — plan §T08's "a human's
+    // question is never settled as finished".
+    let written: Result<AttemptWaitWriteOutcome>
+    try {
+      written = waits.yieldToHuman({
+        attemptId: attempt.id,
+        authority: {
+          attemptId: attempt.id,
+          expectedRevision: attempt.revision,
+          controllerEpoch: attempt.controllerEpoch,
+          expectedFence: attempt.fence,
+          at,
+        },
+        checkpoint,
+        meta,
+      })
+    } catch (error) {
+      return fail(
+        new MyWorkError('ADAPTER_UNAVAILABLE', `dsh-mywork: the wait of attempt "${attempt.id}" could not be written, so the attempt was left live: ${describe(error)}`, {
+          details: { attemptId: attempt.id, decisionId: run.decisionId, reason: 'wait-store-failed' },
+        }),
+        meta,
+      )
+    }
+    if (!written.ok) return fail(written.error, meta)
+    return ok(
+      Object.freeze({
+        report: ATTEMPT_WAIT_REPORT,
+        operationId: meta.operationId,
+        taskId: attempt.taskId,
+        attemptId: attempt.id,
+        runId: run.runId,
+        decisionId: run.decisionId,
+        decisionDeadlineAt: decision.deadlineAt,
+        attemptState: 'waiting-human' as const,
+        sessionId: run.sessionId,
+        frozen: base.frozen,
+        artifactRefs: Object.freeze([...base.artifactRefs, ...run.artifactRefs]),
+        reused: false as const,
+      }),
+      meta,
+    )
+  }
+
   /** Start the attempt's session: the run path, where no session exists yet. */
   async function startSession(
     attempt: AttemptRecord,
@@ -1646,6 +1856,7 @@ export function createWorker(deps: WorkerDeps): Worker {
       )
       if (!ran.ok) return refuse(shown, ran.error)
       if (isAttemptRunStateUnknown(ran.value)) return unknownEnd(attempt, ran.value, shown)
+      if (isAttemptRunYielded(ran.value)) return yielded(attempt, ran.value, shown)
       return finishRun(attempt, worktree, ran.value, shown)
     },
 
@@ -1665,6 +1876,19 @@ export function createWorker(deps: WorkerDeps): Worker {
         )
       }
       const runId = attemptRunId(attempt.id)
+      // A waiting attempt is continued only by an answer delivery that has
+      // already moved it to `running`. Any other caller is refused: observing or
+      // settling it here would be the automatic repeat plan §7.4 forbids.
+      if (attempt.state === 'waiting-human') {
+        return fail(
+          new MyWorkError(
+            'TASK_CONFLICT',
+            `dsh-mywork: attempt "${attempt.id}" is waiting for a person and is not observed`,
+            { details: { attemptId: attempt.id, state: attempt.state, reason: 'attempt-waiting' } },
+          ),
+          meta,
+        )
+      }
       if (attempt.settledAt !== undefined) {
         const sessionId = await observeSession(runId, meta, options)
         return settle({
@@ -1718,6 +1942,7 @@ export function createWorker(deps: WorkerDeps): Worker {
       const shown = { ...withSnapshot, contextPayload: adopted.payload }
       if (!adopted.ran.ok) return refuse(shown, adopted.ran.error)
       if (isAttemptRunStateUnknown(adopted.ran.value)) return unknownEnd(attempt, adopted.ran.value, shown)
+      if (isAttemptRunYielded(adopted.ran.value)) return yielded(attempt, adopted.ran.value, shown)
       return finishRun(attempt, worktree, adopted.ran.value, shown)
     },
   })
