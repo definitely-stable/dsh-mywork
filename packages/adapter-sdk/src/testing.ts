@@ -8,8 +8,12 @@
 import type {
   AgentCallOptions,
   AgentStartOptions,
+  AgentDeliveryAck,
+  AgentDeliverOptions,
+  AgentDeliveryObservation,
   AgentEventOptions,
   AgentModelSelection,
+  AgentObserveOptions,
   AgentResumeRequest,
   AgentRunScope,
   AgentRuntimeHandle,
@@ -153,6 +157,27 @@ export type FakePinnedScope =
   | `model:${string}`
 
 /**
+ * One continuation the fake owner admitted.
+ *
+ * The record is durable for the life of the {@link FakeAgentHost} — a second
+ * runtime over the same host is a process restart and still sees it — and it is
+ * the identity the platform's own dedup answers on
+ * (`commands.ts:330`, `:602-612`): the same `requestId` is admitted once.
+ */
+export interface FakeDelivery {
+  /** Session the continuation was admitted into. */
+  readonly sessionId: string
+  /** Host identity the admission was made under. */
+  readonly requestId: string
+  /** Continuation text, as it was admitted. */
+  readonly text: string
+  /** Mode the owner chose from the turn state it observed. */
+  readonly mode: 'queue' | 'steer'
+  /** Durable position of the `user/message` event that records the admission. */
+  readonly seq: number
+}
+
+/**
  * Durable side of the fake session owner: sessions, their logs, and the scope
  * pins asserted on them.
  *
@@ -168,6 +193,7 @@ export class FakeAgentHost {
   #logs = new Map<string, SessionEvent[]>()
   #pins = new Map<string, FakePinnedScope[]>()
   #replay = new Set<string>()
+  #deliveries = new Map<string, FakeDelivery[]>()
   #sessions = 0
   #seq = 0
 
@@ -197,6 +223,24 @@ export class FakeAgentHost {
       if (run.sessionId === sessionId) return run
     }
     return undefined
+  }
+
+  /** Every continuation the owner admitted into one session, in admission order. */
+  deliveriesOf(sessionId: string): readonly FakeDelivery[] {
+    return Object.freeze([...(this.#deliveries.get(sessionId) ?? [])])
+  }
+
+  /**
+   * Highest durable position of one session's log.
+   * @param sessionId - session to read.
+   * @returns the position, or `undefined` when the owner holds no event.
+   */
+  lastSeqOf(sessionId: string): number | undefined {
+    let last: number | undefined
+    for (const event of this.#log(sessionId)) {
+      if (last === undefined || event.seq > last) last = event.seq
+    }
+    return last
   }
 
   /**
@@ -292,6 +336,44 @@ export class FakeAgentHost {
       run.running = true
     }
     this.emit(sessionId, 'turn/start', 1)
+  }
+
+  /**
+   * Admit one continuation into a session's durable log.
+   *
+   * The mode is the turn state the owner observes at admission: an open turn is
+   * steered, a session with no open turn is queued and the queued message opens
+   * the turn it is admitted into (the platform's `followup` does the same, DSH
+   * `api/session-controller/src/commands.ts:364-365`). A repeat under an identity
+   * the owner already admitted is answered with the recorded delivery and admits
+   * nothing: that dedup is the platform's own (`commands.ts:330`, `:602-612`),
+   * and the fake models it so a retry is testable.
+   * @param sessionId - session the continuation is addressed to.
+   * @param text - continuation text.
+   * @param requestId - Host identity the admission is made under.
+   * @returns the admitted (or already recorded) delivery.
+   * @throws {AdapterError} `invalid-ref` when the owner does not know the session.
+   */
+  admitDelivery(sessionId: string, text: string, requestId: string): FakeDelivery {
+    const run = this.bySessionId(sessionId)
+    if (run === undefined) {
+      throw new AdapterError('invalid-ref', `dsh-mywork: session "${sessionId}" is unknown to the owner`)
+    }
+    const known = this.#deliveries.get(sessionId)
+    const existing = known?.find(delivery => delivery.requestId === requestId)
+    if (existing !== undefined) return existing
+    const mode: 'queue' | 'steer' = run.turnOpen ? 'steer' : 'queue'
+    const admitted = this.emit(sessionId, 'user/message')
+    const delivery: FakeDelivery = Object.freeze({ sessionId, requestId, text, mode, seq: admitted.seq })
+    if (known === undefined) this.#deliveries.set(sessionId, [delivery])
+    else known.push(delivery)
+    if (!run.turnOpen) {
+      run.turns += 1
+      run.turnOpen = true
+      run.running = true
+      this.emit(sessionId, 'turn/start')
+    }
+    return delivery
   }
 
   /**
@@ -480,6 +562,56 @@ export class FakeAgentRuntime implements AgentRuntimePort {
       cursor: end ?? cursor,
       hasMore: all.length > events.length,
     }
+  }
+
+  /**
+   * Admit one continuation into the run's session.
+   *
+   * The mode is observed from the owner's turn state; the identity is the
+   * caller's, and the owner's own dedup answers a repeat with the recorded
+   * delivery instead of admitting a second message.
+   * @param handle - handle returned by {@link start} or {@link resume}.
+   * @param text - continuation text.
+   * @param options - the Host identity this admission is made under.
+   * @throws {AdapterError} `cancelled` for an aborted call, `invalid-ref` for an
+   *   empty identity or a session the owner does not know.
+   */
+  async deliver(handle: AgentRuntimeHandle, text: string, options: AgentDeliverOptions): Promise<AgentDeliveryAck> {
+    refuseIfAborted(options?.signal, `delivering a continuation to session "${handle.sessionId}"`)
+    if (typeof options?.requestId !== 'string' || options.requestId.trim() === '') {
+      throw new AdapterError(
+        'invalid-ref',
+        'dsh-mywork: a continuation needs the Host identity it is admitted under; an empty requestId cannot be retried safely',
+      )
+    }
+    const run = this.#require(handle)
+    const delivery = this.#host.admitDelivery(run.sessionId, text, options.requestId)
+    return Object.freeze({ mode: delivery.mode, accepted: true as const })
+  }
+
+  /**
+   * Read the owner's log for one delivery identity and its committed end.
+   *
+   * A session the owner does not know answers `readable: false` instead of
+   * throwing: "cannot tell" is the observation the caller's lost-acknowledgement
+   * branch is built on, and an unknown reference is not a proof of absence.
+   * @param handle - handle of the session the delivery was made into.
+   * @param options - identity to look for.
+   * @throws {AdapterError} `cancelled` only for a caller-aborted call.
+   */
+  async observe(handle: AgentRuntimeHandle, options: AgentObserveOptions = {}): Promise<AgentDeliveryObservation> {
+    refuseIfAborted(options.signal, `observing the log of session "${handle.sessionId}"`)
+    const run = this.#host.bySessionId(handle.sessionId) ?? this.#host.byRunId(handle.runId)
+    if (run === undefined) return Object.freeze({ readable: false })
+    const lastSeq = this.#host.lastSeqOf(run.sessionId)
+    const requestSeen = options.requestId === undefined
+      ? undefined
+      : this.#host.deliveriesOf(run.sessionId).some(delivery => delivery.requestId === options.requestId)
+    return Object.freeze({
+      readable: true,
+      ...(requestSeen === undefined ? {} : { requestSeen }),
+      ...(lastSeq === undefined ? {} : { lastSeq }),
+    })
   }
 
   /** Look up a run or fail the way the port contract requires. */

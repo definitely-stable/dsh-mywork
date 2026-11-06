@@ -9,7 +9,7 @@
  * all existed — `ReviewQueue.claimReview`, `ReviewQueue.scopeOf`, the attempt
  * run port, `ReviewLaunch.rule` — and this module only orders them.
  *
- * Five facts about the shape are deliberate:
+ * Six facts about the shape are deliberate:
  *
  * - **One durable run per review.** {@link REVIEW_RUN_TABLE} holds one row per
  *   review, written before the claim. A second admission of the same review
@@ -23,8 +23,21 @@
  *   Gate results are judged before a review exists (`requestReview`), so a model
  *   that claims its tests pass changes nothing.
  * - **No verdict is not a verdict.** A run that ends without one, or with one the
- *   path cannot execute (`escalate` needs a catalogue reason no reason fits),
- *   settles the row as `failed` and leaves the review where it is.
+ *   path cannot execute, settles the row as `failed`. From T05-D2b on, a terminal
+ *   failure of a review the run claimed is not the end of the story: the escalation
+ *   sweep turns it into durable `needs-attention` evidence (`review-failed`), and the
+ *   reviewer's own structured `escalate` verdict becomes a human decision
+ *   (`review-escalated`) through `ReviewLaunch.rule` and the escalation carrier. A
+ *   retryable failure that never bound a session is reopened as before, never
+ *   escalated.
+ * - **The sweep is bounded, acknowledged, and fair.** A completed escalation is
+ *   durably acknowledged in the book (`escalated_at`), so a bounded window of
+ *   terminal failures always advances to the rows behind it; a failed attempt is
+ *   stamped (`escalation_attempted_at`) and rotates behind the untouched rows, so a
+ *   permanently stuck escalation cannot starve the others. Both stamps arrive by
+ *   their own allocated migration (no rebuild of the STRICT book) and a lost stamp is
+ *   harmless: the escalation replay is idempotent (content-addressed attention,
+ *   deterministic decision).
  * - **No transaction spans I/O.** The book writes its row in short
  *   transactions; the claim, the session, the evidence reads, and the ruling run
  *   between them.
@@ -34,6 +47,7 @@
 import {
   HUMAN_GATES,
   isAttemptRunStateUnknown,
+  isAttemptRunYielded,
   type ArtifactRef,
   type AttemptId,
   type BudgetLimits,
@@ -57,12 +71,14 @@ import {
   readAttemptWorktree,
   type ReviewActor,
   type ReviewClaim,
+  type ReviewEscalationOutcome,
   type ReviewProgress,
   type ReviewQueue,
 } from '@dsh-mywork/execution'
 import type { Migration, MigrationContext, MyWorkStore, SqlRow } from '@dsh-mywork/storage'
 
 import type { AttemptRunSessionBook } from './attempt-run.ts'
+import type { ReviewEscalationFacts, ReviewEscalationPort } from './review-escalation.ts'
 import type { ReviewLaunch, ReviewLaunchRecord } from './review-launch.ts'
 
 /** Journal name of the migration that creates the review-run book. */
@@ -163,6 +179,53 @@ export function createReviewRunMigration(version: number): Migration {
     name: REVIEW_RUN_SCHEMA_NAME,
     up(context: MigrationContext): void {
       context.exec(REVIEW_RUN_DDL)
+    },
+  })
+}
+
+/** Journal name of the migration that adds the escalation acknowledgement to the book. */
+export const REVIEW_RUN_ESCALATION_SCHEMA_NAME = 'review-run-escalation'
+
+/** Key the composition root requests the escalation-acknowledgement version under. */
+export const REVIEW_RUN_ESCALATION_ALLOCATION_KEY = 'review-run-escalation'
+
+/**
+ * The escalation-acknowledgement columns, added to the frozen book in place.
+ *
+ * `escalated_at` is the durable acknowledgement (T05-D2b review fix P1): a terminal
+ * failure whose escalation was completed is never swept again, so a bounded sweep
+ * cannot starve the rows behind it. `escalation_attempted_at` is the fair-rotation
+ * stamp: a row whose queue or carrier step failed is moved behind the untouched
+ * rows, so one stuck escalation cannot occupy the bounded window on every pass.
+ * Both are nullable because a fresh run and a run under way have neither, and the
+ * table is STRICT+CHECK-bound, so `ALTER TABLE … ADD COLUMN` adds them without a
+ * rebuild — the migration is one DDL statement per column, not a table copy.
+ */
+const REVIEW_RUN_ESCALATION_DDL = `
+ALTER TABLE ${REVIEW_RUN_TABLE} ADD COLUMN escalated_at INTEGER;
+ALTER TABLE ${REVIEW_RUN_TABLE} ADD COLUMN escalation_attempted_at INTEGER;
+`
+
+/**
+ * Build the escalation-acknowledgement migration for the allocated version.
+ *
+ * It is a separate migration rather than an edit of {@link createReviewRunMigration}
+ * because the book migration is frozen: a database this build already numbered keeps
+ * its versions, and the ALTER arrives on open under its own number (§15.3, F-63).
+ * @param version - the allocated version.
+ * @throws {TypeError} when the version is not a positive integer.
+ */
+export function createReviewRunEscalationMigration(version: number): Migration {
+  if (!Number.isSafeInteger(version) || version < 1) {
+    throw new TypeError(
+      `dsh-mywork: the review-run escalation migration needs a positive allocated version, received ${String(version)}`,
+    )
+  }
+  return Object.freeze({
+    version,
+    name: REVIEW_RUN_ESCALATION_SCHEMA_NAME,
+    up(context: MigrationContext): void {
+      context.exec(REVIEW_RUN_ESCALATION_DDL)
     },
   })
 }
@@ -300,6 +363,49 @@ export interface ReviewRunBook {
   pending(): readonly ReviewRunRow[]
   /** Runs that failed before binding a session, on a cause that can pass. */
   retryable(): readonly ReviewRunRow[]
+  /**
+   * Terminal failures whose escalation is still owed (T05-D2b), longest-waiting first.
+   *
+   * Exactly the rows {@link retryable} does not answer: `failed`, and either bound to
+   * a session or failed on a code that cannot pass, **and** not yet durably
+   * acknowledged by the escalation sweep. A retryable unbound failure is reopened by
+   * the existing pass and never escalated; everything else is a review a human has to
+   * resolve, until the sweep has completed its escalation or retired it.
+   *
+   * The order is the fair rotation of the bounded sweep: a row whose last attempt
+   * failed (`escalation_attempted_at`) moves behind the rows never attempted, so a
+   * permanently stuck escalation cannot monopolise the window, and among equally
+   * attempted rows the oldest change goes first. Bounded by `limit`, so one pass
+   * cannot walk an arbitrarily large history; the acknowledgement is what makes the
+   * next pass reach the rows behind it.
+   * @param limit - most rows to answer; must be a positive safe integer.
+   */
+  failedPendingEscalation(limit: number): readonly ReviewRunRow[]
+  /**
+   * Durably acknowledge that the failed run's escalation is handled (T05-D2b fix P1):
+   * the row leaves {@link failedPendingEscalation} for good.
+   *
+   * A compare-and-set on `state='failed' AND escalated_at IS NULL`: the first pass
+   * that completes the escalation wins, a replay is a no-op. The sweep calls it only
+   * after the whole escalation succeeded (queue move **and** carrier), or when the
+   * row's review line is terminal and nothing will ever be escalated; a failure to
+   * write it is harmless — the next pass replays the idempotent escalation.
+   * @param reviewId - the failed run.
+   * @param at - clock reading of the acknowledgement.
+   * @returns whether this call acknowledged the row.
+   */
+  markEscalated(reviewId: ReviewId, at: EpochMs): boolean
+  /**
+   * Record an escalation attempt that did not complete (T05-D2b fix P1).
+   *
+   * Rotates the row behind the ones not attempted yet (see
+   * {@link failedPendingEscalation}) and leaves it pending, so the next sweep retries
+   * it instead of spending the bounded window on it first on every pass.
+   * @param reviewId - the failed run.
+   * @param at - clock reading of the attempt.
+   * @returns whether a pending row was stamped.
+   */
+  markEscalationAttempt(reviewId: ReviewId, at: EpochMs): boolean
 }
 
 function rowOf(row: SqlRow): ReviewRunRow {
@@ -446,6 +552,42 @@ export function createReviewRunBook(store: () => MyWorkStore | undefined, clock:
           + ` AND code IN (${RETRYABLE_SQL}) ORDER BY started_at`,
       ))
       return Object.freeze(rows.map(rowOf))
+    },
+
+    failedPendingEscalation(limit: number): readonly ReviewRunRow[] {
+      if (!Number.isSafeInteger(limit) || limit < 1) {
+        throw new TypeError(`dsh-mywork: the escalation sweep needs a positive row limit, received ${String(limit)}`)
+      }
+      // `NOT (session_id IS NULL AND code IN (retryable))` written as its NULL-safe
+      // equivalent: a failed row with no code is terminal too, and SQL's three-valued
+      // logic would silently exempt it from the negation. `escalated_at IS NULL` is
+      // the durable acknowledgement: a completed escalation leaves this list, so the
+      // bounded window always advances to the rows behind it.
+      const rows = open().read(reader => reader.all(
+        `SELECT ${ROW_COLUMNS} FROM ${REVIEW_RUN_TABLE} WHERE state = 'failed' AND escalated_at IS NULL`
+          + ` AND (session_id IS NOT NULL OR code IS NULL OR code NOT IN (${RETRYABLE_SQL}))`
+          + ' ORDER BY COALESCE(escalation_attempted_at, 0), updated_at, review_id LIMIT ?',
+        limit,
+      ))
+      return Object.freeze(rows.map(rowOf))
+    },
+
+    markEscalated(reviewId: ReviewId, at: EpochMs): boolean {
+      if (!Number.isSafeInteger(at) || at < 0) throw new TypeError('dsh-mywork: an acknowledgement needs a clock reading')
+      return open().transaction(tx => tx.run(
+        `UPDATE ${REVIEW_RUN_TABLE} SET escalated_at = ?, escalation_attempted_at = ?, updated_at = ?`
+          + " WHERE review_id = ? AND state = 'failed' AND escalated_at IS NULL",
+        at, at, at, reviewId,
+      ) > 0)
+    },
+
+    markEscalationAttempt(reviewId: ReviewId, at: EpochMs): boolean {
+      if (!Number.isSafeInteger(at) || at < 0) throw new TypeError('dsh-mywork: an escalation attempt needs a clock reading')
+      return open().transaction(tx => tx.run(
+        `UPDATE ${REVIEW_RUN_TABLE} SET escalation_attempted_at = ?, updated_at = ?`
+          + " WHERE review_id = ? AND state = 'failed' AND escalated_at IS NULL",
+        at, at, reviewId,
+      ) > 0)
     },
   })
 }
@@ -619,6 +761,29 @@ export type ReviewRunOutcome =
   | 'refused'
   /** The run ended without a verdict the path could execute. */
   | 'failed'
+  /**
+   * The review became a human escalation (T05-D2b): either the reviewer stated the
+   * structured `escalate` verdict, or the escalation sweep turned the run's terminal
+   * failure into durable `needs-attention` evidence. The durable record of the
+   * escalation is the attention artifact/audit (and the decision, for a verdict);
+   * this outcome is the in-memory step that made it.
+   */
+  | 'escalated'
+
+/**
+ * What the escalation sweep did about a failed run (T05-D2b).
+ *
+ * - `raised` — the attention record (and, for a reviewer verdict, the decision) was
+ *   written; replay reaches the same marker.
+ * - `deferred` — a cause that may pass stopped the pass, the run keeps its failed
+ *   row and the next `admit()`/`reconcile()` retries it.
+ * - `unavailable` — no escalation carrier is composed, so the terminal failure keeps
+ *   the pre-D2b behaviour and only this marker says why nothing was written.
+ * - `skipped` — there is nothing this sweep may do: the review line moved on (it is
+ *   already escalated, or approved and handled by the catch-up), or the claim is not
+ *   this failed run's to move.
+ */
+export type ReviewRunEscalation = 'raised' | 'deferred' | 'unavailable' | 'skipped'
 
 /** One step of the runner, as the surface records it. */
 export interface ReviewRunRecord {
@@ -629,6 +794,8 @@ export interface ReviewRunRecord {
   readonly code?: string
   readonly reason: string
   readonly verdict?: ReviewRunVerdict['verdict']
+  /** What a sweep step did about a failed run; absent on the ordinary run steps. */
+  readonly escalation?: ReviewRunEscalation
 }
 
 /** Counters over every step the runner recorded. */
@@ -637,6 +804,10 @@ export interface ReviewRunStats {
   readonly duplicate: number
   readonly refused: number
   readonly failed: number
+  /** Steps that became human escalations (T05-D2b). */
+  readonly escalated: number
+  /** Sweep steps whose escalation was deferred to a later pass (T05-D2b). */
+  readonly escalationDeferred: number
   readonly byCode: Readonly<Record<string, number>>
 }
 
@@ -653,6 +824,17 @@ export interface ReviewRunnerDeps {
   readonly store: () => MyWorkStore | undefined
   readonly queue: () => ReviewQueue | undefined
   readonly launch: () => ReviewLaunch | undefined
+  /**
+   * The carrier a failed or escalated review leaves its durable attention through
+   * (T05-D2b).
+   *
+   * Production always supplies it. Absent (a direct unit test, a legacy composition),
+   * the runner keeps the pre-D2b observable behaviour: a terminal failure leaves the
+   * review where it is, a reviewer's `escalate` verdict fails with `ESCALATION_HELD`,
+   * and a sweep step records `escalation: 'unavailable'` rather than inventing a
+   * marker.
+   */
+  readonly escalation?: ReviewEscalationPort
   readonly book: ReviewRunBook
   /** A run port for one review, whose session book binds the session to that review. */
   readonly runs: (sessions: AttemptRunSessionBook) => AttemptRunPort
@@ -712,6 +894,28 @@ export interface ReviewRunner {
 /** Size of the retained window. */
 export const REVIEW_RUN_CAPACITY = 64
 
+/**
+ * Most terminal failures one escalation sweep takes on (T05-D2b).
+ *
+ * The bound is safe because the sweep acknowledges what it finishes: a completed
+ * escalation retires its row (`markEscalated`) and a failed attempt rotates it behind
+ * the untouched rows (`markEscalationAttempt`), so the next pass reaches the rows this
+ * one did not. The limit keeps a single pass cheap and bounded (16 rows) while still
+ * guaranteeing eventual attention for every terminal failure, however large the
+ * history; 16 is also the probe size the starvation fix was reproduced at.
+ */
+export const ESCALATION_SWEEP_LIMIT = 16
+
+/**
+ * Longest detail an escalation record carries into the durable attention artifact.
+ *
+ * A run's stored reason is already bounded by `settle` (2,000 characters) and a
+ * verdict summary by {@link REVIEW_VERDICT_SUMMARY_MAX}; the findings appended to it
+ * are not, so the assembled detail is cut here before it is stored. The full findings
+ * remain in the verdict JSON of the run row.
+ */
+const ESCALATION_DETAIL_MAX = 4_000
+
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -739,7 +943,7 @@ interface RunStart {
 export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
   const clock = deps.clock ?? systemClock
   const ring: ReviewRunRecord[] = []
-  const counters = { ruled: 0, duplicate: 0, refused: 0, failed: 0 }
+  const counters = { ruled: 0, duplicate: 0, refused: 0, failed: 0, escalated: 0, escalationDeferred: 0 }
   const byCode = new Map<string, number>()
   /** Reviews this process is driving now; a second admission of one is a duplicate. */
   const inFlight = new Set<string>()
@@ -749,6 +953,7 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
     ring.push(frozen)
     if (ring.length > REVIEW_RUN_CAPACITY) ring.shift()
     counters[frozen.outcome] += 1
+    if (frozen.escalation === 'deferred') counters.escalationDeferred += 1
     if (frozen.code !== undefined) byCode.set(frozen.code, (byCode.get(frozen.code) ?? 0) + 1)
     return frozen
   }
@@ -809,19 +1014,203 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
     return worktree === undefined ? undefined : { path: worktree.path, branch: worktree.branch, baseSha: worktree.baseSha }
   }
 
+  /**
+   * The reviewed head of one review, read from its evidence package when readable.
+   *
+   * A reviewer's escalation decision is bound to the artifact the reviewer saw, so
+   * the head comes from the queue's frozen evidence package (§19, §32) rather than
+   * from a row this runner happens to hold; a package that no longer matches its
+   * fingerprint is a hard read (the queue throws), which degrades to the claim's own
+   * head — the same artifact identity, read from the row — rather than losing the
+   * escalation.
+   */
+  function reviewedHeadOf(reviewId: string, claim: ReviewClaim | undefined): string | undefined {
+    try {
+      const evidence = deps.queue()?.evidenceOf(reviewId as ReviewId)
+      const head = evidence?.reviewed?.headSha
+      if (typeof head === 'string' && head.trim() !== '') return head
+    } catch {
+      // Fall through to the claim: the escalation must not fail because a package
+      // moved under its fingerprint.
+    }
+    return claim?.headSha
+  }
+
+  /** The summary and findings of a recorded verdict, as the human's question reads them. */
+  function verdictBody(verdict: ReviewRunVerdict): { readonly summary: string; readonly detail: string } {
+    const summary = verdict.summary.slice(0, REVIEW_VERDICT_SUMMARY_MAX)
+    const findings = verdict.findings.length === 0 ? '' : `\n- ${verdict.findings.join('\n- ')}`
+    return { summary, detail: `${summary}${findings}`.slice(0, ESCALATION_DETAIL_MAX) }
+  }
+
+  /** The detail a terminal reviewer failure leaves for the human. */
+  function failureDetail(row: ReviewRunRow): string {
+    const code = row.code ?? 'no code'
+    const why = row.reason === undefined ? 'no reason recorded' : row.reason
+    return `the reviewer run of review "${row.reviewId}" ended without a verdict the review path can rule (${code}): ${why}`
+      .slice(0, ESCALATION_DETAIL_MAX)
+  }
+
+  /** What one raise through the escalation carrier answered. */
+  type EscalationRaise =
+    | { readonly ok: 'raised' }
+    | { readonly ok: 'refused'; readonly code: string; readonly reason: string }
+
+  /**
+   * Raise one escalation through the composed carrier.
+   *
+   * Never throws: a carrier refusal is answered as its §42 code and a thrown carrier
+   * as `ADAPTER_UNAVAILABLE`, so neither escapes the runner boundary. The facts are
+   * assembled here — the carrier reads only the store and the decision store.
+   */
+  async function raiseEscalation(
+    row: ReviewRunRow,
+    claim: ReviewClaim | undefined,
+    escalation: ReviewEscalationPort,
+    facts: {
+      readonly reason: ReviewEscalationFacts['reason']
+      readonly gate?: ReviewEscalationFacts['gate']
+      readonly code?: string
+      readonly detail: string
+    },
+    step: string,
+  ): Promise<EscalationRaise> {
+    const headSha = reviewedHeadOf(row.reviewId, claim)
+    const assembled: ReviewEscalationFacts = {
+      reviewId: row.reviewId,
+      taskId: row.taskId,
+      attemptId: row.attemptId,
+      workspaceId: row.workspaceId,
+      ...(headSha === undefined ? {} : { headSha }),
+      reason: facts.reason,
+      ...(facts.gate === undefined ? {} : { gate: facts.gate }),
+      ...(facts.code === undefined ? {} : { code: facts.code }),
+      detail: facts.detail,
+      at: clock.now(),
+    }
+    try {
+      const raised = await escalation.raise(assembled, metaOf(row.reviewId, step))
+      return raised.ok
+        ? { ok: 'raised' }
+        : { ok: 'refused', code: raised.error.code, reason: raised.error.message }
+    } catch (error) {
+      return { ok: 'refused', code: 'ADAPTER_UNAVAILABLE', reason: `the escalation carrier threw: ${describe(error)}` }
+    }
+  }
+
+  /**
+   * Rule an `escalate` verdict (T05-D2b).
+   *
+   * The reviewer acted within its authority: it named a §28 gate, and the review path
+   * already knows how to turn that verdict into durable attention
+   * (`ReviewLaunch.rule` with reason `review-escalated`). What the runner adds is the
+   * second durable record — the attention artifact/audit and the human decision —
+   * through the escalation carrier, under deterministic identities, so a crash
+   * between the two halves is healed by replay rather than duplicated.
+   *
+   * The crash-heal edge is explicit: a previous pass ruled the escalation and died
+   * before the carrier ran, leaving the claim `escalated` and the book row `verdict`;
+   * that pass re-runs this one, skips `launch.rule` (which would refuse a terminal
+   * review), and only raises the carrier.
+   *
+   * Without a carrier the pre-D2b behaviour stands (`ESCALATION_HELD`, the verdict
+   * kept in the run): a deployment that cannot record the human decision must not
+   * move the task into an attention lane it cannot support.
+   */
+  async function ruleEscalate(row: ReviewRunRow, actor: ReviewActor): Promise<ReviewRunRecord> {
+    const verdict = row.verdict
+    if (verdict === undefined) return failed(row, 'NO_VERDICT', 'the reviewer ended without a valid verdict')
+    const gate = verdict.gate
+    if (gate === undefined) return failed(row, 'NO_VERDICT', 'the reviewer escalated without naming a §28 gate')
+    const escalation = deps.escalation
+    if (escalation === undefined) {
+      return failed(
+        row,
+        'ESCALATION_HELD',
+        `the reviewer escalated on gate "${gate}", and this deployment composes no escalation carrier, so the durable `
+          + 'attention and the human decision cannot be recorded; the verdict is kept in the run and the review stays as it is',
+      )
+    }
+    const launch = deps.launch()
+    const queue = deps.queue()
+    if (launch === undefined || queue === undefined) {
+      return held(row, 'ADAPTER_UNAVAILABLE', 'the review path is not composed, so the escalation cannot be ruled now')
+    }
+    let claim = queue.reviewOf(row.reviewId)
+    if (claim === undefined) return failed(row, 'TASK_CONFLICT', `review "${row.reviewId}" no longer exists`)
+    const body = verdictBody(verdict)
+    const meta = metaOf(row.reviewId, 'escalate')
+    let reason = ''
+    if (claim.state !== 'escalated') {
+      let answer: Result<ReviewLaunchRecord>
+      try {
+        answer = await launch.rule({
+          reviewId: row.reviewId,
+          expectedRevision: claim.revision,
+          verdict: 'escalate',
+          actor,
+          gate,
+          attentionReason: 'review-escalated',
+          detail: body.detail,
+          reason: body.summary.slice(0, 200),
+          meta,
+        })
+      } catch (error) {
+        return held(row, 'ADAPTER_UNAVAILABLE', `the review path threw while escalating: ${describe(error)}`)
+      }
+      if (!answer.ok) {
+        const refused = `the review path refused the escalation: ${answer.error.message}`
+        return retryable(answer.error.code) ? held(row, answer.error.code, refused) : failed(row, answer.error.code, refused)
+      }
+      reason = answer.value.reason
+      claim = queue.reviewOf(row.reviewId) ?? claim
+    }
+    const raised = await raiseEscalation(
+      row,
+      claim,
+      escalation,
+      { reason: 'review-escalated', gate, detail: body.detail },
+      'escalate-attention',
+    )
+    if (raised.ok === 'refused') {
+      // The verdict is kept in the run (`verdict`), so the next pass rules it again;
+      // the review path is already durable and replay-safe.
+      return record({
+        reviewId: row.reviewId,
+        taskId: row.taskId,
+        outcome: 'refused',
+        code: raised.code,
+        verdict: 'escalate',
+        escalation: 'deferred',
+        reason: `${raised.reason}; the verdict is kept and the next pass raises the attention again`,
+      })
+    }
+    let entryReason = claim.state === 'escalated' && reason === ''
+      ? `review "${row.reviewId}" was already escalated on gate "${gate}"; the durable attention and human decision are recorded now (the crash between the two halves is healed)`
+      : `${reason}; the reviewer's gate "${gate}" became durable attention and a human decision, and the review is "escalated"`
+    try {
+      deps.book.settle(row.reviewId, 'ruled', undefined, entryReason, 'verdict')
+    } catch (error) {
+      entryReason += `; the run could not be settled: ${describe(error)}`
+    }
+    return record({
+      reviewId: row.reviewId,
+      taskId: row.taskId,
+      outcome: 'escalated',
+      verdict: 'escalate',
+      escalation: 'raised',
+      reason: entryReason,
+    })
+  }
+
   /** Rule the verdict a run recorded, then settle the run. */
   async function rule(row: ReviewRunRow, actor: ReviewActor): Promise<ReviewRunRecord> {
     const verdict = row.verdict
     if (verdict === undefined) return failed(row, 'NO_VERDICT', 'the reviewer ended without a valid verdict')
-    if (verdict.verdict === 'escalate') {
-      return failed(
-        row,
-        'ESCALATION_HELD',
-        `the reviewer escalated on gate "${verdict.gate ?? ''}", and the review path takes an escalation only with a `
-          + 'needs-attention reason of the closed catalogue, none of which says that a reviewer asked a human; the '
-          + 'verdict is kept in the run and the review stays in "reviewing"',
-      )
-    }
+    // T05-D2b: a reviewer's escalation is no longer held. It goes through the review
+    // path (which owns the task/review move and the catalogue reason) and then through
+    // the escalation carrier (which owns the durable attention and the decision).
+    if (verdict.verdict === 'escalate') return await ruleEscalate(row, actor)
     const launch = deps.launch()
     const queue = deps.queue()
     if (launch === undefined || queue === undefined) {
@@ -884,6 +1273,11 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
     if (!answer.ok) return { code: answer.error.code, reason: `the run was refused: ${answer.error.message}` }
     if (isAttemptRunStateUnknown(answer.value)) {
       return { code: 'RUN_INTERRUPTED', reason: `the end of the run is unknown: ${answer.value.reason}` }
+    }
+    // T08-C widens `AttemptRunAnswer` with a yield: a reviewer run that stopped for
+    // a person settled nothing, so it is an interrupted run here, not a verdict.
+    if (isAttemptRunYielded(answer.value)) {
+      return { code: 'RUN_INTERRUPTED', reason: `the run yielded to decision "${answer.value.decisionId}"` }
     }
     return {
       code: 'ADAPTER_UNAVAILABLE',
@@ -1140,17 +1534,330 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
     return Object.freeze(records)
   }
 
+  /**
+   * One recorded sweep answer for one failed row.
+   *
+   * The record is what the surface shows of the sweep: `outcome` says what the runner
+   * did (an escalation, a catch-up ruling, or a refusal to act), `escalation` says
+   * which of the four sweep answers it was, and `reason` is the sentence an operator
+   * reads. Recording is the point — "nothing happened" and "the pass did not run"
+   * must not read the same (§16.2, R-77).
+   */
+  function sweepRecord(
+    row: ReviewRunRow,
+    entry: Omit<ReviewRunRecord, 'at' | 'reviewId' | 'taskId'>,
+  ): ReviewRunRecord {
+    return record({ reviewId: row.reviewId, taskId: row.taskId, ...entry })
+  }
+
+  /**
+   * What the sweep must durably record after answering one failed row (T05-D2b review
+   * fix P1).
+   *
+   * `escalated` retires the row: the escalation is complete (or its review line is
+   * terminal, so nothing will ever be escalated), and the bounded window must move on.
+   * `attempt` keeps the row pending but moves it behind the untouched ones: the queue
+   * or the carrier step failed for a cause that may pass, and the next pass retries it
+   * without spending the window on it first.
+   */
+  type SweepAck = 'escalated' | 'attempt'
+
+  /** One recorded sweep answer and the durable acknowledgement it earns. */
+  interface SweepStep {
+    readonly record: ReviewRunRecord
+    readonly ack: SweepAck
+  }
+
+  /** Pair one recorded sweep answer with its acknowledgement. */
+  function sweepStep(recorded: ReviewRunRecord, ack: SweepAck): SweepStep {
+    return Object.freeze({ record: recorded, ack })
+  }
+
+  /**
+   * Apply one sweep step's durable acknowledgement.
+   *
+   * The marker is the sweep's memory, not its evidence: if it cannot be written the
+   * row is read again and the escalation replay is idempotent (a content-addressed
+   * artifact and a deterministic decision), so a throw here must not fail the pass.
+   */
+  function acknowledge(row: ReviewRunRow, ack: SweepAck): void {
+    try {
+      if (ack === 'escalated') {
+        deps.book.markEscalated(row.reviewId, clock.now())
+      } else {
+        deps.book.markEscalationAttempt(row.reviewId, clock.now())
+      }
+    } catch {
+      // Deliberately silent: the next pass replays; nothing durable is lost.
+    }
+  }
+
+  /** The sweep's answer when the deployment composes no escalation carrier. */
+  function sweepUnavailable(row: ReviewRunRow): SweepStep {
+    return sweepStep(sweepRecord(row, {
+      outcome: 'refused',
+      code: 'ADAPTER_UNAVAILABLE',
+      escalation: 'unavailable',
+      reason:
+        'the deployment composes no review escalation carrier, so the terminal reviewer failure is not escalated '
+        + '(pre-D2b behaviour); the review and the task are left as they are',
+    }), 'attempt')
+  }
+
+  /** The sweep's answer when a cause that may pass stopped the escalation. */
+  function sweepDeferred(
+    row: ReviewRunRow,
+    refusal: { readonly code: string; readonly reason: string },
+  ): SweepStep {
+    return sweepStep(sweepRecord(row, {
+      outcome: 'refused',
+      code: refusal.code,
+      escalation: 'deferred',
+      reason: `${refusal.reason}; the run stays failed and the next pass tries the escalation again`,
+    }), 'attempt')
+  }
+
+  /**
+   * The approve catch-up edge: an approved review whose run failed.
+   *
+   * An approval is the one verdict that writes two aggregates — the claim first, the
+   * task second — so a crash between the two leaves an approved review beside a task
+   * still in `reviewing`. The failed run row is the only durable trace of that pass,
+   * so the sweep finishes the hop. It is best effort: a missing grant or checkout is
+   * `deferred`, not a failure, because the next pass may find them.
+   */
+  async function approveCatchUp(row: ReviewRunRow, claim: ReviewClaim): Promise<SweepStep> {
+    const launch = deps.launch()
+    const declared = deps.reviewer(row.reviewerId, row.blueprintId)
+    const checkout = checkoutOf(row.attemptId)
+    const missing: string[] = []
+    if (launch === undefined) missing.push('the review path')
+    if (declared === undefined) missing.push(`the declaration of reviewer "${row.reviewerId}"`)
+    if (checkout === undefined) missing.push(`the checkout of attempt "${row.attemptId}"`)
+    if (launch === undefined || declared === undefined || checkout === undefined) {
+      return sweepDeferred(row, {
+        code: 'ADAPTER_UNAVAILABLE',
+        reason: `review "${row.reviewId}" is approved and its failed run's task is not caught up (missing: ${missing.join(', ')})`,
+      })
+    }
+    const worktree = { worktreeId: row.attemptId, cwd: checkout.path, baseSha: checkout.baseSha }
+    let answer: Result<ReviewLaunchRecord>
+    try {
+      answer = await launch.rule({
+        reviewId: row.reviewId,
+        expectedRevision: claim.revision,
+        verdict: 'approve',
+        actor: actorOf(row.reviewerId, declared.permissions),
+        worktree,
+        meta: metaOf(row.reviewId, 'approved-catch-up'),
+      })
+    } catch (error) {
+      return sweepDeferred(row, { code: 'ADAPTER_UNAVAILABLE', reason: `the approve catch-up threw: ${describe(error)}` })
+    }
+    if (!answer.ok) {
+      return sweepDeferred(row, {
+        code: answer.error.code,
+        reason: `the review path refused the approved catch-up: ${answer.error.message}`,
+      })
+    }
+    return sweepStep(sweepRecord(row, {
+      outcome: 'ruled',
+      reason: `review "${row.reviewId}" was already approved; the failed run's catch-up finished the review line: ${answer.value.reason}`,
+    }), 'escalated')
+  }
+
+  /**
+   * One failed row of the escalation sweep (T05-D2b).
+   *
+   * The claim is the durable line the decision must follow, never the run row:
+   *
+   * - already `escalated` — the queue escalation is durable and the carrier did not
+   *   finish (a crash between the two halves); a terminal **failure** carries no gate,
+   *   so there is no decision, only the attention record, and a replay reaches the
+   *   same marker;
+   * - `approved` — the failed run is the trace of an interrupted approval, finished by
+   *   the catch-up above, never escalated;
+   * - `rejected`/`cancelled`/`missing` — a terminal line that is not this failure's to
+   *   move: skipped, recorded;
+   * - `queued` — the failure happened **before** the claim (the queue refused the
+   *   admission): the queue's trusted pre-claim walk takes it for this run's reviewer
+   *   and escalates it, so the review is not stranded beside a failed run row;
+   * - `claimed`/`reviewing`/`needs-evidence` — the failure arm: the queue walks it to
+   *   `reviewing` and escalates it, then the carrier writes the attention record.
+   */
+  async function sweepOne(row: ReviewRunRow): Promise<SweepStep> {
+    const escalation = deps.escalation
+    const queue = deps.queue()
+    if (queue === undefined) {
+      return sweepStep(sweepRecord(row, {
+        outcome: 'refused',
+        code: 'ADAPTER_UNAVAILABLE',
+        escalation: 'skipped',
+        reason: 'the review queue is not composed, so the failed run has no review line to escalate',
+      }), 'attempt')
+    }
+    const claim = queue.reviewOf(row.reviewId)
+    if (claim === undefined) {
+      // The review no longer exists: no later pass can find work here either.
+      return sweepStep(sweepRecord(row, {
+        outcome: 'refused',
+        escalation: 'skipped',
+        reason: `review "${row.reviewId}" no longer exists; the failed run has nothing to escalate`,
+      }), 'escalated')
+    }
+    if (claim.state === 'escalated') {
+      if (escalation === undefined) return sweepUnavailable(row)
+      const raised = await raiseEscalation(
+        row,
+        claim,
+        escalation,
+        { reason: 'review-failed', ...(row.code === undefined ? {} : { code: row.code }), detail: failureDetail(row) },
+        'escalation-heal',
+      )
+      if (raised.ok === 'refused') return sweepDeferred(row, raised)
+      return sweepStep(sweepRecord(row, {
+        outcome: 'escalated',
+        escalation: 'raised',
+        reason:
+          `review "${row.reviewId}" was already escalated for its failed run; the durable attention is recorded now `
+          + '(the crash between the queue escalation and the carrier is healed)',
+      }), 'escalated')
+    }
+    if (claim.state === 'approved') return await approveCatchUp(row, claim)
+    if (
+      claim.state !== 'reviewing'
+      && claim.state !== 'claimed'
+      && claim.state !== 'needs-evidence'
+      && claim.state !== 'queued'
+    ) {
+      // `rejected`/`cancelled`: the review line is terminal, so no later pass will
+      // ever escalate this run. Retiring it keeps the bounded window moving.
+      return sweepStep(sweepRecord(row, {
+        outcome: 'refused',
+        escalation: 'skipped',
+        reason: `review "${row.reviewId}" is "${claim.state}"; the failed run of a review that reached a terminal line is no escalation work`,
+      }), 'escalated')
+    }
+    if (escalation === undefined) return sweepUnavailable(row)
+    let walked: Result<ReviewEscalationOutcome>
+    try {
+      // A queued claim reaches the queue's trusted pre-claim walk here (expected
+      // reviewer = the failed run's reviewer): a terminal failure before the claim
+      // must not leave the review stranded in `queued` with no human told.
+      walked = await queue.escalateUnresolvedReview({
+        reviewId: row.reviewId,
+        expectedRevision: claim.revision,
+        reason: 'review-failed',
+        detail: failureDetail(row),
+        expectedReviewerId: row.reviewerId,
+        meta: metaOf(row.reviewId, 'escalate-failure'),
+      })
+    } catch (error) {
+      return sweepDeferred(row, { code: 'ADAPTER_UNAVAILABLE', reason: `the review queue threw while escalating: ${describe(error)}` })
+    }
+    if (!walked.ok) {
+      // A conflict is the queue saying "this review is not yours to move": the sweep
+      // records it as skipped rather than retrying a review that will never be this
+      // run's, and rotates it so others are not blocked behind it.
+      if (walked.error.code === 'TASK_CONFLICT') {
+        return sweepStep(sweepRecord(row, {
+          outcome: 'refused',
+          code: walked.error.code,
+          escalation: 'skipped',
+          reason: `${walked.error.message}; the failed run does not own this review, so the sweep leaves it alone`,
+        }), 'attempt')
+      }
+      return sweepDeferred(row, { code: walked.error.code, reason: walked.error.message })
+    }
+    const raised = await raiseEscalation(
+      row,
+      walked.value.claim,
+      escalation,
+      { reason: 'review-failed', ...(row.code === undefined ? {} : { code: row.code }), detail: failureDetail(row) },
+      'escalate-failure-attention',
+    )
+    if (raised.ok === 'refused') return sweepDeferred(row, raised)
+    return sweepStep(sweepRecord(row, {
+      outcome: 'escalated',
+      escalation: 'raised',
+      reason: `review "${row.reviewId}" ended without a ruleable verdict; task "${row.taskId}" is in "needs-attention" for reason "review-failed" and the durable attention is recorded`,
+    }), 'escalated')
+  }
+
+  /**
+   * The bounded escalation sweep (T05-D2b): what a terminal reviewer failure and the
+   * failed/crashed states around it leave for a human.
+   *
+   * Called at the end of `admit()` and `reconcile()`, so the existing tick, activation
+   * and `resumeAdmission` passes become the recovery mechanism for free — no new
+   * scheduler kind. Single-flight through the runner's own `inFlight` set.
+   *
+   * **No starvation (review fix P1).** Every answered row is durably acknowledged
+   * before the loop moves on: a completed escalation (or a terminal review line that
+   * will never escalate) retires the row via `markEscalated`, so the bounded window
+   * always reaches the rows behind it; a failed attempt stamps
+   * `markEscalationAttempt`, which rotates that row behind the untouched ones, so a
+   * permanently stuck escalation cannot occupy the window on every pass. The
+   * acknowledgement is best-effort — a write that fails is replayed idempotently by
+   * the next pass.
+   */
+  async function sweepEscalations(): Promise<readonly ReviewRunRecord[]> {
+    let rows: readonly ReviewRunRow[]
+    try {
+      rows = deps.book.failedPendingEscalation(ESCALATION_SWEEP_LIMIT)
+    } catch (error) {
+      return Object.freeze([record({
+        reviewId: '',
+        taskId: '',
+        outcome: 'refused',
+        code: 'ADAPTER_UNAVAILABLE',
+        escalation: 'deferred',
+        reason: `the failed runs cannot be read for escalation: ${describe(error)}`,
+      })])
+    }
+    const records: ReviewRunRecord[] = []
+    for (const row of rows) {
+      if (inFlight.has(row.reviewId)) continue
+      inFlight.add(row.reviewId)
+      try {
+        const step = await sweepOne(row)
+        records.push(step.record)
+        acknowledge(row, step.ack)
+      } catch (error) {
+        records.push(record({
+          reviewId: row.reviewId,
+          taskId: row.taskId,
+          outcome: 'failed',
+          code: 'FAILED',
+          escalation: 'deferred',
+          reason: `the escalation of the failed run threw: ${describe(error)}`,
+        }))
+        acknowledge(row, 'attempt')
+      } finally {
+        inFlight.delete(row.reviewId)
+      }
+    }
+    return Object.freeze(records)
+  }
+
   return Object.freeze({
     admit: async (admission: SchedulerAdmission) => {
       try {
-        return await admit(admission)
+        const step = await admit(admission)
+        // A review admission ends with the bounded sweep (T05-D2b): a run that just
+        // settled terminal leaves its durable attention in the same call, not on a
+        // later timer — a deployment stopped right here has still told a human.
+        if (step !== undefined) await sweepEscalations()
+        return step
       } catch (error) {
         return record({ reviewId: String(admission?.reviewId ?? ''), taskId: String(admission?.taskId ?? ''), outcome: 'failed', code: 'FAILED', reason: describe(error) })
       }
     },
     reconcile: async (options?: ReviewRunReconcileOptions) => {
       try {
-        return await reconcile(options)
+        const records = await reconcile(options)
+        const swept = await sweepEscalations()
+        return Object.freeze([...records, ...swept])
       } catch (error) {
         return Object.freeze([record({ reviewId: '', taskId: '', outcome: 'refused', code: 'FAILED', reason: describe(error) })])
       }

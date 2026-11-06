@@ -29,6 +29,7 @@ import {
   MYWORK_CONTROLLER_SERVICE,
   type AgentRuntimePort,
   type AttemptRunPort,
+  type AttemptRunYieldProbe,
   type ClockPort,
   type ControllerInfo,
   type MyWorkController,
@@ -68,6 +69,7 @@ import {
   type AttemptRunSessionBook,
 } from './attempt-run.ts'
 import { createModelRequestLedger, mountModelRequestGuard, type ModelRequestHost } from './model-request.ts'
+import type { AttentionCommands } from './attention-commands.ts'
 import { createReviewRunBook, mountReviewVerdictTool, type ReviewVerdictToolHost } from './review-run.ts'
 import { workspaceFromRow } from './team-state.ts'
 import { TEAM_WORKSPACE_FIELDS, TEAM_WORKSPACE_TABLE } from './team-state-schema.ts'
@@ -78,6 +80,8 @@ import { createBoardPersistence, type BoardPersistence, type BoardStoreBackend }
 import { checkInvariants, invariantError, type InvariantReport } from './invariant.ts'
 import { createBoardRouteSet, type BoardRouteConnection, type BoardWebRoute } from './web-routes.ts'
 import type { HumanDecisionCommands } from './human-decision-commands.ts'
+import { createAttemptRunYieldProbe } from './human-wait.ts'
+import type { DecisionDeliveryReads } from './decision-delivery.ts'
 
 /** The composition root and the database schema it owns, as this package's surface. */
 export {
@@ -462,8 +466,11 @@ export {
   type ModelUsageSettlement,
 } from './model-request.ts'
 export {
+  ESCALATION_SWEEP_LIMIT,
   REVIEW_RUN_ALLOCATION_KEY,
   REVIEW_RUN_CAPACITY,
+  REVIEW_RUN_ESCALATION_ALLOCATION_KEY,
+  REVIEW_RUN_ESCALATION_SCHEMA_NAME,
   REVIEW_RUN_RETRYABLE_CODES,
   REVIEW_RUN_CORRELATION_ID,
   REVIEW_RUN_ID_PREFIX,
@@ -472,6 +479,7 @@ export {
   REVIEW_RUN_TABLE,
   REVIEW_VERDICT_TOOL,
   createReviewRunBook,
+  createReviewRunEscalationMigration,
   createReviewRunMigration,
   createReviewRunner,
   createReviewVerdictTool,
@@ -480,6 +488,7 @@ export {
   renderReviewPrompt,
   reviewRunId,
   type ReviewRunBook,
+  type ReviewRunEscalation,
   type ReviewRunRecord,
   type ReviewRunRow,
   type ReviewRunStats,
@@ -489,6 +498,167 @@ export {
   type ReviewerDeclaration,
   type ReviewRunReconcileOptions,
 } from './review-run.ts'
+/** The schemas the composition allocates from the execution package (`T08-B/C`). */
+export {
+  ATTEMPT_WAIT_RECORD_SCHEMA_NAME,
+  TASK_STOP_INTENT_SCHEMA_NAME,
+} from '@dsh-mywork/execution'
+/**
+ * The production carrier of a failed or escalated review's durable attention and
+ * human decision (`T05-D2b`).
+ */
+export {
+  DEFAULT_REVIEW_ESCALATION_DEADLINE_MS,
+  REVIEW_ATTENTION_SCHEMA,
+  REVIEW_ESCALATION_ATTENTION_PREFIX,
+  REVIEW_ESCALATION_AUDIT_PREFIX,
+  REVIEW_ESCALATION_CHOICES,
+  REVIEW_ESCALATION_DECISION_PREFIX,
+  REVIEW_ESCALATION_OPERATION_PREFIX,
+  REVIEW_ESCALATION_REASON_REQUIRED,
+  createReviewEscalation,
+  reviewAttentionArtifactId,
+  reviewAttentionAuditId,
+  reviewEscalationDecisionId,
+  reviewEscalationOperationId,
+  type ReviewAttentionRecord,
+  type ReviewEscalationDecisionStore,
+  type ReviewEscalationDeps,
+  type ReviewEscalationFacts,
+  type ReviewEscalationPort,
+} from './review-escalation.ts'
+/** The derived identities of one decision delivery (`T08-D`). */
+export {
+  ANSWER_DELIVERY_REQUEST_PREFIX,
+  DECISION_DELIVERY_PREFIX,
+  answerDeliveryRequestId,
+  decisionDeliveryKey,
+} from './decision-delivery-ids.ts'
+/** The continuation text one answered decision owes its waiting session (`T08-D`). */
+export {
+  DECISION_DELIVERY_PROMPT_MAX_BYTES,
+  digestOfAnswerContinuation,
+  renderAnswerContinuation,
+} from './decision-delivery-text.ts'
+/** The decision-delivery schema (`T08-D`). */
+export {
+  DECISION_DELIVERY_ALLOCATION_KEY,
+  DECISION_DELIVERY_SCHEMA_NAME,
+  DECISION_DELIVERY_TABLE,
+  createDecisionDeliveryMigration,
+} from './decision-delivery-schema.ts'
+/** The delivery store and the answer-transaction write (`T08-D`). */
+export {
+  DEFAULT_TASK_DELIVERY_LIMIT,
+  createDecisionDeliveryStore,
+  recordAnswerDelivery,
+  type DecisionDeliveryAckInput,
+  type ClaimedDecisionDelivery,
+  type DecisionDeliveryClaimRequest,
+  type DecisionDeliveryDeferInput,
+  type DecisionDeliveryStore,
+  type DecisionDeliveryTerminalInput,
+  type DecisionDeliveryWriteContext,
+} from './decision-delivery-store.ts'
+/** Capacity reacquisition for a waiting answer's continuation (`T08-D`). */
+export {
+  type DecisionDeliveryCapacityPort,
+  type DecisionDeliveryCapacityRequest,
+  type DecisionDeliveryLease,
+} from './decision-delivery-capacity.ts'
+/** The decision-answer delivery pass (`T08-D`). */
+export {
+  DECISION_DELIVERY_ATTENTION_SCHEMA,
+  DECISION_DELIVERY_CAPACITY,
+  DECISION_DELIVERY_CORRELATION_ID,
+  DECISION_DELIVERY_OPERATION_PREFIX,
+  DEFAULT_DELIVERY_BATCH,
+  DEFAULT_DELIVERY_CLAIM_LEASE_MS,
+  DEFAULT_DELIVERY_PROBE_BACKOFF_MS,
+  DEFAULT_DELIVERY_PROBE_BATCH,
+  DEFAULT_DELIVERY_PROBE_EVENT_LIMIT,
+  DEFAULT_DELIVERY_PROBE_HORIZON_MS,
+  DEFAULT_DELIVERY_SCAN_LIMIT,
+  createDecisionDeliveryPass,
+  type DecisionDeliveryLimits,
+  type DecisionDeliveryOutcome,
+  type DecisionDeliveryPass,
+  type DecisionDeliveryPassDeps,
+  type DecisionDeliveryReads,
+  type DecisionDeliveryRecord,
+  type DecisionDeliveryStats,
+  type DecisionDeliverySurface,
+  type DecisionDeliveryWaitContinuation,
+  type DecisionDeliveryWaitRequest,
+} from './decision-delivery.ts'
+/** The rebuild migration that makes an integration terminally `cancelled` (`T08-B`). */
+export {
+  INTEGRATION_CANCEL_SCHEMA_NAME,
+  createIntegrationCancelledMigration,
+} from './integration-cancel-schema.ts'
+/** The stop-and-cancel engine and its restart recovery pass (`T08-B`). */
+export {
+  ABORT_OBSERVATION_REASON,
+  INTEGRATION_CANCEL_MANIFEST_PREFIX,
+  RECONCILIATION_DIVERGENCE_REASON,
+  STOP_ESCALATION_REASON,
+  TASK_STOP_CORRELATION_ID,
+  TASK_STOP_TIMEOUT_MS,
+  createTaskStopEngine,
+  type AttemptLaunchLiveness,
+  type TaskStopDeps,
+  type TaskStopEngine,
+  type TaskStopReconcilePass,
+} from './task-stop.ts'
+/** The operator command surface behind HTTP/CLI (`T08-B`). */
+export {
+  createOperatorCommands,
+  type OperatorAvailability,
+  type OperatorCommandDeps,
+  type OperatorCommands,
+} from './operator-commands.ts'
+/** The board's durable attention facts (`T08-A2`). */
+export {
+  attentionFactsOf,
+  createAttentionReader,
+  type AttentionRead,
+  type AttentionReader,
+  type AttentionReaderSources,
+} from './board-attention.ts'
+/** The operator's resolve-attention command surface (`T08-A1`). */
+export {
+  ATTENTION_RESOLUTION_SCHEMA,
+  createAttentionCommands,
+  type AttentionCommands,
+  type AttentionCommandsOptions,
+} from './attention-commands.ts'
+/** The HTTP adapter of the resolve-attention command (`T08-F`). */
+export {
+  BOARD_ATTENTION_RESOLVE_PATH,
+  createAttentionRoutes,
+  type AttentionRoutesOptions,
+} from './attention-routes.ts'
+/** The HTTP read of one decision's delivery row (`T08-D`). */
+export {
+  DECISION_DELIVERY_PATH,
+  createDecisionDeliveryRoutes,
+  type DecisionDeliveryRoutesOptions,
+} from './decision-delivery-routes.ts'
+/** The evidence-bound recovery of an integration from `needs-attention` (`T08-E`). */
+export {
+  INTEGRATION_RESUME_CAPACITY,
+  INTEGRATION_RESUME_SCHEMA,
+  createIntegrationResume,
+  type IntegrationReconciliation,
+  type IntegrationResumeCommand,
+  type IntegrationResumeDeps,
+  type IntegrationResumeOutcome,
+  type IntegrationResumePort,
+  type IntegrationResumeRecord,
+  type IntegrationResumeRunOutcome,
+  type IntegrationResumeStats,
+  type IntegrationResumeSurface,
+} from './integration-resume.ts'
 /** The production frozen-context port of one attempt (§21.7). */
 export {
   CONTEXT_DECISION_PIN_LIMIT,
@@ -686,6 +856,21 @@ export {
   type HumanDecisionCommandsOptions,
   type HumanDecisionInbox,
 } from './human-decision-commands.ts'
+/** The waiting-human lifecycle the safety tick drives (`T08-C`). */
+export {
+  HUMAN_GATE_DEADLINE_REASON,
+  HUMAN_WAIT_CORRELATION_ID,
+  createAttemptRunYieldProbe,
+  createHumanWait,
+  createWaitContinuation,
+  type AttemptRunYieldProbeDeps,
+  type HumanDecisionReader,
+  type HumanWaitDeps,
+  type HumanWaitExpiryRecord,
+  type HumanWaitPass,
+  type HumanWaitSurface,
+  type WaitContinuationDeps,
+} from './human-wait.ts'
 export {
   INVARIANT_SAMPLE_LIMIT,
   MYWORK_INVARIANTS,
@@ -861,6 +1046,7 @@ export function liveAttemptRuntime(
   clock: ClockPort,
   checkpoints?: AttemptRunCheckpointStore,
   sessions?: AttemptRunSessionBook,
+  yields?: AttemptRunYieldProbe,
 ): AttemptRunPort {
   const runtime = new Proxy({} as AgentRuntimePort, {
     get(_target, property) {
@@ -881,6 +1067,9 @@ export function liveAttemptRuntime(
     clock,
     ...(checkpoints === undefined ? {} : { checkpoints }),
     ...(sessions === undefined ? {} : { sessions }),
+    // T08-C: only the worker's own port is told how to recognise a yield; a
+    // reviewer session must never be mistaken for one that asked a human.
+    ...(yields === undefined ? {} : { yields }),
   })
 }
 
@@ -939,8 +1128,25 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   })
   const runCheckpoints = createAttemptRunCheckpointStore(() => app.store, clock)
   const liveRun = attemptRuntimeEnabled(config)
-    ? liveAttemptRuntime(adapters, clock, runCheckpoints, modelRequests)
+    ? liveAttemptRuntime(
+        adapters,
+        clock,
+        runCheckpoints,
+        modelRequests,
+        // T08-C: the yield probe reads the pending decision of the attempt being
+        // run, so a completed turn that asked a human is a yield, not a success.
+        createAttemptRunYieldProbe({ store: () => app.store }),
+      )
     : undefined
+  /**
+   * T08-D: the raw agent runtime the delivery pass drives, resolved per call over
+   * the adapter registry — the same lazy resolution the attempt port uses, so a
+   * reloaded runtime row is the one that delivers.
+   */
+  const liveAgentRuntime = () => {
+    const resolvedRuntime = adapters.resolve<AgentRuntimePort>(DSH_AGENT_RUNTIME_KIND)
+    return resolvedRuntime?.ok === true ? resolvedRuntime.adapter : undefined
+  }
   // T05-D1: the autonomous reviewer runs where attempts do. Each review gets a run
   // port of its own whose session book binds the session to that review, over the
   // same runtime and checkpoint store the attempts use; the verdict tool records
@@ -968,6 +1174,10 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     layout,
     diagnostics: resolved.diagnostics,
     ...(liveRun === undefined ? {} : { attemptRun: liveRun }),
+    // T08-D: the same live runtime the attempts run on also drives the
+    // decision-answer delivery pass; a deployment without a session runtime has
+    // nothing to deliver to.
+    ...(liveRun === undefined ? {} : { agentRuntime: liveAgentRuntime }),
     ...(liveRun === undefined
       ? {}
       : {
@@ -1024,6 +1234,13 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     resolveGraph,
     persistence,
     moves: () => (commands?.available() === true ? boardMoves() : undefined),
+    // T08-A2: the durable attention facts the card renders, read through the
+    // application's own reader. A card that is not in `needs-attention` carries
+    // none, and a reader that throws leaves the rest of the snapshot intact.
+    attentionOf: tasks => app.attentionFacts(tasks),
+    // T08-A: what operator commands this deployment accepts at all. Per-card
+    // capability says what a card allows; this says whether the surface exists.
+    commands: () => (app.attention.available() ? Object.freeze(['task.resolve-attention' as const]) : undefined),
   })
   commands = createBoardCommandService({
     board,
@@ -1051,7 +1268,7 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     },
     'mywork controller shutdown',
   )
-  mountBoardRoutes(ctx, board, commands, app.humanDecisions)
+  mountBoardRoutes(ctx, board, commands, app.humanDecisions, app.attention, app.decisionDeliveries)
   const meter = resolvedTokenMeter(() => ctx.get('tokenMeter'))
   mountModelRequestGuard(ctx as unknown as ModelRequestHost, modelRequests, {
     estimate: session => knownAmount(meter.measure(session).totalTokens),
@@ -1132,6 +1349,8 @@ function mountBoardRoutes(
   board: ReturnType<typeof createBoardReadService>,
   commands: BoardCommandService,
   decisions: HumanDecisionCommands,
+  attention: AttentionCommands,
+  deliveries: DecisionDeliveryReads,
 ): void {
   void ctx.inject(['webServer', 'connection'], web => {
     const platform = web as unknown as {
@@ -1139,7 +1358,7 @@ function mountBoardRoutes(
       readonly connection: BoardRouteConnection
     }
     web.effect(() => {
-      const set = createBoardRouteSet({ board, connection: platform.connection, commands, decisions })
+      const set = createBoardRouteSet({ board, connection: platform.connection, commands, decisions, attention, delivery: deliveries })
       const disposers: Array<() => void> = []
       try {
         for (const route of set.routes) {

@@ -110,7 +110,7 @@ export const SCHEDULER_EVENT_PRODUCERS: Readonly<Record<SchedulerEventType, Sche
         'the integration path (`integration.ts` → `Integrator.finalize` → the revision-guarded `graph.transition` to '
         + '`done` at `packages/execution/src/integrator.ts:1104`): finalizing a task is the transition that closes the '
         + 'dependencies waiting on it, and the record of the integration carries the event that transition produces',
-      at: 'packages/controller/src/integration.ts:125',
+      at: 'packages/controller/src/integration.ts:126',
     },
     'review.requested': {
       kind: 'producer',
@@ -135,7 +135,7 @@ export const SCHEDULER_EVENT_PRODUCERS: Readonly<Record<SchedulerEventType, Sche
         + 'binds the session the runtime reported as an idle instance — the transition is the `bind` with '
         + "`resource: 'idle'` in `packages/controller/src/attempt-launch.ts`, and the correspondence it is "
         + 'recorded through is what the anchor here names',
-      at: 'packages/controller/src/attempt-launch.ts:112',
+      at: 'packages/controller/src/attempt-launch.ts:122',
     },
     'agent.failed': {
       kind: 'producer',
@@ -144,7 +144,7 @@ export const SCHEDULER_EVENT_PRODUCERS: Readonly<Record<SchedulerEventType, Sche
         + '`packages/execution/src/worker.ts:893` settling through `saga.settle`, declared at '
         + '`packages/execution/src/service.ts:1308`): a run that fails settles the attempt as `failed`, and the '
         + 'launch records the event that settlement produces',
-      at: 'packages/controller/src/attempt-launch.ts:113',
+      at: 'packages/controller/src/attempt-launch.ts:123',
     },
     'config.changed': {
       kind: 'none',

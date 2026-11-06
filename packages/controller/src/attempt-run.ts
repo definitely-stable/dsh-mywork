@@ -72,6 +72,10 @@ import type {
   AttemptRunRequest,
   AttemptRunResumeRequest,
   AttemptRunStatus,
+  AttemptRunStopAnswer,
+  AttemptRunStopConfirmation,
+  AttemptRunStopRequest,
+  AttemptRunYieldProbe,
   ClockPort,
   MyWorkErrorCode,
   OperationMeta,
@@ -79,8 +83,16 @@ import type {
   SessionId,
 } from '@dsh-mywork/contracts'
 import { isDeepStrictEqual } from 'node:util'
-import { AGENT_TURN_END_DETAIL_MAX_LENGTH, ATTEMPT_RUN_STATE_UNKNOWN, HARNESS_POLICIES, isAgentTurnEndKind } from '@dsh-mywork/contracts'
-import { MyWorkError, fail, ok, systemClock } from '@dsh-mywork/core'
+import {
+  AGENT_TURN_END_DETAIL_MAX_LENGTH,
+  ATTEMPT_RUN_STATE_UNKNOWN,
+  ATTEMPT_RUN_STOP,
+  ATTEMPT_RUN_YIELDED,
+  HARNESS_POLICIES,
+  isAgentTurnEndKind,
+  type AttemptRunTurnBoundary,
+} from '@dsh-mywork/contracts'
+import { MyWorkError, confirmRunStop, fail, ok, systemClock } from '@dsh-mywork/core'
 import { evidenceIdentifier, getArtifact, putArtifact } from '@dsh-mywork/evidence'
 import type { MyWorkStore } from '@dsh-mywork/storage'
 
@@ -93,6 +105,31 @@ import type { MyWorkStore } from '@dsh-mywork/storage'
  * number — is what ends it.
  */
 export const ATTEMPT_RUN_POLL_MS = 1_000
+
+/**
+ * Default bound on one stop call, in milliseconds.
+ *
+ * A stop is a bounded question to the owner — unlike {@link run}'s observation,
+ * which waits for the turn to end — because a caller that cannot get an answer
+ * must go to recovery instead of holding a request open. The bound is clamped to
+ * [{@link ATTEMPT_STOP_TIMEOUT_MIN_MS}, {@link ATTEMPT_STOP_TIMEOUT_MAX_MS}].
+ */
+export const ATTEMPT_STOP_TIMEOUT_MS = 30_000
+
+/** Pacing between two status reads inside a bounded stop, in milliseconds. */
+export const ATTEMPT_STOP_POLL_MS = 250
+
+/** Smallest stop bound a caller may ask for, in milliseconds. */
+export const ATTEMPT_STOP_TIMEOUT_MIN_MS = 1_000
+
+/** Largest stop bound a caller may ask for, in milliseconds. */
+export const ATTEMPT_STOP_TIMEOUT_MAX_MS = 300_000
+
+/** The bound one stop runs with, clamped to what the port promises. */
+function stopTimeoutOf(requested: number | undefined): number {
+  if (typeof requested !== 'number' || !Number.isSafeInteger(requested)) return ATTEMPT_STOP_TIMEOUT_MS
+  return Math.min(ATTEMPT_STOP_TIMEOUT_MAX_MS, Math.max(ATTEMPT_STOP_TIMEOUT_MIN_MS, requested))
+}
 
 /** Options accepted by {@link createAttemptRunPort}. */
 export interface AttemptRunPortOptions {
@@ -113,6 +150,16 @@ export interface AttemptRunPortOptions {
    * that fails refuses the start before any request is made.
    */
   readonly sessions?: AttemptRunSessionBook
+  /**
+   * Durable decisions read back by attempt (T08-C, plan 24 §7.4).
+   *
+   * The probe is what tells a yield from a completion: a run whose turn ended
+   * `completed` or `blocked` while a pending decision of this attempt exists is a
+   * run that stopped for a person, not a settled attempt. Absent means no run is
+   * ever recognised as a yield — the safe default for every composition that
+   * predates the wait lifecycle.
+   */
+  readonly yields?: AttemptRunYieldProbe
 }
 
 /** Where a started session is bound to the attempt it runs. */
@@ -320,6 +367,9 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
   if (options.checkpoints !== undefined && (typeof options.checkpoints?.load !== 'function' || typeof options.checkpoints.save !== 'function')) {
     throw new TypeError('dsh-mywork: an attempt checkpoint store needs load() and save()')
   }
+  if (options.yields !== undefined && typeof options.yields?.pendingForAttempt !== 'function') {
+    throw new TypeError('dsh-mywork: an attempt-run yield probe needs pendingForAttempt(attemptId)')
+  }
   const clock = options.clock ?? systemClock
   /** Runs this process started, by the identifier the owner answered with. */
   const known = new Map<string, AttemptRunCheckpoint>()
@@ -401,8 +451,14 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
    * The end answers for this run only above the handle's floor; a missing floor,
    * a missing or malformed end, an end at or below the floor, and the kinds that
    * do not say what the turn did are all unknown.
+   *
+   * A `completed` or `blocked` end is checked against the durable yield probe
+   * before it becomes an outcome: a turn that ended while a pending decision of
+   * this attempt exists is the agent asking a person, not the work finishing
+   * (T08-C, plan 24 §7.4). The probe is a durable read; when it refuses, the end
+   * is unknown rather than guessed in either direction.
    */
-  function endOf(handle: AgentRuntimeHandle, attemptId: AttemptId, observed: AgentRuntimeStatus): AttemptRunAnswer {
+  async function endOf(handle: AgentRuntimeHandle, attemptId: AttemptId, observed: AgentRuntimeStatus): Promise<AttemptRunAnswer> {
     const runId = handle.runId
     const sessionId = observed.sessionId
     const unknown = (why: string): AttemptRunStateUnknown =>
@@ -426,6 +482,36 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
     }
     if (end.turn <= floor) {
       return unknown(`its last turn end (turn ${end.turn}) is not above the run's floor (turn ${floor})`)
+    }
+    // A turn that ended normally while a question of this attempt is still
+    // pending is a yield: the run stopped at a confirmed boundary and the
+    // person's answer continues the same attempt (ADR-034). Only the two kinds
+    // that say "the turn finished" can be a yield; an abort is a stop.
+    if (end.kind === 'completed' || end.kind === 'blocked') {
+      let asked: { readonly decisionId: string; readonly createdAt: number } | undefined
+      try {
+        asked = await options.yields?.pendingForAttempt(attemptId)
+      } catch (error) {
+        return unknown(`its decision record could not be read: ${describe(error)}`)
+      }
+      if (asked !== undefined) {
+        const boundary: AttemptRunTurnBoundary = Object.freeze({
+          turnFloor: floor,
+          endTurn: end.turn,
+          endKind: end.kind,
+          ...(end.detail === undefined ? {} : { detail: end.detail }),
+          observedAt: clock.now(),
+        })
+        return Object.freeze({
+          runId,
+          attemptId,
+          report: ATTEMPT_RUN_YIELDED,
+          decisionId: asked.decisionId,
+          sessionId,
+          boundary,
+          artifactRefs: NO_ARTIFACTS,
+        })
+      }
     }
     const said = `turn ${end.turn} ended as "${end.kind}"${end.detail === undefined ? '' : ` (${end.detail})`}`
     switch (end.kind) {
@@ -455,6 +541,73 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
       ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
       reason: cancelledReason(input.runId),
     })
+  }
+
+  /**
+   * One stop answer, with only the fields the observation actually has.
+   *
+   * `confirmed` carries the boundary that proves the run stopped; `unknown`
+   * carries why it is unknown and never releases capacity. Both are answers,
+   * not exceptions: a stop that could not be confirmed is a fact the caller acts
+   * on (pending recovery, escalate), not a crash.
+   */
+  function stopAnswerOf(input: {
+    readonly request: AttemptRunStopRequest
+    readonly state: 'confirmed' | 'unknown'
+    readonly sessionId?: SessionId
+    readonly confirmation?: AttemptRunStopConfirmation
+    readonly reason?: string
+  }): AttemptRunStopAnswer {
+    return Object.freeze({
+      report: ATTEMPT_RUN_STOP,
+      runId: input.request.runId,
+      attemptId: input.request.attemptId,
+      ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+      state: input.state,
+      ...(input.confirmation === undefined ? {} : { confirmation: input.confirmation }),
+      ...(input.reason === undefined ? {} : { reason: input.reason }),
+    })
+  }
+
+  /**
+   * Place a durable checkpoint for a run this process may not have started.
+   *
+   * A run started by an earlier process has a saved handle but no live entry in
+   * {@link known}; the owner is asked to adopt the recorded session so `status`
+   * and `stop` can address it. A run this process cannot place is refused: a
+   * stop that guessed at a session would confirm work nobody observed.
+   */
+  async function place(
+    runId: string,
+    meta: OperationMeta,
+    signal: AbortSignal | undefined,
+  ): Promise<Result<AttemptRunCheckpoint>> {
+    let placed: AttemptRunCheckpoint | undefined
+    try { placed = find(runId) } catch (error) {
+      return fail(new MyWorkError('ADAPTER_UNAVAILABLE', describe(error)), meta)
+    }
+    if (placed === undefined) {
+      return unknownRun(runId, 'was not started by this port, so its session cannot be read', meta)
+    }
+    if (!known.has(runId)) {
+      try {
+        // The roster cannot classify a detached session; adopt the durable handle
+        // before asking it.
+        const handle = await owner.resume({ runId, sessionId: placed.handle.sessionId,
+          workspacePath: placed.workspacePath, scope: placed.scope }, callOptions(signal))
+        placed = { ...placed, handle: withFloor(handle, placed.handle) }
+        known.set(runId, placed)
+      } catch (error) {
+        return fail(
+          new MyWorkError(codeOf(error), describe(error), {
+            details: { runId, sessionId: placed.handle.sessionId },
+            cause: error,
+          }),
+          meta,
+        )
+      }
+    }
+    return ok(placed, meta)
   }
 
   /**
@@ -491,7 +644,7 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
         return ok(unreadable('its status could not be read', error), meta)
       }
       if (observed.running === false) {
-        return ok(endOf(handle, attemptId, observed), meta)
+        return ok(await endOf(handle, attemptId, observed), meta)
       }
       if (aborted(signal)) {
         return ok(cancelledOf({ runId: handle.runId, attemptId, sessionId: handle.sessionId }), meta)
@@ -643,27 +796,15 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
       meta: OperationMeta,
       call: AttemptRunCallOptions = {},
     ): Promise<Result<AttemptRunStatus>> {
-      let placed: AttemptRunCheckpoint | undefined
-      try { placed = find(runId) } catch (error) {
-        return fail(new MyWorkError('ADAPTER_UNAVAILABLE', describe(error)), meta)
-      }
-      if (placed === undefined) {
-        return unknownRun(runId, 'was not started by this port, so its session cannot be read', meta)
-      }
+      const placed = await place(runId, meta, call.signal)
+      if (!placed.ok) return fail(placed.error, meta)
       let observed: AgentRuntimeStatus
       try {
-        if (!known.has(runId)) {
-          // The roster cannot classify a detached session; adopt the durable handle before asking it.
-          const handle = await owner.resume({ runId, sessionId: placed.handle.sessionId,
-            workspacePath: placed.workspacePath, scope: placed.scope }, callOptions(call.signal))
-          placed = { ...placed, handle: withFloor(handle, placed.handle) }
-          known.set(runId, placed)
-        }
-        observed = await owner.status(placed.handle, callOptions(call.signal))
+        observed = await owner.status(placed.value.handle, callOptions(call.signal))
       } catch (error) {
         return fail(
           new MyWorkError(codeOf(error), describe(error), {
-            details: { runId, sessionId: placed.handle.sessionId },
+            details: { runId, sessionId: placed.value.handle.sessionId },
             cause: error,
           }),
           meta,
@@ -673,6 +814,111 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
         Object.freeze({ runId, running: observed.running, sessionId: observed.sessionId }),
         meta,
       )
+    },
+
+    async stop(
+      request: AttemptRunStopRequest,
+      meta: OperationMeta,
+      call: AttemptRunCallOptions = {},
+    ): Promise<Result<AttemptRunStopAnswer>> {
+      const placed = await place(request.runId, meta, call.signal)
+      if (!placed.ok) {
+        // A run whose checkpoint placed but whose session the owner no longer
+        // knows is **dead**, not unknown: `place` adopted the recorded session and
+        // the owner refused it as gone, carrying the recorded session id. That is a
+        // stop observation — the verdict is the owner's, and the caller's liveness
+        // gate decides what a dead session authorises. This is what lets
+        // `task.stop-and-cancel` cancel an attempt across a restart: a failed
+        // adoption must not be reported as "the stop could not be asked". Any other
+        // placement refusal is not an observation of the run and stays a failure.
+        const sessionId = placed.error.code === 'SESSION_NOT_FOUND'
+          ? placed.error.details?.['sessionId']
+          : undefined
+        if (typeof sessionId === 'string' && sessionId.trim() !== '') {
+          return ok(stopAnswerOf({ request, state: 'unknown', sessionId, reason: 'session-gone' }), meta)
+        }
+        return fail(placed.error, meta)
+      }
+      const handle = placed.value.handle
+      if (aborted(call.signal)) {
+        return ok(stopAnswerOf({ request, state: 'unknown', sessionId: handle.sessionId, reason: 'cleanup-signal-aborted' }), meta)
+      }
+      // The cleanup controller is the port's own: it links the caller's stop
+      // guard to a signal the owner receives, but it is never the observation
+      // signal a `run` was given — a stop must not be cancelled by the run's own
+      // cancellation, and the run's observation must not be reused to clean up.
+      const cleanup = new AbortController()
+      const onAbort = (): void => cleanup.abort(call.signal?.reason)
+      call.signal?.addEventListener('abort', onAbort, { once: true })
+      const timeoutMs = stopTimeoutOf(request.timeoutMs)
+      const startedAt = clock.now()
+      try {
+        try {
+          await owner.stop(handle, callOptions(cleanup.signal))
+        } catch (error) {
+          if (codeOf(error) === 'SESSION_NOT_FOUND') {
+            return ok(stopAnswerOf({ request, state: 'unknown', sessionId: handle.sessionId, reason: 'session-gone' }), meta)
+          }
+          if (aborted(cleanup.signal)) {
+            return ok(stopAnswerOf({ request, state: 'unknown', sessionId: handle.sessionId, reason: 'stop-aborted' }), meta)
+          }
+          return ok(stopAnswerOf({
+            request,
+            state: 'unknown',
+            sessionId: handle.sessionId,
+            reason: `stop-refused: ${describe(error)}`,
+          }), meta)
+        }
+        for (;;) {
+          let observed: AgentRuntimeStatus
+          try {
+            observed = await owner.status(handle, callOptions(cleanup.signal))
+          } catch (error) {
+            if (codeOf(error) === 'SESSION_NOT_FOUND') {
+              return ok(stopAnswerOf({ request, state: 'unknown', sessionId: handle.sessionId, reason: 'session-gone' }), meta)
+            }
+            return ok(stopAnswerOf({
+              request,
+              state: 'unknown',
+              sessionId: handle.sessionId,
+              reason: `status-unreadable: ${describe(error)}`,
+            }), meta)
+          }
+          // The confirmation is plan §T08's rule: not running, a readable floor,
+          // and exactly one unambiguous turn end above it (`core/attempt-stop.ts`).
+          // The port stamps the clock reading; the predicate itself stays pure.
+          const confirmation = confirmRunStop({
+            running: observed.running,
+            ...(handle.turnFloor === undefined ? {} : { turnFloor: handle.turnFloor }),
+            ...(observed.lastTurnEnd === undefined ? {} : { lastTurnEnd: observed.lastTurnEnd }),
+            ...(observed.turnEndAmbiguous === undefined ? {} : { turnEndAmbiguous: observed.turnEndAmbiguous }),
+            observedAt: clock.now(),
+          })
+          if (confirmation !== undefined) {
+            return ok(stopAnswerOf({
+              request,
+              state: 'confirmed',
+              sessionId: observed.sessionId,
+              confirmation,
+            }), meta)
+          }
+          if (aborted(cleanup.signal)) {
+            return ok(stopAnswerOf({ request, state: 'unknown', sessionId: handle.sessionId, reason: 'stop-aborted' }), meta)
+          }
+          if (clock.now() - startedAt >= timeoutMs) {
+            return ok(stopAnswerOf({ request, state: 'unknown', sessionId: handle.sessionId, reason: 'stop-timeout' }), meta)
+          }
+          try {
+            await clock.sleep(ATTEMPT_STOP_POLL_MS, cleanup.signal)
+          } catch {
+            // A cancelled sleep is the cleanup signal asking the loop to re-read
+            // the abort flag above; any other refusal is retried next pass.
+          }
+        }
+      } finally {
+        call.signal?.removeEventListener('abort', onAbort)
+        cleanup.abort()
+      }
     },
   })
 }

@@ -437,7 +437,8 @@ export interface AgentRuntimeChecksOptions {
 /**
  * The `AgentRuntimePort` checks §39 declares: `create`, `resume`, `stop`,
  * `status`, `late event`, `cancellation`, and `process restart`, plus the
- * duplicate-run refusal the port's own contract states.
+ * duplicate-run refusal the port's own contract states and the delivery seam of
+ * T08-D (`delivery`, `delivery observation`).
  *
  * What the suite can prove through the port alone is proved here; what needs the
  * platform's own vocabulary stays with the adapter that speaks it. So `status`
@@ -657,6 +658,64 @@ export function agentRuntimeChecks(options: AgentRuntimeChecksOptions): readonly
           'a restarted runtime must not report a position the caller already has',
         )
         expect(after.cursor >= before.cursor, 'the cursor must survive a restart')
+      },
+    },
+    {
+      name: 'delivery',
+      async run() {
+        const runId = `${prefix}-delivery`
+        const requestId = `${prefix}-delivery-identity`
+        const handle = await runtime.start(request(runId))
+        const before = await runtime.observe(handle, { requestId })
+        expect(before.readable === true, 'a started run must have a readable session log')
+        expect(before.requestSeen !== true, 'an identity never admitted must not be reported as seen')
+        const ack = await runtime.deliver(handle, 'conformance continuation', { requestId })
+        expect(ack.accepted === true, 'an admitted continuation must report acceptance')
+        expect(ack.mode === 'queue' || ack.mode === 'steer', 'the acknowledgement must name the mode actually used')
+        const after = await runtime.observe(handle, { requestId })
+        expect(after.requestSeen === true, 'a delivered continuation must be visible in the durable log')
+        // The identity is the retry safety: the same identity again is accepted and
+        // admits no second message. Counting the durable `user/message` events is
+        // the only observable proof the port offers.
+        const logBefore = await runtime.events(handle)
+        const repeated = await runtime.deliver(handle, 'conformance continuation', { requestId })
+        expect(repeated.accepted === true, 'a repeat of an admitted identity must be accepted')
+        const logAfter = await runtime.events(handle)
+        expect(
+          logAfter.events.filter(event => event.type === 'user/message').length
+            === logBefore.events.filter(event => event.type === 'user/message').length,
+          'a repeated identity must not admit a second message',
+        )
+        await runtime.stop(handle)
+      },
+    },
+    {
+      name: 'delivery observation',
+      async run() {
+        const handle = await runtime.start(request(`${prefix}-observation`))
+        const absent = await runtime.observe({ runId: `${prefix}-absent`, sessionId: `${prefix}-absent-session` })
+        expect(absent.readable === false, 'a log that cannot be read must report readable:false instead of guessing')
+        const aborted = AbortSignal.abort()
+        await expectAdapterError(
+          () => runtime.deliver(handle, 'never admitted', { requestId: `${prefix}-aborted`, signal: aborted }),
+          'cancelled',
+          'delivering with an aborted signal',
+        )
+        await expectAdapterError(
+          () => runtime.observe(handle, { requestId: `${prefix}-aborted`, signal: aborted }),
+          'cancelled',
+          'observing with an aborted signal',
+        )
+        const observation = await runtime.observe(handle, { requestId: `${prefix}-never-delivered` })
+        expect(observation.readable === true, 'an attached session must be observable')
+        expect(observation.requestSeen !== true, 'an identity never admitted must not be reported as seen')
+        if (observation.lastSeq !== undefined) {
+          expect(
+            Number.isSafeInteger(observation.lastSeq) && observation.lastSeq >= 0,
+            'a reported log position must be a non-negative integer',
+          )
+        }
+        await runtime.stop(handle)
       },
     },
   ])

@@ -51,6 +51,7 @@ import { appendAuditEntry, evidenceIdentifier, findArtifact, putArtifact } from 
 import type { MyWorkStore, MyWorkTransaction, SqlReader, SqlRow } from '@dsh-mywork/storage'
 
 import { HUMAN_DECISION_TABLE } from './human-decision-schema.ts'
+import { recordAnswerDelivery } from './decision-delivery-store.ts'
 
 /** What the decision store needs. */
 export interface HumanDecisionStoreOptions {
@@ -106,6 +107,17 @@ export interface HumanDecisionStore {
   expireDueDecisions(correlationId: string): readonly HumanDecision[]
   /** One decision, or `undefined` when there is none or its row cannot be read. */
   getDecision(decisionId: string): HumanDecision | undefined
+  /**
+   * The task's latest decision: a pending one first, else the most recently
+   * created closed one. `undefined` when the task has no decision at all.
+   *
+   * This is the one read the board's attention facts and the resolve handler
+   * share (`packages/controller/src/board-attention.ts`); it is deliberately a
+   * single statement over the existing `human_decision_task` index, so the
+   * controller never issues SQL against the table itself.
+   * @param taskId - the task whose latest decision is wanted.
+   */
+  latestDecision(taskId: string): HumanDecision | undefined
   /**
    * Pending decisions, oldest deadline first.
    * @param filter - workspace and task to keep.
@@ -233,6 +245,12 @@ function recordRevision(tx: MyWorkTransaction, decision: HumanDecision, meta: Op
     correlationId: meta.correlationId,
     eventId: auditId,
   })
+  // T08-D: the answer owes its waiting attempt exactly one continuation, and the
+  // delivery row plus its intent are committed with the answer or not at all
+  // (§48; plan 24 :412). The call decides inside *this* transaction whether the
+  // decision is bound to an attempt that is still live; a `gate.asked` revision,
+  // a decision with no attempt, and a settled attempt all owe nothing.
+  recordAnswerDelivery(tx, decision, meta, at)
 }
 
 /** Move a decision to its next revision under compare-and-set, with its evidence. */
@@ -459,6 +477,19 @@ export function createHumanDecisionStore(options: HumanDecisionStoreOptions): Hu
 
     getDecision(decisionId: string): HumanDecision | undefined {
       return store.read(reader => decisionOf(rowOf(reader, decisionId)))
+    },
+
+    latestDecision(taskId: string): HumanDecision | undefined {
+      // Pending wins, then the newest closed one: a card's open question is the
+      // one its capability must name, and otherwise the last closed one is the
+      // provenance the result reports.
+      return store.read(reader => decisionOf(reader.get(
+        `SELECT * FROM ${HUMAN_DECISION_TABLE}
+          WHERE task_id = ?
+          ORDER BY (state = 'pending') DESC, created_at DESC, decision_id DESC
+          LIMIT 1`,
+        taskId,
+      )))
     },
 
     pendingDecisions(filter: { readonly workspaceId?: string; readonly taskId?: string } = {}): readonly HumanDecision[] {

@@ -35,6 +35,7 @@ import {
   type BoardMoves,
   type BoardSnapshot,
   type BoardZone,
+  type CardCommand,
   type ClockPort,
   type DegradedProjection,
   type Task,
@@ -195,6 +196,19 @@ export interface BoardReadOptions {
    * board. Called on every read; the snapshot carries the answer (B-35).
    */
   readonly moves?: () => BoardMoves | undefined
+  /**
+   * MyWork-side attention facts per task (T08-A2), called once per read with only
+   * the `needs-attention` cards. Optional: without it no card carries a trigger
+   * or a capability. A throwing answer leaves those cards without facts instead
+   * of failing the board (the `attemptsOf` rule).
+   */
+  readonly attentionOf?: (tasks: readonly Task[]) => ReadonlyMap<TaskId, BoardTaskFacts>
+  /**
+   * The operator commands this deployment accepts (T08-A2, D-07), or `undefined`
+   * when it publishes no command surface. Called on every read, like {@link moves};
+   * the snapshot carries the answer so a client learns it may write.
+   */
+  readonly commands?: () => readonly CardCommand[] | undefined
 }
 
 /** The read-only board, as the HTTP layer sees it. */
@@ -422,17 +436,33 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
   const factsOf = async (tasks: readonly Task[]): Promise<ReadonlyMap<TaskId, BoardTaskFacts>> => {
     const facts = new Map<TaskId, BoardTaskFacts>()
     const attemptsOf = options.attemptsOf
-    if (attemptsOf === undefined) return facts
-    await Promise.all(
-      tasks.map(async task => {
-        try {
-          const count = await attemptsOf(task.id)
-          if (Number.isInteger(count) && count >= 0) facts.set(task.id, { attemptCount: count })
-        } catch {
-          // Unreadable MyWork records: the card simply shows no count.
-        }
-      }),
-    )
+    if (attemptsOf !== undefined) {
+      await Promise.all(
+        tasks.map(async task => {
+          try {
+            const count = await attemptsOf(task.id)
+            if (Number.isInteger(count) && count >= 0) facts.set(task.id, { attemptCount: count })
+          } catch {
+            // Unreadable MyWork records: the card simply shows no count.
+          }
+        }),
+      )
+    }
+    // Attention facts are merged after the count so a card can carry both. The
+    // board passes only the cards that can carry one, and the reader bounds the
+    // batch; a failure here costs the trigger, never the snapshot.
+    const attentionOf = options.attentionOf
+    if (attentionOf === undefined) return facts
+    const attentionTasks = tasks.filter(task => task.state === 'needs-attention')
+    if (attentionTasks.length === 0) return facts
+    try {
+      for (const [taskId, attention] of attentionOf(attentionTasks)) {
+        const before = facts.get(taskId)
+        facts.set(taskId, before === undefined ? attention : { ...before, ...attention })
+      }
+    } catch {
+      // Unreadable attention facts: those cards show their lane and state only.
+    }
     return facts
   }
 
@@ -556,6 +586,15 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
     }
   }
 
+  /** The operator command surface the snapshot carries, or none when this deployment has no operator. */
+  const commandsNow = (): readonly CardCommand[] | undefined => {
+    try {
+      return options.commands?.()
+    } catch {
+      return undefined
+    }
+  }
+
   /** Project `tasks` (the last good ones) under a degradation. */
   const projectDegraded = (
     base: { readonly viewId: string; readonly epoch: string; readonly at: number; readonly previous?: BoardProjectionState },
@@ -656,6 +695,7 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
 
     const workspaceId = commonWorkspace(read.tasks)
     const moves = read.partial || stored.unreadable === true ? undefined : movesNow()
+    const commands = read.partial || stored.unreadable === true ? undefined : commandsNow()
     try {
       const result = projectBoardSnapshot({
         ...base,
@@ -663,6 +703,7 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
         facts,
         placements: stored.placements,
         ...(moves === undefined ? {} : { moves }),
+        ...(commands === undefined ? {} : { commands }),
         ...(workspaceId === undefined ? {} : { workspaceId }),
         ...(read.partial
           ? {

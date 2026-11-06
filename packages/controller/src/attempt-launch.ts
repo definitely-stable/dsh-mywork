@@ -68,30 +68,40 @@
 
 import {
   ATTEMPT_TERMINAL_STATES,
+  attemptRunId,
   type ArtifactRef,
   type AttemptId,
   type AttemptRecord,
   type AttemptRunOutcomeKind,
+  type AttemptRunStopAnswer,
+  type AttemptRunStopRequest,
   type ClockPort,
   type EpochMs,
   type FrozenRevisions,
   type OperationMeta,
+  type Result,
   type Revision,
   type SchedulerAdmission,
   type SchedulerAgent,
   type SchedulerEventType,
   type SchedulerWorkspaceState,
+  type SessionId,
   type TaskGraphPort,
   type TaskId,
 } from '@dsh-mywork/contracts'
-import { defineOperationMeta, isWithinRoot } from '@dsh-mywork/core'
+import { defineOperationMeta, fail, isWithinRoot, MyWorkError, ok } from '@dsh-mywork/core'
 import {
   ATTEMPT_END_UNKNOWN,
+  buildAttemptPrompt,
+  isAttemptWaitReport,
   readAttempt,
   readAttemptWorktree,
+  type AttemptRunReport,
+  type AttemptWaitStore,
   type StallEscalator,
   type Worker,
   type WorkerAdmission,
+  type WorkerResumeRequest,
 } from '@dsh-mywork/execution'
 import type { MyWorkStore } from '@dsh-mywork/storage'
 
@@ -145,6 +155,14 @@ export interface AttemptLaunchRecord {
   readonly taskId: TaskId
   /** Attempt the launch was for; absent on a pre-check, which never reached a claim. */
   readonly attemptId?: AttemptId
+  /**
+   * Decision a run yielded to, when the launch ended in a wait (T08-C).
+   *
+   * Present exactly when the attempt is `waiting-human`: the run stopped at a
+   * confirmed boundary because its agent asked a person, and the record names the
+   * question so a caller can follow the wait it created.
+   */
+  readonly decisionId?: string
   /** What became of it. */
   readonly outcome: AttemptLaunchOutcome
   /** Machine-readable reason. */
@@ -241,6 +259,35 @@ export interface AttemptResumeRequest {
   readonly attemptId: AttemptId
 }
 
+/**
+ * What a continuation of a **waiting** attempt hands this surface (T08-C/D).
+ *
+ * The answer's delivery has already admitted the continuation prompt into the
+ * attempt's session and moved the attempt `waiting-human → running`; this request
+ * names what that continuation is, so the launch can start the observer that
+ * settles it. It carries no admission and no operation key: the attempt's own
+ * saga operation is the one the settlement must find, exactly as `resume` does.
+ */
+export interface AttemptWaitResumeRequest {
+  /** Attempt the answer continued; it is `running` when this is called. */
+  readonly attemptId: AttemptId
+  /** Session from the wait checkpoint; a mismatch refuses (no create-on-resume). */
+  readonly sessionId: SessionId
+  /** Decision the continuation answers. */
+  readonly decisionId: string
+  /** Revision of the answered decision. */
+  readonly decisionRevision: Revision
+}
+
+/** What became of one attempt stop, as the stopping command reads it (T08-C seam). */
+export type AttemptStopRecord =
+  /** The in-flight launch it stopped settled; the record is that launch's. */
+  | { readonly outcome: 'settled'; readonly record: AttemptLaunchRecord; readonly stop: AttemptRunStopAnswer }
+  /** No launch of this attempt is in flight here; the caller settles or escalates. */
+  | { readonly outcome: 'detached'; readonly stop: AttemptRunStopAnswer }
+  /** The stop could not be asked: the caller keeps capacity and escalates. */
+  | { readonly outcome: 'refused'; readonly code: string; readonly reason: string }
+
 /** Everything a launch drives. */
 export interface AttemptLaunchDeps {
   /**
@@ -291,6 +338,19 @@ export interface AttemptLaunchDeps {
    * launch and says that nothing escalated it.
    */
   readonly escalator?: StallEscalator
+  /**
+   * The run port's stop, for an attempt that is executing in this process
+   * (T08-C seam). Absent means this launch cannot ask an owner to stop, and
+   * {@link AttemptLaunch.stop} answers `refused` so the caller keeps ownership
+   * and escalates instead of pretending the run is gone.
+   */
+  readonly stopOwner?: (request: AttemptRunStopRequest, meta: OperationMeta) => Promise<Result<AttemptRunStopAnswer>>
+  /**
+   * Durable human waits (T08-C); needed to continue a waiting attempt. Absent
+   * means this surface cannot observe an answer's continuation, and
+   * {@link AttemptLaunch.resumeWaiting} refuses.
+   */
+  readonly waits?: () => AttemptWaitStore | undefined
 }
 
 /** Code of a launch whose run ended without a known end; the attempt stays live. */
@@ -327,6 +387,30 @@ export interface AttemptLaunch {
    *   the same counters as {@link AttemptLaunch.launch}.
    */
   resume(request: AttemptResumeRequest): Promise<AttemptLaunchRecord>
+  /**
+   * Continue one **waiting** attempt whose answer was delivered (T08-C/D).
+   *
+   * The delivery has already admitted the continuation prompt and moved the
+   * attempt `waiting-human → running`; this call starts the observer that settles
+   * the continued turn. It never claims, never mints an attempt, and never
+   * prompts: the attempt and its session are the ones the wait recorded, and a
+   * session that differs from the checkpoint is refused rather than re-created
+   * (plan §T08 `:412`, no hidden create-on-resume).
+   * @param request - the attempt, its session, and the answered decision.
+   * @returns the record of what became of the continuation, or a typed refusal.
+   */
+  resumeWaiting(request: AttemptWaitResumeRequest): Promise<Result<AttemptLaunchRecord>>
+  /**
+   * Stop one attempt's run and say what the caller still owes (T08-C seam).
+   *
+   * An attempt executing in this process is stopped through the run port, then
+   * this surface waits for the launch it did not perform to settle it; the result
+   * is `settled` only when the attempt row is terminal. An attempt with no launch
+   * here is `detached` — the caller settles or escalates it — and a stop that
+   * cannot be asked is `refused` with capacity retained.
+   * @param attemptId - the attempt whose run should stop.
+   */
+  stop(attemptId: AttemptId): Promise<AttemptStopRecord>
   /** Attempts currently executing in this process; used to reserve whole-run capacity. */
   activeAttemptIds(): readonly AttemptId[]
   /** The retained records, oldest first. */
@@ -399,6 +483,14 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
 
   const ring: AttemptLaunchRecord[] = []
   const inFlight = new Set<AttemptId>()
+  /**
+   * Launches in flight, by attempt.
+   *
+   * Not a capacity source (the durable attempt row is, T08-C): it exists so a
+   * stop can await the settlement it did not perform, and answer `settled` only
+   * when the worker that owned the run has actually recorded it.
+   */
+  const running = new Map<AttemptId, Promise<AttemptLaunchRecord>>()
   const counters = { launched: 0, reused: 0, deferred: 0, refused: 0, failed: 0, evicted: 0 }
   const byCode = new Map<string, number>()
 
@@ -492,6 +584,37 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
   }
 
   /**
+   * Record the session of a yielded attempt as waiting for a person (T08-C).
+   *
+   * A binding that already exists (the run bound it as `model-active` at start,
+   * or the safety reconcile adopted it) is moved rather than duplicated; both
+   * calls are best-effort, because the durable attempt row — not the inventory —
+   * is the capacity and ownership truth (§7.4, D-24). The failure, if any, is
+   * reported in the record's reason and never turned into a settlement.
+   */
+  function bindWaiting(sessionId: string, attempt: AttemptRecord, meta: OperationMeta): string | undefined {
+    const bindingStore = bindings()
+    if (bindingStore === undefined) return 'no instance-binding store is composed'
+    const bound = bindingStore.bind({
+      sessionId,
+      agentId: attempt.agentId,
+      workspaceId: attempt.workspaceId,
+      attemptId: attempt.id,
+      resource: 'waiting-human',
+      producer: 'human-decision',
+      meta,
+    })
+    if (bound.ok) return undefined
+    const moved = bindingStore.transition({
+      sessionId,
+      resource: 'waiting-human',
+      producer: 'human-decision',
+      meta,
+    })
+    return moved.ok ? undefined : `${bound.error.code}: ${bound.error.message}`
+  }
+
+  /**
    * Record the instance the completed run reported, as §15's "mounted and
    * waiting".
    *
@@ -516,35 +639,34 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
   }
 
   /**
-   * Hand one composed admission to the worker and record what became of it.
+   * Run one worker call and record what became of it.
    *
-   * Shared by both entry points on purpose: an ordinary launch and a continuation
-   * differ in *which* attempt is named and where its identity came from — never in
-   * what happens once the admission exists. The completion, the settlement, the
-   * refusal of a worker, the instance binding and the §16.2 event are one shape, so
-   * a continuation cannot quietly become a second kind of run with its own rules.
+   * Shared by every entry point on purpose: an ordinary launch, a continuation
+   * and an answered wait differ in *which* attempt is named and how the worker is
+   * asked — never in what happens once the answer exists. The completion, the
+   * settlement, the refusal of a worker, the instance binding, the §16.2 event and
+   * the wait record are one shape, so a continuation cannot quietly become a
+   * second kind of run with its own rules.
    *
    * The mark in `inFlight` is released here, because every path that reaches an
    * admission has taken it.
-   * @param runner - the worker, already resolved.
    * @param handle - the open store, already resolved: the settlement of a refused
    *   worker is re-read through the handle this call started with, never a fresh one.
-   * @param admission - the frozen admission of the attempt.
-   * @param attempt - the attempt the admission names.
-   * @param meta - operation identity the admission carries.
+   * @param attempt - the attempt the call is about.
+   * @param meta - operation identity the call carries.
    * @param base - the identity every record of this call carries.
+   * @param run - the worker call itself, already bound to its request.
    * @returns the record of the run.
    */
-  async function execute(
-    runner: Worker,
+  async function finish(
     handle: MyWorkStore,
-    admission: WorkerAdmission,
     attempt: AttemptRecord,
     meta: OperationMeta,
     base: LaunchRecordBase,
+    run: () => Promise<Result<AttemptRunReport>>,
   ): Promise<AttemptLaunchRecord> {
     try {
-      const ran = await runner.runAttempt(admission)
+      const ran = await run()
       if (!ran.ok) {
         // The worker settles an attempt it refuses (`refuse` → `settle`), so a
         // refusal that reached the row *is* the `failed` transition. The row is
@@ -573,6 +695,22 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         })
       }
       const report = ran.value
+      // A yield is not a settlement (T08-C): the attempt is `waiting-human` and
+      // keeps its task and lease, so no §16.2 event is claimed, no head or gate is
+      // read, and the record names the decision that continues it. The instance
+      // binding is best-effort inventory; the durable attempt row stays the truth.
+      if (isAttemptWaitReport(report)) {
+        const bound = bindWaiting(report.sessionId, attempt, meta)
+        return record({
+          ...base,
+          outcome: 'launched',
+          decisionId: report.decisionId,
+          reason: `the attempt yielded to decision "${report.decisionId}"${bound === undefined
+            ? '; its session is recorded as waiting for a person'
+            : `; the instance binding was not moved: ${bound}`}`,
+          artifactRefs: report.artifactRefs,
+        })
+      }
       // `agent.idle` names the *binding* transition, so the record claims it only
       // when the transition happened: a completed run that reported no session, or
       // whose binding could not be written, produced no idle instance — and a
@@ -613,6 +751,27 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
       })
     } finally {
       inFlight.delete(attempt.id)
+    }
+  }
+
+  /**
+   * Run one composed admission through the worker, tracking it so a stop can
+   * await the settlement it did not perform.
+   */
+  async function execute(
+    runner: Worker,
+    handle: MyWorkStore,
+    admission: WorkerAdmission,
+    attempt: AttemptRecord,
+    meta: OperationMeta,
+    base: LaunchRecordBase,
+  ): Promise<AttemptLaunchRecord> {
+    const pending = finish(handle, attempt, meta, base, () => runner.runAttempt(admission))
+    running.set(attempt.id, pending)
+    try {
+      return await pending
+    } finally {
+      running.delete(attempt.id)
     }
   }
 
@@ -1018,6 +1177,201 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
       })
 
       return await execute(runner, handle, admission, attempt, meta, base)
+    },
+
+    /**
+     * Continue one waiting attempt whose answer was delivered (`T08-C`/`T08-D`).
+     *
+     * The order this call depends on is the delivery's: the continuation prompt was
+     * admitted into the attempt's own session **and** the attempt was moved
+     * `waiting-human → running` — and its wait closed — before this starts. So the
+     * observer this call starts is a normal `resumeAttempt`: it adopts the same
+     * session, never prompts, and the settlement path the worker already owns is
+     * reachable. A wait that is still `open`, a session that differs from the
+     * checkpoint, or an attempt that is not `running` is refused rather than
+     * repaired: creating a session here would be the hidden create-on-resume
+     * plan §T08 `:412` forbids.
+     */
+    async resumeWaiting(request: AttemptWaitResumeRequest): Promise<Result<AttemptLaunchRecord>> {
+      const at = clock.now()
+      const handle = store()
+      const refusalMeta = defineOperationMeta({
+        operationId: `attempt-wait-resume:${request.attemptId}`,
+        correlationId: ATTEMPT_LAUNCH_CORRELATION_ID,
+      })
+      if (handle === undefined) {
+        return fail(new MyWorkError('ADAPTER_UNAVAILABLE', 'the controller store is not open, so the waiting attempt cannot be continued'), refusalMeta)
+      }
+      let attempt: AttemptRecord | undefined
+      let worktreeBaseSha: string | undefined
+      let registration: { readonly path: string; readonly branch: string; readonly baseSha: string } | undefined
+      try {
+        handle.transaction(tx => {
+          attempt = readAttempt(tx, request.attemptId)
+          const row = readAttemptWorktree(tx, request.attemptId)
+          worktreeBaseSha = row?.baseSha
+          registration = row === undefined ? undefined : { path: row.path, branch: row.branch, baseSha: row.baseSha }
+        })
+      } catch (error) {
+        return fail(new MyWorkError('ADAPTER_UNAVAILABLE', `the attempt row could not be read: ${describe(error)}`), refusalMeta)
+      }
+      if (attempt === undefined) {
+        return fail(new MyWorkError('CONTRACT_MISMATCH', `no attempt "${request.attemptId}" exists to continue`), refusalMeta)
+      }
+      if (ATTEMPT_TERMINAL_STATES.includes(attempt.state)) {
+        return fail(new MyWorkError('TASK_CONFLICT', `attempt "${attempt.id}" is already settled as "${attempt.state}"`, {
+          details: { attemptId: attempt.id, state: attempt.state, reason: 'attempt-terminal' },
+        }), refusalMeta)
+      }
+      if (attempt.state !== 'running') {
+        return fail(new MyWorkError('TASK_CONFLICT', `attempt "${attempt.id}" is "${attempt.state}", not "running": the answer's delivery must move it before it is observed`, {
+          details: { attemptId: attempt.id, state: attempt.state, reason: 'attempt-not-resumed' },
+        }), refusalMeta)
+      }
+      const waits = deps.waits?.()
+      if (waits === undefined) {
+        return fail(new MyWorkError('ADAPTER_UNAVAILABLE', 'no human-wait store is composed, so the continuation has no wait to verify'), refusalMeta)
+      }
+      const wait = waits.waitOf(attempt.id)
+      if (wait === undefined) {
+        return fail(new MyWorkError('CONTRACT_MISMATCH', `attempt "${attempt.id}" has no recorded wait for decision "${request.decisionId}"`, {
+          details: { attemptId: attempt.id, decisionId: request.decisionId, reason: 'wait-not-found' },
+        }), refusalMeta)
+      }
+      if (wait.state !== 'resumed') {
+        return fail(new MyWorkError('TASK_CONFLICT', `the wait of attempt "${attempt.id}" is "${wait.state}", not "resumed"`, {
+          details: { attemptId: attempt.id, state: wait.state, reason: 'wait-not-resumed' },
+        }), refusalMeta)
+      }
+      if (wait.sessionId !== request.sessionId) {
+        return fail(new MyWorkError('TASK_CONFLICT', `the recorded wait of attempt "${attempt.id}" names session "${wait.sessionId}", not "${request.sessionId}"`, {
+          details: { attemptId: attempt.id, expected: wait.sessionId, received: request.sessionId, reason: 'session-mismatch' },
+        }), refusalMeta)
+      }
+      if (wait.decisionId !== request.decisionId) {
+        return fail(new MyWorkError('TASK_CONFLICT', `the recorded wait of attempt "${attempt.id}" names decision "${wait.decisionId}", not "${request.decisionId}"`, {
+          details: { attemptId: attempt.id, expected: wait.decisionId, received: request.decisionId, reason: 'decision-mismatch' },
+        }), refusalMeta)
+      }
+      const runner = worker()
+      if (runner === undefined) {
+        return fail(new MyWorkError('ADAPTER_UNAVAILABLE', 'the attempt worker is not composed in this controller'), refusalMeta)
+      }
+      if (registration === undefined || worktreeBaseSha === undefined) {
+        return fail(new MyWorkError('CONTRACT_MISMATCH', `attempt "${attempt.id}" holds no worktree row, so its continuation has no checkout`, {
+          details: { attemptId: attempt.id, reason: 'no-worktree' },
+        }), refusalMeta)
+      }
+      let task
+      try {
+        task = await graph.get(attempt.taskId)
+      } catch (error) {
+        return fail(new MyWorkError('CONTRACT_MISMATCH', `the task of attempt "${attempt.id}" could not be read: ${describe(error)}`), refusalMeta)
+      }
+      const identity = await identityByAgentId(attempt.agentId)
+      const preset = presetOf(identity)
+      if (identity === undefined || preset === undefined) {
+        return fail(new MyWorkError('CONTRACT_MISMATCH', `the identity "${attempt.agentId}" of attempt "${attempt.id}" names no session preset`, {
+          details: { attemptId: attempt.id, agentId: attempt.agentId, reason: 'agent-preset-unknown' },
+        }), refusalMeta)
+      }
+      if (inFlight.has(attempt.id)) {
+        return ok(record({
+          at,
+          taskId: attempt.taskId,
+          attemptId: attempt.id,
+          outcome: 'reused',
+          code: 'ALREADY_LAUNCHED',
+          reason: 'this attempt is already observed in this process; the second call touched no port',
+        }), refusalMeta)
+      }
+      const meta = metaOf(attempt.operationId, attempt, task.revision)
+      const worktree = Object.freeze({
+        path: registration.path,
+        branch: registration.branch,
+        baseSha: registration.baseSha,
+        headSha: registration.baseSha,
+      })
+      const resumeRequest: WorkerResumeRequest = Object.freeze({
+        attemptId: attempt.id,
+        scope: Object.freeze({ agentPreset: preset }),
+        frozen: frozenRevisionsOf(identity),
+        prompt: buildAttemptPrompt(
+          { taskId: attempt.taskId, attemptId: attempt.id, instructions: buildAttemptInstructions(task.title, task.description) },
+          worktree,
+        ),
+        meta,
+      })
+      const base: LaunchRecordBase = { at, taskId: attempt.taskId, attemptId: attempt.id }
+      inFlight.add(attempt.id)
+      const pending = finish(handle, attempt, meta, base, () => runner.resumeAttempt(resumeRequest))
+      running.set(attempt.id, pending)
+      try {
+        return ok(await pending, meta)
+      } finally {
+        running.delete(attempt.id)
+      }
+    },
+
+    /**
+     * Stop one attempt's run and say what the caller still owes.
+     *
+     * The stop itself is the run port's (`AttemptRunPort.stop`): it owns a
+     * cleanup signal distinct from the run's observation signal and answers
+     * `confirmed` only for an observed end above the turn floor. This surface adds
+     * the one fact the port cannot know — whether a launch of that attempt is in
+     * flight **here** — and, when it is, waits for that launch's own settlement so
+     * the caller can tell `settled` from `detached`. It never writes attempt state:
+     * the worker settles, or the caller does.
+     */
+    async stop(attemptId: AttemptId): Promise<AttemptStopRecord> {
+      const handle = store()
+      if (handle === undefined) {
+        return { outcome: 'refused', code: 'STORE_UNAVAILABLE', reason: 'the controller store is not open, so no attempt can be read' }
+      }
+      let attempt: AttemptRecord | undefined
+      try {
+        handle.transaction(tx => { attempt = readAttempt(tx, attemptId) })
+      } catch (error) {
+        return { outcome: 'refused', code: 'ATTEMPT_UNREADABLE', reason: `the attempt row could not be read: ${describe(error)}` }
+      }
+      if (attempt === undefined) {
+        return { outcome: 'refused', code: 'ATTEMPT_NOT_FOUND', reason: `no attempt "${attemptId}" exists to stop` }
+      }
+      if (ATTEMPT_TERMINAL_STATES.includes(attempt.state)) {
+        return { outcome: 'refused', code: 'ATTEMPT_TERMINAL', reason: `the attempt is already settled as "${attempt.state}"` }
+      }
+      const stopOwner = deps.stopOwner
+      if (stopOwner === undefined) {
+        return {
+          outcome: 'refused',
+          code: 'STOP_UNAVAILABLE',
+          reason: 'this launch surface has no run port stop composed, so nothing can be asked to stop and no capacity is released',
+        }
+      }
+      const meta = defineOperationMeta({
+        operationId: `attempt-stop:${attemptId}`,
+        correlationId: ATTEMPT_LAUNCH_CORRELATION_ID,
+        expectedRevision: attempt.revision,
+        controllerEpoch: attempt.controllerEpoch,
+      })
+      let answered: Result<AttemptRunStopAnswer>
+      try {
+        answered = await stopOwner({ runId: attemptRunId(attemptId), attemptId }, meta)
+      } catch (error) {
+        return { outcome: 'refused', code: 'STOP_THREW', reason: `the stop threw: ${describe(error)}` }
+      }
+      if (!answered.ok) {
+        return { outcome: 'refused', code: answered.error.code, reason: answered.error.message }
+      }
+      const pending = running.get(attemptId)
+      if (pending === undefined) return { outcome: 'detached', stop: answered.value }
+      const settled = await pending
+      const row = handle.transaction(tx => readAttempt(tx, attemptId))
+      if (row !== undefined && ATTEMPT_TERMINAL_STATES.includes(row.state)) {
+        return { outcome: 'settled', record: settled, stop: answered.value }
+      }
+      return { outcome: 'detached', stop: answered.value }
     },
 
     entries(): readonly AttemptLaunchRecord[] {

@@ -50,6 +50,10 @@ import {
 import { defineOperationMeta } from '@dsh-mywork/core'
 import { parseDropIntent, type BoardMoveOutcome } from './board-commands.ts'
 import type { BoardTimers } from './board-read.ts'
+import type { AttentionCommands } from './attention-commands.ts'
+import { createAttentionRoutes } from './attention-routes.ts'
+import { createDecisionDeliveryRoutes } from './decision-delivery-routes.ts'
+import type { DecisionDeliveryReads } from './decision-delivery.ts'
 import type { HumanDecisionCommands } from './human-decision-commands.ts'
 
 /** Path of the snapshot route. The page is served with `<base href="./">`, so clients drop the leading slash. */
@@ -132,6 +136,16 @@ export interface BoardRoutesOptions {
   readonly commands?: BoardRouteCommands
   /** The same decision commands used by the application; absent leaves these routes unmounted. */
   readonly decisions?: HumanDecisionCommands
+  /**
+   * The operator attention commands (T08-A); absent leaves the resolve route
+   * unmounted, exactly as an absent `decisions` leaves the inbox unmounted.
+   */
+  readonly attention?: AttentionCommands
+  /**
+   * The delivery reads the delivery-status route serves (T08-D); absent leaves
+   * the route unmounted, like the two surfaces above.
+   */
+  readonly delivery?: DecisionDeliveryReads
 }
 
 /** Default cap on simultaneously open event streams. */
@@ -656,8 +670,21 @@ export function createBoardRouteSet(options: BoardRoutesOptions): BoardRouteSet 
     }))
   }
 
+  // The operator attention route (T08-A): one handler, HTTP as its adapter.
+  // Unmounted when the deployment composed no attention command surface, so a
+  // read-only board keeps the three-route envelope it had.
+  const attentionRoutes: readonly BoardWebRoute[] = options.attention === undefined
+    ? []
+    : createAttentionRoutes({ connection, attention: options.attention })
+  // The delivery-status read (T08-D): the operator's view of one answer's
+  // delivery row. Unmounted when the deployment composed no delivery pass, so a
+  // deployment that never delivers an answer keeps no route that could report one.
+  const deliveryRoutes: readonly BoardWebRoute[] = options.delivery === undefined
+    ? []
+    : createDecisionDeliveryRoutes({ connection, deliveries: options.delivery })
+
   return Object.freeze({
-    routes: Object.freeze([snapshot, events, moves, ...decisionRoutes]),
+    routes: Object.freeze([snapshot, events, moves, ...decisionRoutes, ...attentionRoutes, ...deliveryRoutes]),
     closeAll(): void {
       for (const end of [...open]) end()
     },

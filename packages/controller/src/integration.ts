@@ -98,6 +98,7 @@ import {
   type IntegrationOperationRecord,
   type IntegrationOutcome,
   type IntegrationRecordPort,
+  type IntegrationResumeCommand,
   type IntegrationState,
   type IntegrationSubject,
   type Integrator,
@@ -319,8 +320,26 @@ export interface IntegrationComposition {
   integrate(command: IntegrationCommand): Promise<Result<IntegrationOutcome>>
   /** Finish an admitted operation: move the task to `done`, exactly once. */
   finalize(command: IntegrationFinalizeCommand): Promise<Result<IntegrationOutcome>>
+  /**
+   * Re-enter an integration that settled in `needs-attention` (T08-E).
+   *
+   * The recovery command owns every binding and the fresh approval; this method
+   * is only the integrator's own ledger verb, delegated through the same resolved
+   * composition the other two use.
+   */
+  resumeIntegration(command: IntegrationResumeCommand): Promise<Result<IntegrationOutcome>>
   /** Read the ledger row of one operation, for an operator or a surface. */
   operation(operationId: string): IntegrationOperationRecord | undefined
+  /**
+   * The task's latest integration operation, settled ones included.
+   *
+   * The board's attention facts read this to learn whether a task's trigger came
+   * from integration (the row records its own `attentionReason`) and whether the
+   * integration already recorded a commit (T08-A2). It is the task-scoped half of
+   * {@link operation} and returns `undefined` for a task that has no operation at
+   * all — the same "no fact" answer as an unreadable store.
+   */
+  operationForTask(taskId: TaskId): IntegrationOperationRecord | undefined
   /** The retained records, oldest first. */
   entries(): readonly IntegrationRecord[]
   /** A frozen snapshot of the counters. */
@@ -612,6 +631,32 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
     if (store === undefined) return undefined
     try {
       return store.transaction(tx => readIntegrationOperation(tx, operationId))
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * The task's latest ledger row, answering `undefined` for both "absent" and
+   * "unreadable".
+   *
+   * One statement over the existing `integration_operation_task (task_id, state)`
+   * index selects the operation id; the row itself is read back through the
+   * execution package's own reader, so this composition holds no second copy of
+   * the ledger's row shape or of its terminal-state vocabulary (§10.1).
+   */
+  function rowOfTask(taskId: string): IntegrationOperationRecord | undefined {
+    const store = deps.store()
+    if (store === undefined) return undefined
+    try {
+      return store.transaction(tx => {
+        const row = tx.get(
+          'SELECT operation_id FROM integration_operation WHERE task_id = ? ORDER BY updated_at DESC, operation_id DESC LIMIT 1',
+          taskId,
+        )
+        const operationId = row === undefined ? undefined : String(row.operation_id)
+        return operationId === undefined ? undefined : readIntegrationOperation(tx, operationId)
+      })
     } catch {
       return undefined
     }
@@ -1122,8 +1167,22 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
       return call('finalized', command, integrator => integrator.finalize(command))
     },
 
+    async resumeIntegration(command: IntegrationResumeCommand): Promise<Result<IntegrationOutcome>> {
+      // Deliberately not through `call()`: its operation bookkeeping keys on
+      // `meta.operationId`, while a resume's ledger identity is its own derived
+      // `resumeOperationId`. The delegated integrator method does the same
+      // replay and reconciliation the other verbs do.
+      const meta = command?.meta ?? PLACEHOLDER_META
+      const resolved = integratorAt(meta)
+      return resolved.ok ? resolved.value.resumeIntegration(command) : resolved
+    },
+
     operation(operationId: string): IntegrationOperationRecord | undefined {
       return typeof operationId === 'string' && operationId.trim() !== '' ? rowOrUndefined(operationId) : undefined
+    },
+
+    operationForTask(taskId: TaskId): IntegrationOperationRecord | undefined {
+      return typeof taskId === 'string' && taskId.trim() !== '' ? rowOfTask(taskId) : undefined
     },
 
     entries(): readonly IntegrationRecord[] {

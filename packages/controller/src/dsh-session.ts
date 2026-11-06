@@ -56,8 +56,12 @@ import {
   isAgentTurnEndKind,
   type AgentCallOptions,
   type AgentStartOptions,
+  type AgentDeliveryAck,
+  type AgentDeliverOptions,
+  type AgentDeliveryObservation,
   type AgentEventOptions,
   type AgentModelSelection,
+  type AgentObserveOptions,
   type AgentResumeRequest,
   type AgentRunScope,
   type AgentRuntimeHandle,
@@ -199,7 +203,16 @@ export interface DshSessionController {
   /** Read an existing session without creating or activating it. */
   inspect(sessionId: string, signal?: AbortSignal): Promise<{
     readonly meta: { readonly id: string; readonly cwd?: string; readonly agentPreset?: string }
-    readonly events: readonly { readonly type: string; readonly data?: Readonly<Record<string, unknown>> }[]
+    readonly events: readonly {
+      readonly type: string
+      /**
+       * Durable position of the event in the session log. The platform reports
+       * it on every event; declared optional because a reader that only folds
+       * types does not need it (the delivery observer does).
+       */
+      readonly seq?: number
+      readonly data?: Readonly<Record<string, unknown>>
+    }[]
   }>
   /** Activate the exact existing identity; never mint a replacement. */
   resolveAgent(sessionId: string): Promise<{ readonly agent: DshAgent } | { readonly error: unknown }>
@@ -525,6 +538,97 @@ export class DshSessionRefusal extends AdapterError {
     this.refusalCode = SESSION_REFUSAL_CODES[reason]
     this.details = Object.freeze({ ...options.details })
   }
+}
+
+/**
+ * Choose how one prompt reaches a session, from the observed turn state.
+ *
+ * The source is the live agent's own status and never the session roster: the
+ * roster reports one `running` boolean whose `false` means either "no turn is
+ * open" or "no live agent serves the session" (DSH
+ * `api/session-controller/src/list.ts:114`, `:146-153`), and a mode chosen from
+ * an answer that cannot tell those two apart is not a decision.
+ *
+ * `running` is steered into the open turn. `idle` is queued, because the
+ * platform's `followup` adds a turn without interrupting one (DSH
+ * `api/session-controller/src/commands.ts:364-365`). A session with **no live
+ * agent** is queued as well: no driver means no open turn, and the queued
+ * delivery is what admits the first one. That last choice is conservative and
+ * it is named here rather than hidden.
+ *
+ * A turn state this binding cannot read — the field absent, or a value outside
+ * the union — is refused before anything is delivered, because the platform
+ * does not check `steer` against the turn state on the prompt path
+ * (`commands.ts:364`) and a `steer` aimed at an idle driver *opens* a turn
+ * (DSH `core/agent-loop/src/agent.ts:167-169`): guessing would silently turn a
+ * queued message into a wake-up.
+ * @param agent - the live agent serving the session, or `undefined` when none does.
+ * @throws {DshSessionRefusal} `runtime-unavailable` with
+ *   `details.reason === 'TURN_STATE_UNKNOWN'` when the turn state is not
+ *   observable, and never after a delivery.
+ */
+function deliveryModeOf(agent: DshAgent | undefined): 'queue' | 'steer' {
+  if (agent === undefined) return 'queue'
+  const status: unknown = agent.status
+  if (status === 'running') return 'steer'
+  if (status === 'idle') return 'queue'
+  throw new DshSessionRefusal(
+    'runtime-unavailable',
+    `dsh-mywork: the turn state of session "${agent.session.id}" is not observable `
+    + `(the live agent's status ${status === undefined ? 'is absent' : `is "${String(status)}"`}), `
+    + 'so a prompt cannot be delivered without guessing between steering an open turn and queuing a closed one',
+    { details: { reason: DSH_TURN_STATE_UNKNOWN, stage: 'before-delivery', sessionId: agent.session.id } },
+  )
+}
+
+/**
+ * What one session log says about delivery identity `requestId`.
+ *
+ * The platform records the identity on the admitted `user/message` event as
+ * `data.source.rpcId` (DSH `api/session-controller/src/commands.ts:330-335`,
+ * `:602-613`), which is the durable echo the reconcile step reads. A log that
+ * holds no `user/message` event exposing an identity cannot answer "no": absence
+ * of the field is "cannot tell", never a proof the message was never admitted.
+ * @param events - the log, as `inspect` returned it.
+ * @param requestId - the identity to look for.
+ * @returns `true` when seen, `false` when the readable log proves it absent, and
+ *   `undefined` when the log does not expose identities.
+ */
+function requestSeenOf(
+  events: readonly { readonly type: string; readonly data?: Readonly<Record<string, unknown>> }[],
+  requestId: string,
+): boolean | undefined {
+  let exposesIdentity = false
+  for (const event of events) {
+    if (event.type !== 'user/message') continue
+    const source = event.data?.['source']
+    if (source === null || typeof source !== 'object') continue
+    const rpcId = (source as Readonly<Record<string, unknown>>)['rpcId']
+    if (typeof rpcId !== 'string') continue
+    exposesIdentity = true
+    if (rpcId === requestId) return true
+  }
+  return exposesIdentity ? false : undefined
+}
+
+/**
+ * The highest durable position one readable session log reports.
+ *
+ * Positions are what the completion probe reads against, so the observation
+ * reports the platform's own `seq` and never a count: a count would be right only
+ * while the log is a gap-free prefix.
+ * @param events - the log, as `inspect` returned it.
+ * @returns the highest position, or `undefined` when no event carries one.
+ */
+function lastEventSeqOf(
+  events: readonly { readonly seq?: number }[],
+): number | undefined {
+  let last: number | undefined
+  for (const event of events) {
+    if (typeof event.seq !== 'number' || !Number.isSafeInteger(event.seq) || event.seq < 0) continue
+    if (last === undefined || event.seq > last) last = event.seq
+  }
+  return last
 }
 
 /**
@@ -886,6 +990,81 @@ export class DshAgentRuntime implements AgentRuntimePort {
   }
 
   /**
+   * Admit one continuation into the run's session.
+   *
+   * The mode is decided by the observed turn state ({@link deliveryModeOf}), never
+   * guessed, and the identity is the caller's: a repeat of the same `requestId`
+   * on the same live agent is answered `{accepted:true}` without a second delivery
+   * (DSH `api/session-controller/src/commands.ts:330`, `:602-612`), so the caller
+   * can retry safely exactly while it keeps the identity. An accepted admission
+   * says nothing about the turn: completion is observed through {@link observe}
+   * and {@link events}.
+   * @param handle - handle from {@link start} or {@link resume}; never a new session.
+   * @param text - the continuation, already rendered and bounded by the caller.
+   * @param options - the Host identity this admission is made under.
+   * @throws {AdapterError} `cancelled` for an aborted call, `invalid-ref` for an
+   *   absent identity, and the typed turn-state refusal before anything is
+   *   delivered when the mode cannot be observed.
+   */
+  async deliver(handle: AgentRuntimeHandle, text: string, options: AgentDeliverOptions): Promise<AgentDeliveryAck> {
+    refuseIfAborted(options?.signal, `delivering a continuation to session "${handle.sessionId}"`)
+    if (typeof options?.requestId !== 'string' || options.requestId.trim() === '') {
+      throw new AdapterError(
+        'invalid-ref',
+        'dsh-mywork: a continuation needs the Host identity it is admitted under; an empty requestId cannot be retried safely',
+      )
+    }
+    const mode = this.#deliveryMode(handle.sessionId)
+    try {
+      await this.#api.controller.prompt(
+        {
+          requestId: options.requestId,
+          sessionId: handle.sessionId,
+          mode,
+          content: [{ type: 'text', text }],
+        },
+        options.signal ?? NEVER_ABORTED,
+      )
+    } catch (error) {
+      if (options.signal?.aborted === true) throw cancelled(`delivering a continuation to session "${handle.sessionId}"`)
+      throw mapDshDeliveryFailure(error, handle.sessionId, mode)
+    }
+    return Object.freeze({ mode, accepted: true as const })
+  }
+
+  /**
+   * Read the session log for one delivery identity and its committed end.
+   *
+   * The read is `inspect`, which is documented to return the attached state or
+   * the persisted header and event prefix **without activating the Agent** (DSH
+   * `api/session-controller/src/index.ts:223-243`), so a reconcile can never wake
+   * the session as a side effect. A log that cannot be read at all answers
+   * `readable: false` instead of throwing: "cannot tell" is the observation the
+   * caller's lost-acknowledgement branch is built on, and an outage is not a
+   * proof of absence.
+   * @param handle - handle of the session the delivery was made into.
+   * @param options - identity to look for.
+   * @throws {AdapterError} `cancelled` only for a caller-aborted call.
+   */
+  async observe(handle: AgentRuntimeHandle, options: AgentObserveOptions = {}): Promise<AgentDeliveryObservation> {
+    refuseIfAborted(options.signal, `observing the log of session "${handle.sessionId}"`)
+    let events: readonly { readonly type: string; readonly seq?: number; readonly data?: Readonly<Record<string, unknown>> }[]
+    try {
+      events = (await this.#api.controller.inspect(handle.sessionId, options.signal ?? NEVER_ABORTED)).events
+    } catch {
+      if (options.signal?.aborted === true) throw cancelled(`reading the log of session "${handle.sessionId}"`)
+      return Object.freeze({ readable: false })
+    }
+    const lastSeq = lastEventSeqOf(events)
+    const requestSeen = options.requestId === undefined ? undefined : requestSeenOf(events, options.requestId)
+    return Object.freeze({
+      readable: true,
+      ...(requestSeen === undefined ? {} : { requestSeen }),
+      ...(lastSeq === undefined ? {} : { lastSeq }),
+    })
+  }
+
+  /**
    * Apply the scope to a session: preset (already carried by creation), the model
    * route, and the permission policy. Nothing is assumed: a scope the deployment
    * cannot apply fails the call instead of starting an unscoped run.
@@ -975,45 +1154,11 @@ export class DshAgentRuntime implements AgentRuntimePort {
   }
 
   /**
-   * Choose how one prompt reaches the session, from the observed turn state.
-   *
-   * The source is the live agent's own status and never the session roster: the
-   * roster reports one `running` boolean whose `false` means either "no turn is
-   * open" or "no live agent serves the session" (DSH
-   * `api/session-controller/src/list.ts:114`, `:146-153`), and a mode chosen from
-   * an answer that cannot tell those two apart is not a decision.
-   *
-   * `running` is steered into the open turn. `idle` is queued, because the
-   * platform's `followup` adds a turn without interrupting one (DSH
-   * `api/session-controller/src/commands.ts:364-365`). A session with **no live
-   * agent** is queued as well: no driver means no open turn, and the queued
-   * delivery is what admits the first one. That last choice is conservative and
-   * it is named here rather than hidden.
-   *
-   * A turn state this binding cannot read — the field absent, or a value outside
-   * the union — is refused before anything is delivered, because the platform
-   * does not check `steer` against the turn state on the prompt path
-   * (`commands.ts:364`) and a `steer` aimed at an idle driver *opens* a turn
-   * (DSH `core/agent-loop/src/agent.ts:167-169`): guessing would silently turn a
-   * queued message into a wake-up.
+   * The observed delivery mode of one session; see {@link deliveryModeOf}.
    * @param sessionId - session the prompt is addressed to.
-   * @throws {DshSessionRefusal} `runtime-unavailable` with
-   *   `details.reason === 'TURN_STATE_UNKNOWN'` when the turn state is not
-   *   observable, and never after a delivery.
    */
   #deliveryMode(sessionId: SessionId): 'queue' | 'steer' {
-    const agent = this.#api.agents?.get(sessionId)
-    if (agent === undefined) return 'queue'
-    const status: unknown = agent.status
-    if (status === 'running') return 'steer'
-    if (status === 'idle') return 'queue'
-    throw new DshSessionRefusal(
-      'runtime-unavailable',
-      `dsh-mywork: the turn state of session "${sessionId}" is not observable `
-      + `(the live agent's status ${status === undefined ? 'is absent' : `is "${String(status)}"`}), `
-      + 'so a prompt cannot be delivered without guessing between steering an open turn and queuing a closed one',
-      { details: { reason: DSH_TURN_STATE_UNKNOWN, stage: 'before-delivery', sessionId } },
-    )
+    return deliveryModeOf(this.#api.agents?.get(sessionId))
   }
 
   /**

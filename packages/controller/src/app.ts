@@ -37,21 +37,29 @@ import {
 } from '@dsh-mywork/adapter-sdk'
 import {
   RESOURCE_STATE_CHARGES,
+  type AgentRuntimePort,
   type AttemptGatePort,
   type AttemptRunPort,
+  type AttemptState,
   type ClockPort,
   type ControllerEpoch,
+  type DecisionActor,
   type GatePolicy,
+  type HumanDecision,
   type ModelCatalogPort,
   type OperationMeta,
   type Result,
   type SchedulerAgent,
   type SessionId,
+  type Task,
   type TaskGraphPort,
+  type TaskId,
+  type TaskStopAndCancelRequest,
+  type TaskStopAndCancelResult,
   type WorkspaceId,
   type WorktreePort,
 } from '@dsh-mywork/contracts'
-import { MyWorkError, defineOperationMeta, fail, systemClock } from '@dsh-mywork/core'
+import { MyWorkError, defineOperationMeta, fail, systemClock, type BoardTaskFacts } from '@dsh-mywork/core'
 import {
   createArtifactGateSink,
   createAttemptGatePort,
@@ -69,12 +77,16 @@ import {
   type AuditLog,
 } from '@dsh-mywork/evidence'
 import {
+  ATTEMPT_WAIT_RECORD_SCHEMA_NAME,
   ATTEMPT_WORKTREE_SCHEMA_NAME,
   CLAIM_SAGA_MIGRATIONS,
   DEFAULT_STALL_AFTER_MS,
   INTEGRATION_SCHEMA_NAME,
   REVIEW_CLAIM_ALLOCATION_KEY,
   REVIEW_CLAIM_SCHEMA_NAME,
+  TASK_STOP_INTENT_SCHEMA_NAME,
+  createAttemptWaitRecordMigration,
+  createAttemptWaitStore,
   createAttemptWorktreeMigration,
   createClaimSaga,
   createIntegrationMigration,
@@ -82,6 +94,8 @@ import {
   createReviewClaimMigration,
   createReviewQueue,
   createStallEscalator,
+  createTaskStopIntentMigration,
+  createTaskStopIntentStore,
   createWorker,
   detectStalls,
   readAttempt,
@@ -89,6 +103,7 @@ import {
   liveStallAttempts,
   stallEscalationRequest,
   type AttemptContextPort,
+  type AttemptWaitStore,
   type ClaimSaga,
   type ClaimSagaDeps,
   type IntegrationApprovalPort,
@@ -99,6 +114,7 @@ import {
   type ReviewQueue,
   type StallEscalationOutcome,
   type StallEscalator,
+  type TaskStopIntentStore,
   type Worker,
 } from '@dsh-mywork/execution'
 import {
@@ -199,6 +215,7 @@ import {
 } from './integration.ts'
 import { createIntegrationApproval } from './integration-approval.ts'
 import { createIntegrationAttention } from './integration-attention.ts'
+import { createReviewEscalation, type ReviewEscalationPort } from './review-escalation.ts'
 import {
   createIntegrationContinuation,
   type IntegrationContinuation,
@@ -234,7 +251,10 @@ import {
 } from './model-request.ts'
 import {
   REVIEW_RUN_ALLOCATION_KEY,
+  REVIEW_RUN_ESCALATION_ALLOCATION_KEY,
+  REVIEW_RUN_ESCALATION_SCHEMA_NAME,
   REVIEW_RUN_SCHEMA_NAME,
+  createReviewRunEscalationMigration,
   createReviewRunMigration,
   createReviewRunner,
   type ReviewRunBook,
@@ -242,6 +262,31 @@ import {
   type ReviewRunRecord,
   type ReviewRunStats,
 } from './review-run.ts'
+import { createOperatorCommands, type OperatorAvailability, type OperatorCommands } from './operator-commands.ts'
+import {
+  createIntegrationResume,
+  type IntegrationResumeCommand,
+  type IntegrationResumeOutcome,
+  type IntegrationResumeRecord,
+  type IntegrationResumeStats,
+  type IntegrationResumeSurface,
+} from './integration-resume.ts'
+import {
+  createDecisionDeliveryPass,
+  type DecisionDeliveryPass,
+  type DecisionDeliverySurface,
+  type DecisionDeliveryReads,
+} from './decision-delivery.ts'
+import { createHumanWait, createWaitContinuation, type HumanWaitPass, type HumanWaitSurface } from './human-wait.ts'
+import { createAttentionCommands, type AttentionCommands } from './attention-commands.ts'
+import { attentionFactsOf, createAttentionReader } from './board-attention.ts'
+import { createHumanDecisionStore } from './human-decision-store.ts'
+import { INTEGRATION_CANCEL_SCHEMA_NAME, createIntegrationCancelledMigration } from './integration-cancel-schema.ts'
+import {
+  DECISION_DELIVERY_ALLOCATION_KEY,
+  DECISION_DELIVERY_SCHEMA_NAME,
+  createDecisionDeliveryMigration,
+} from './decision-delivery-schema.ts'
 import type { AttemptRunSessionBook } from './attempt-run.ts'
 import { createAttemptContextResolver, type AttemptContextResolver } from './attempt-context-resolver.ts'
 import {
@@ -433,6 +478,42 @@ const ALLOCATED_MIGRATIONS: readonly {
     key: REVIEW_RUN_ALLOCATION_KEY,
     journalName: REVIEW_RUN_SCHEMA_NAME,
     create: (version: number) => createReviewRunMigration(version),
+  }),
+  // The durable escalation acknowledgement of a review run (T05-D2b review fix):
+  // the book's sweep retires a row only after its attention/decision is recorded,
+  // and rotates a retried row behind the untouched ones, so a bounded window can
+  // never starve a terminal failure out of a human's inbox.
+  Object.freeze({
+    key: REVIEW_RUN_ESCALATION_ALLOCATION_KEY,
+    journalName: REVIEW_RUN_ESCALATION_SCHEMA_NAME,
+    create: (version: number) => createReviewRunEscalationMigration(version),
+  }),
+  // The durable wait record of one attempt that yielded to a person (T08-C).
+  // Appended after review-run in this build's frozen order, so a database the
+  // previous build numbered keeps every version it recorded.
+  Object.freeze({
+    key: ATTEMPT_WAIT_RECORD_SCHEMA_NAME,
+    journalName: ATTEMPT_WAIT_RECORD_SCHEMA_NAME,
+    create: (version: number) => createAttemptWaitRecordMigration(version),
+  }),
+  // The per-task admission close of a stop-and-cancel (T08-B).
+  Object.freeze({
+    key: TASK_STOP_INTENT_SCHEMA_NAME,
+    journalName: TASK_STOP_INTENT_SCHEMA_NAME,
+    create: (version: number) => createTaskStopIntentMigration(version),
+  }),
+  // The rebuild that makes an integration terminally `cancelled` (T08-B).
+  Object.freeze({
+    key: INTEGRATION_CANCEL_SCHEMA_NAME,
+    journalName: INTEGRATION_CANCEL_SCHEMA_NAME,
+    create: (version: number) => createIntegrationCancelledMigration(version),
+  }),
+  // One delivery per answered decision revision whose attempt is still live
+  // (T08-D). Newest, so last.
+  Object.freeze({
+    key: DECISION_DELIVERY_ALLOCATION_KEY,
+    journalName: DECISION_DELIVERY_SCHEMA_NAME,
+    create: (version: number) => createDecisionDeliveryMigration(version),
   }),
 ])
 
@@ -716,6 +797,13 @@ export interface MyWorkApplicationOptions {
    * without it a review admission stays unrouted, as before.
    */
   readonly reviewRun?: ReviewRunOptions
+  /**
+   * T08-D: the agent runtime the decision-answer delivery pass drives, resolved
+   * per call. The plugin supplies the same live runtime proxy the attempt port
+   * runs on; absent means an answered decision whose attempt is still live is
+   * deferred (never failed), because a delivery needs a Host to admit it.
+   */
+  readonly agentRuntime?: () => AgentRuntimePort | undefined
 }
 
 /** What the autonomous reviewer needs from the deployment. */
@@ -726,6 +814,18 @@ export interface ReviewRunOptions {
   readonly runs: (sessions: AttemptRunSessionBook) => AttemptRunPort
   /** Bind a reviewer session to its run in the request book (§30). */
   readonly requests: { registerReview(sessionId: SessionId, runId: string): void }
+}
+
+/** The application's resume-integration surface (`T08-E`). */
+export interface IntegrationResumeOperations {
+  /** True while this controller leads and the recovery pass is composed. */
+  composed(): boolean
+  /** Continue (or begin) the recovery of one settled integration. */
+  resumeIntegration(command: IntegrationResumeCommand): Promise<Result<IntegrationResumeOutcome>>
+  /** The retained call records, oldest first. */
+  entries(): readonly IntegrationResumeRecord[]
+  /** Bounded counters over every call this composition made. */
+  stats(): IntegrationResumeStats | undefined
 }
 
 /**
@@ -978,6 +1078,24 @@ export interface MyWorkApplication {
   readonly declarations: TeamDeclarationWriter | undefined
   /** Durable owner decisions (T07-C), resolved against the current leadership per call. */
   readonly humanDecisions: HumanDecisionCommands
+  /** Operator resolve-attention commands (T08-A1); `available()` is what the snapshot's `commands` publishes. */
+  readonly attention: AttentionCommands
+  /** MyWork-side attention facts for the board projection (T08-A2): trigger + capability per attention card. */
+  readonly attentionFacts: (tasks: readonly Task[]) => ReadonlyMap<TaskId, BoardTaskFacts>
+  /** `task.stop-and-cancel`, the operator command over this task's work and admission (`T08-B`). */
+  readonly operator: OperatorCommands
+  /** The evidence-bound recovery of an integration from `needs-attention` (`T08-E`). */
+  readonly integrationResume: IntegrationResumeOperations
+  /** The delivery state of an answered decision, read through the same rows the pass drives (`T08-D`). */
+  readonly decisionDeliveries: DecisionDeliveryReads
+  /**
+   * T08-C: the waiting-human lifecycle the safety tick drives — lease renewal,
+   * expiry settlement, and the delivery pass's own continuation action.
+   */
+  readonly humanWait: {
+    reconcile(meta: OperationMeta, expired?: readonly HumanDecision[]): Promise<HumanWaitPass>
+    deliver(meta: OperationMeta): Promise<DecisionDeliveryPass>
+  }
   /**
    * The configuration layer writer (T05-A): the one way the documents the §6.3
    * resolver overlays are written. `undefined` while this controller does not
@@ -1342,28 +1460,85 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   let integrationContinuation: IntegrationContinuation | undefined
   /** The continuation of the last composition, whose counters outlive its teardown. */
   let retiredIntegrationContinuation: IntegrationContinuation | undefined
+  /** T08-E: the evidence-bound recovery of an integration settled in `needs-attention`. */
+  let integrationResume: IntegrationResumeSurface | undefined
+  /** T08-B: the operator stop-and-cancel surface. */
+  let operator: OperatorCommands | undefined
+  /** T08-D: the pass that delivers an answered decision to its live session. */
+  let deliveryPass: DecisionDeliverySurface | undefined
+  /** T08-B: durable stop intents, read by the claim saga's admission gate. */
+  let stopIntents: TaskStopIntentStore | undefined
+  /** T08-C: durable human waits of attempts that yielded. */
+  let waitStore: AttemptWaitStore | undefined
   let teamState: TeamStateStore | undefined
+  /**
+   * The head a head-bound decision is asked about, read from the attempt's own
+   * checkout or, for a deployment-rooted decision, the declared workspace root.
+   *
+   * Shared by the owner decision commands and by the delivery pass, so the
+   * "answer speaks about the head it saw" rule has exactly one implementation.
+   */
+  const readDecisionHead = async (decision: HumanDecision): Promise<string | undefined> => {
+    const store = controller
+    if (store === undefined || options.gateHeadReader === undefined) return undefined
+    const attemptId = decision.bindings.attemptId
+    let path: string | undefined
+    if (attemptId !== undefined) {
+      path = store.transaction(tx => {
+        const attempt = readAttempt(tx, attemptId)
+        if (attempt === undefined) return undefined
+        if (attempt.taskId !== decision.bindings.taskId || attempt.workspaceId !== decision.workspaceId) return undefined
+        return readAttemptWorktree(tx, attemptId)?.path
+      })
+    } else {
+      path = teamState?.workspaces().find(workspace => workspace.workspaceId === decision.workspaceId)?.root
+    }
+    return path === undefined ? undefined : options.gateHeadReader(path)
+  }
   const humanDecisions = createHumanDecisionCommands({
     store: () => controller,
     currentEpoch: () => runtime?.lifecycle.holdsLease() === true ? runtime.info().epoch : undefined,
     clock,
-    readHead: async decision => {
-      const store = controller
-      if (store === undefined || options.gateHeadReader === undefined) return undefined
-      const attemptId = decision.bindings.attemptId
-      let path: string | undefined
-      if (attemptId !== undefined) {
-        path = store.transaction(tx => {
-          const attempt = readAttempt(tx, attemptId)
-          if (attempt?.taskId !== decision.bindings.taskId || attempt.workspaceId !== decision.workspaceId) return undefined
-          return readAttemptWorktree(tx, attemptId)?.path
-        })
-      } else {
-        path = teamState?.workspaces().find(workspace => workspace.workspaceId === decision.workspaceId)?.root
-      }
-      return path === undefined ? undefined : options.gateHeadReader(path)
-    },
+    readHead: readDecisionHead,
   })
+  /**
+   * The decision store the board's attention reader reads the latest decision
+   * through (T08-A2), rebuilt per call over the currently open store.
+   */
+  const attentionDecisionStore = () =>
+    controller === undefined
+      ? undefined
+      : createHumanDecisionStore({
+          store: controller,
+          clock,
+          currentEpoch: () => runtime?.lifecycle.holdsLease() === true ? runtime.info().epoch : undefined,
+        })
+  /** The board's attention facts (T08-A2). */
+  const attentionReader = createAttentionReader({
+    queue: () => reviewQueue,
+    integration: () => integration,
+    decisions: attentionDecisionStore,
+  })
+  const attentionFactsFor = attentionFactsOf(
+    attentionReader,
+    () => runtime?.lifecycle.holdsLease() === true ? runtime.info().epoch : undefined,
+  )
+  /** `task.resolve-attention`, the operator command over a `needs-attention` card (T08-A1). */
+  const attention = createAttentionCommands({
+    store: () => controller,
+    graph: () => graph,
+    currentEpoch: () => runtime?.lifecycle.holdsLease() === true ? runtime.info().epoch : undefined,
+    clock,
+    decisions: humanDecisions,
+    queue: () => reviewQueue,
+    attention: task => attentionReader.read(task),
+  })
+  /**
+   * The human-wait surface of T08-C is composed where the wait store and the
+   * launch exist; until then `reconcile` is a no-op, so a deployment that
+   * composes no wait never fails a tick over it.
+   */
+  let humanWait: HumanWaitSurface | undefined
   let instanceBindings: InstanceBindingStore | undefined
   let declarations: TeamDeclarationWriter | undefined
   let configLayers: ConfigLayerWriter | undefined
@@ -1526,6 +1701,13 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
         worker: () => worker,
         store: () => controller,
         graph,
+        // T08-B/C: the owner stop of a live attempt, and the durable waits a
+        // resumed launch continues. Both are resolvers, so a deployment without
+        // them keeps the pre-T08 launch behaviour exactly.
+        ...(options.attemptRun === undefined
+          ? {}
+          : { stopOwner: (request, meta) => options.attemptRun!.stop(request, meta) }),
+        waits: () => waitStore,
         agents: declaredAgents,
         // §19: the checkout the saga cuts every worktree from. The precheck
         // claims a decision only for a workspace rooted in it.
@@ -1650,6 +1832,23 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     options.integrationAttention ?? productionIntegrationAttention
   const integrationApprovalPort: IntegrationApprovalPort | undefined =
     options.integrationApproval ?? productionIntegrationApproval
+  /**
+   * T05-D2b: the carrier a failed or escalated review leaves its durable attention
+   * through.
+   *
+   * Built once per composition over the same resolvers as the integration pair: it
+   * holds no state of its own — the store exists only while `start()` keeps it open,
+   * and a later leadership opens another — so a captured instance would be a stale
+   * handle. It reads the current store per call and is fenced by the same lease epoch
+   * the decision commands are, which is why nothing here needs clearing on teardown:
+   * a stopped controller resolves no store and holds no lease, so the carrier cannot
+   * write.
+   */
+  const reviewEscalation: ReviewEscalationPort = createReviewEscalation({
+    store: () => controller,
+    clock,
+    currentEpoch: integrationGateEpoch,
+  })
   const composedInstanceSource: InstanceSchedulerSource | undefined = options.agentLiveness === undefined
     ? undefined
     : createInstanceSchedulerSource({
@@ -1681,30 +1880,41 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
       return attempt?.operationId.startsWith(REJECT_OPERATION_PREFIX) ? attempt.agentId : undefined
     },
     reservations: (agents, instances) => {
-      const active = new Set(attemptLaunch?.activeAttemptIds() ?? [])
-      if (active.size === 0) return []
       if (saga === undefined || instanceBindings === undefined) {
         throw new ControllerRuntimeError('state-unavailable', 'dsh-mywork: executing attempts have no capacity source')
       }
+      // T08-C (MASTER D-24): capacity is derived from the durable attempt rows,
+      // never from the in-memory launches — an empty launch set after a restart
+      // must not read as "nothing runs". A waiting-human attempt charges one
+      // active attempt and no pool slot, which is the §7.4 table.
+      const chargeable = new Set<AttemptState>(['leased', 'starting', 'running', 'waiting-human', 'settling'])
       const chargedInstances = new Set(instances
         .filter(instance => RESOURCE_STATE_CHARGES[instance.resource].poolSlot)
         .map(instance => instance.instanceId))
       const chargedAttempts = new Set(instanceBindings.openBindings()
         .filter(binding => chargedInstances.has(binding.instanceId))
         .map(binding => binding.attemptId))
-      return saga.liveAttempts().filter(attempt => active.has(attempt.id) && !chargedAttempts.has(attempt.id)).map(attempt => {
-        const agent = agents.find(candidate => candidate.identity.id === attempt.agentId)
-        if (agent === undefined) {
-          throw new ControllerRuntimeError('state-unavailable', `dsh-mywork: executing attempt "${attempt.id}" has no declared identity`)
-        }
-        return {
-          attemptId: attempt.id,
-          agentId: attempt.agentId,
-          pool: agent.blueprint.pool,
-          roleId: agent.identity.roleId,
-          workspaceId: attempt.workspaceId,
-        }
-      })
+      return saga.liveAttempts()
+        .filter(attempt => chargeable.has(attempt.state) && !chargedAttempts.has(attempt.id))
+        .flatMap(attempt => {
+          const agent = agents.find(candidate => candidate.identity.id === attempt.agentId)
+          // A durable attempt row can exist before the scheduler projection sees a
+          // declared identity for it (the claim writes the row, the launch binds the
+          // session). Such an attempt is not a capacity reservation yet — the
+          // admission that would run it is refused for the missing identity by the
+          // scheduler itself — so it is skipped here rather than failing the whole
+          // tick. Started work always has a declared identity, and that one is
+          // counted (and refuses a missing pool by throwing).
+          if (agent === undefined) return []
+          return [{
+            attemptId: attempt.id,
+            agentId: attempt.agentId,
+            pool: agent.blueprint.pool,
+            roleId: agent.identity.roleId,
+            workspaceId: attempt.workspaceId,
+            resource: attempt.state === 'waiting-human' ? 'waiting-human' as const : 'model-active' as const,
+          }]
+        })
     },
   })
 
@@ -1945,7 +2155,13 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     reconcile: async () => {
       await arming?.safety.reconcile()
       await detectStallPass()
-      humanDecisions.expire(defineOperationMeta({ operationId: 'human-decisions:expire', correlationId: 'human-decisions' }))
+      // T08-C: the expired gate a human did not answer is what the wait surface
+      // settles into `timed-out` + needs-attention, so its outcome is kept rather
+      // than discarded: the expiry sweep and the wait lifecycle are one decision.
+      const expired = humanDecisions.expire(
+        defineOperationMeta({ operationId: 'human-decisions:expire', correlationId: 'human-decisions' }),
+      )
+      const expiredDecisions = expired.ok ? expired.value : undefined
       // T05-D1: the same tick retries the review runs a passing cause stopped — a
       // verdict whose ruling was refused, a run that never reached its session.
       // Tracked rather than awaited: an adopted session may still be thinking, and
@@ -1962,6 +2178,33 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
       const openContinuation = integrationContinuation
       if (openContinuation !== undefined && runtime !== undefined) {
         runtime.trackWork(openContinuation.reconcile({ admitting: runtime.admitting }))
+      }
+      // T08-B: the same tick finishes the stop intents a crash or a bounded wait
+      // left open. It runs after the continuations because a stop must see the
+      // integration ledger state the continuation may have just advanced.
+      const openOperator = operator
+      if (openOperator !== undefined && runtime !== undefined) {
+        runtime.trackWork(openOperator.reconcile(defineOperationMeta({
+          operationId: 'operator:reconcile',
+          correlationId: 'operator',
+        })))
+      }
+      // T08-D: and the answers a human gave whose sessions still owe a prompt. It
+      // runs last: an answer expired in this tick has no delivery to make, and an
+      // attempt stopped in this tick has no session to deliver to.
+      const openDelivery = deliveryPass
+      if (openDelivery !== undefined && runtime !== undefined) {
+        runtime.trackWork(openDelivery.reconcile({ admitting: runtime.admitting }))
+      }
+      // T08-C: the durable human waits — renew/adopt the lease of a waiting
+      // attempt and expire the ones whose gate deadline passed. The surface is
+      // composed where the wait store and the launch exist.
+      const openWait = humanWait
+      if (openWait !== undefined && runtime !== undefined) {
+        runtime.trackWork(openWait.reconcile(defineOperationMeta({
+          operationId: 'human-wait:reconcile',
+          correlationId: 'human-wait',
+        }), expiredDecisions))
       }
     },
   }
@@ -2168,6 +2411,12 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     retiredReviewRunner = reviewRunner ?? retiredReviewRunner
     reviewRunner = undefined
     integration = undefined
+    integrationResume = undefined
+    operator = undefined
+    deliveryPass = undefined
+    stopIntents = undefined
+    waitStore = undefined
+    humanWait = undefined
     // The continuation drives the composition this call is forgetting, so it is
     // dropped with it; its counters survive as the evidence of what it did, like
     // the review runner's records above.
@@ -2316,6 +2565,110 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     admissionJournal,
     admissionRouting,
     humanDecisions,
+    attention,
+    attentionFacts: attentionFactsFor,
+    /**
+     * T08-B: the operator's stop command. A stable façade over the per-leadership
+     * composition: after a stop it answers `available() === false` with the reason
+     * instead of disappearing, and the retained records of the last composition
+     * remain readable through the engine that made them.
+     */
+    operator: Object.freeze({
+      async stopAndCancel(
+        input: { readonly request: TaskStopAndCancelRequest; readonly actor: DecisionActor },
+        meta: OperationMeta,
+      ): Promise<Result<TaskStopAndCancelResult>> {
+        const current = operator
+        if (current === undefined) {
+          return fail(new MyWorkError('ADAPTER_UNAVAILABLE', 'dsh-mywork: the operator surface is not composed', {
+            details: Object.freeze({ missing: Object.freeze(['operator']) }),
+          }), meta)
+        }
+        return await current.stopAndCancel(input, meta)
+      },
+      available: (): OperatorAvailability =>
+        operator?.available() ?? Object.freeze({ available: false, reason: 'not-composed' }),
+      async reconcile(meta: OperationMeta) {
+        const current = operator
+        return current === undefined
+          ? Object.freeze({ considered: 0, settled: 0, escalated: 0, pending: 0 })
+          : await current.reconcile(meta)
+      },
+    }),
+    /** T08-E: the recovery of an integration settled in `needs-attention`. */
+    integrationResume: Object.freeze({
+      composed: () => integrationResume !== undefined && integration !== undefined,
+      async resumeIntegration(command: IntegrationResumeCommand): Promise<Result<IntegrationResumeOutcome>> {
+        const current = integrationResume
+        if (current === undefined) {
+          return fail(new MyWorkError('ADAPTER_UNAVAILABLE', 'dsh-mywork: the integration resume surface is not composed', {
+            details: Object.freeze({ missing: Object.freeze(['integration']) }),
+          }), command?.meta ?? defineOperationMeta({ operationId: 'integration-resume:refused', correlationId: 'integration-resume' }))
+        }
+        return await current.resumeIntegration(command)
+      },
+      entries: (): readonly IntegrationResumeRecord[] => integrationResume?.entries() ?? Object.freeze([]),
+      stats: (): IntegrationResumeStats | undefined => integrationResume?.stats(),
+    }),
+    /** T08-D: the delivery state of an answered decision. */
+    decisionDeliveries: Object.freeze({
+      ofDecision(decisionId: string, meta: OperationMeta) {
+        const current = deliveryPass
+        return current === undefined
+          ? fail(new MyWorkError('ADAPTER_UNAVAILABLE', 'dsh-mywork: the delivery pass is not composed', {
+              details: Object.freeze({ missing: Object.freeze(['delivery']) }),
+            }), meta)
+          : current.reads.ofDecision(decisionId, meta)
+      },
+      ofTask(taskId: TaskId, meta: OperationMeta) {
+        const current = deliveryPass
+        return current === undefined
+          ? fail(new MyWorkError('ADAPTER_UNAVAILABLE', 'dsh-mywork: the delivery pass is not composed', {
+              details: Object.freeze({ missing: Object.freeze(['delivery']) }),
+            }), meta)
+          : current.reads.ofTask(taskId, meta)
+      },
+    }),
+    /**
+     * T08-C: the waiting-human lifecycle. The façade keeps the surface stable
+     * across leadership: before composition it answers an empty pass, after a
+     * teardown it answers an empty pass again rather than disappearing.
+     */
+    humanWait: Object.freeze({
+      async reconcile(meta: OperationMeta, expired?: readonly HumanDecision[]): Promise<HumanWaitPass> {
+        const current = humanWait
+        return current === undefined
+          ? Object.freeze({
+              at: clock.now(),
+              renewed: 0,
+              adopted: 0,
+              closed: 0,
+              settled: 0,
+              escalated: 0,
+              records: Object.freeze([]),
+            }) as HumanWaitPass
+          : await current.reconcile(meta, expired)
+      },
+      async deliver(meta: OperationMeta): Promise<DecisionDeliveryPass> {
+        const current = humanWait
+        return current === undefined
+          ? Object.freeze({
+              at: clock.now(),
+              admitting: false,
+              recovered: 0,
+              claimed: 0,
+              probed: 0,
+              accepted: 0,
+              queued: 0,
+              delivered: 0,
+              unknown: 0,
+              failed: 0,
+              deferred: 0,
+              records: Object.freeze([]),
+            }) as DecisionDeliveryPass
+          : await current.deliver(meta)
+      },
+    }),
     attempts: Object.freeze({
       composed: attemptsComposed,
       missing: missingAttemptSeams,
@@ -2503,8 +2856,16 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
               artifacts = createArtifactStore(controller, clock)
               audit = createAuditLog(controller)
               planner = createPlanner({ store: controller, graph, clock })
+              // T08-B/C: the durable stores of a human stop and a human wait. They
+              // exist exactly while this controller leads, like every store the
+              // composition opens; the surfaces above resolve them per call.
+              stopIntents = createTaskStopIntentStore({ store: controller, clock })
+              waitStore = createAttemptWaitStore({ store: controller, clock })
               saga = createClaimSaga({
                 store: controller,
+                // T08-B: the claim reads the open stop intent of the task before it
+                // inserts one, so a task an operator is stopping admits no attempt.
+                stopIntents,
                 // `R-76`: the binding write goes through the wrapper, not the raw
                 // proxy, so a backend without the optional operation is refused by
                 // name instead of by a generic adapter failure.
@@ -2561,6 +2922,12 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                   // durable registration, exactly as before the fix.
                   ...(options.gateHeadReader === undefined ? {} : { readHead: options.gateHeadReader }),
                   evidence: artifacts,
+                  // T08-C: the wait store the worker persists a yielded turn into,
+                  // and the decision reader it takes the wait's deadline from.
+                  // Without them a yield is refused (the attempt is not settled),
+                  // which is why the production worker must be composed with both.
+                  waits: () => waitStore,
+                  readDecision: decisionId => attentionDecisionStore()?.getDecision(decisionId),
                   clock,
                 })
               }
@@ -2626,6 +2993,10 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                     store: () => controller,
                     queue: () => reviewQueue,
                     launch: () => reviewLaunch,
+                    // T05-D2b: the durable attention/decision carrier a failed or
+                    // escalated review leaves its evidence through. Production always
+                    // composes it; the runner keeps the pre-D2b behaviour without one.
+                    escalation: reviewEscalation,
                     book: reviewRun.book,
                     runs: reviewRun.runs,
                     requests: reviewRun.requests,
@@ -2701,6 +3072,87 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                     controllerEpoch: integrationGateEpoch,
                     ...(diagnostics ? { diagnostics: true } : {}),
                   })
+              // T08-E: the evidence-bound recovery of an integration the deployment
+              // settled in `needs-attention`. It needs the same coupling the
+              // integrator does (isolation, ledger, gate pair) plus the integrator's
+              // own recovery verb; absent those, the application refuses the command
+              // as a surface that was never composed.
+              integrationResume = integration === undefined
+                || integrationApprovalPort === undefined
+                || seamIsolation === undefined
+                ? undefined
+                : createIntegrationResume({
+                    store: () => controller,
+                    graph,
+                    git: () => seamIsolation.git,
+                    worktrees: seamIsolation.worktrees,
+                    checkout: seamIsolation.repository,
+                    approval: integrationApprovalPort,
+                    resume: { resumeIntegration: command => integration!.resumeIntegration(command) },
+                    clock,
+                    currentEpoch: integrationGateEpoch,
+                  })
+              // T08-B: the operator's stop-and-cancel surface. Every seam is a
+              // resolver, so a deployment that composes no saga or no run port
+              // answers `available() === false` with the concrete reason instead of
+              // pretending the command exists.
+              operator = createOperatorCommands({
+                store: () => controller,
+                graph: () => graph,
+                currentEpoch: integrationGateEpoch,
+                saga: () => saga,
+                stops: () => stopIntents,
+                runs: () => options.attemptRun,
+                queue: () => reviewQueue,
+                decisions: () => humanDecisions,
+                integration: () => integration,
+                git: () => seamIsolation?.git,
+                liveness: () => options.agentLiveness,
+                checkout: () => seamIsolation?.repository,
+                launch: () => attemptLaunch,
+                clock,
+                ...(diagnostics ? { diagnostics: true } : {}),
+              })
+              // T08-D: the pass that delivers an answered decision to the session
+              // that owed it. Its wait-continuation seam is composed below (T08-C),
+              // so a delivered answer resumes a waiting attempt; its capacity seam
+              // stays absent until a deployment implements
+              // `DecisionDeliveryCapacityPort`, and a waiting delivery then defers,
+              // never fails, because a human's answer is not lost by a missing seam.
+              deliveryPass = createDecisionDeliveryPass({
+                store: () => controller,
+                runtime: () => options.agentRuntime?.(),
+                graph,
+                readHead: readDecisionHead,
+                clock,
+                currentEpoch: integrationGateEpoch,
+                // T08-C: the one continuation action a `waiting-human` answer
+                // needs — resume the attempt, then start its observer, in that
+                // order. A delivery pass without this seam defers a waiting
+                // delivery instead of failing it.
+                waitContinuation: createWaitContinuation({
+                  store: () => controller,
+                  waits: () => waitStore,
+                  decisions: () => attentionDecisionStore(),
+                  launch: () => attemptLaunch,
+                  clock,
+                  trackWork: work => runtime?.trackWork(work),
+                }),
+                ...(diagnostics ? { diagnostics: true } : {}),
+              })
+              // T08-C: the waiting-human lifecycle. Renew/adopt durable waits, and
+              // settle the gates whose deadline passed into `timed-out` + the
+              // catalogue's existing deadline reason.
+              humanWait = createHumanWait({
+                store: () => controller,
+                waits: () => waitStore,
+                saga: () => saga,
+                graph: () => graph,
+                controllerEpoch: integrationGateEpoch,
+                clock,
+                deliveryPass: () => deliveryPass,
+                decisions: () => attentionDecisionStore(),
+              })
               // The team state the scheduler projection reads workspaces and
               // identities from. Its tables were created by the allocated
               // `team-state` migration when this database opened, so the store
@@ -2813,7 +3265,10 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
 
         const info = await runtime.activate()
         if (info.phase === 'active') {
-          humanDecisions.expire(defineOperationMeta({ operationId: 'human-decisions:expire', correlationId: 'human-decisions' }))
+          const expired = humanDecisions.expire(
+            defineOperationMeta({ operationId: 'human-decisions:expire', correlationId: 'human-decisions' }),
+          )
+          const expiredDecisions = expired.ok ? expired.value : undefined
           scheduler = createScheduler({ state, admit, clock, safety: safetyForward })
           up.set('planner', subsystem('planner', () => undefined))
           up.set('execution', subsystem('execution', () => undefined))
@@ -2856,6 +3311,27 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
           const openContinuation = integrationContinuation
           if (openContinuation !== undefined) {
             runtime.trackWork(openContinuation.reconcile({ admitting: runtime.admitting }))
+          }
+          // T08-B/C/D: the operator stop recovery, the human waits and the
+          // decision-answer deliveries a previous process left open are picked up
+          // by the same tracked activation passes.
+          const openOperator = operator
+          if (openOperator !== undefined) {
+            runtime.trackWork(openOperator.reconcile(defineOperationMeta({
+              operationId: 'operator:reconcile:activation',
+              correlationId: 'operator',
+            })))
+          }
+          const openWait = humanWait
+          if (openWait !== undefined) {
+            runtime.trackWork(openWait.reconcile(defineOperationMeta({
+              operationId: 'human-wait:reconcile:activation',
+              correlationId: 'human-wait',
+            }), expiredDecisions))
+          }
+          const openDelivery = deliveryPass
+          if (openDelivery !== undefined) {
+            runtime.trackWork(openDelivery.reconcile({ admitting: runtime.admitting }))
           }
         }
       } catch (error) {
@@ -2930,6 +3406,19 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
       const openContinuation = integrationContinuation
       if (openContinuation !== undefined && runtime.admitting) {
         runtime.trackWork(openContinuation.reconcile({ admitting: true }))
+      }
+      // T08: a hold deferred the stop recovery and the deliveries too; one pass
+      // now is the tick that would otherwise have done it.
+      const openOperator = operator
+      if (openOperator !== undefined && runtime.admitting) {
+        runtime.trackWork(openOperator.reconcile(defineOperationMeta({
+          operationId: 'operator:reconcile:resume',
+          correlationId: 'operator',
+        })))
+      }
+      const openDelivery = deliveryPass
+      if (openDelivery !== undefined && runtime.admitting) {
+        runtime.trackWork(openDelivery.reconcile({ admitting: true }))
       }
       return info
     },
