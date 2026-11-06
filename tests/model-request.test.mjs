@@ -87,13 +87,16 @@ const rows = store => store.read(reader => reader.all(
   'SELECT request_key, state, reserved_tokens, retried_calls, input_tokens, output_tokens, owner_session_id FROM model_request ORDER BY request_key',
 ))
 
-test('the request book is an allocated migration, and the application lists it last', () => {
+test('the request book is an allocated migration, and the application lists it before the later T05/T08 books', () => {
   assert.throws(() => controller.createModelRequestMigration(0), TypeError)
   const migration = controller.createModelRequestMigration(7)
   assert.equal(migration.name, controller.MODEL_REQUEST_SCHEMA_NAME)
   let next = controller.MYWORK_DATABASE_MIGRATIONS.at(-1).version
   const schema = controller.myworkDatabaseMigrations({ allocate: () => (next += 1) })
-  assert.deepEqual(schema.slice(-3).map(migration => migration.name), ['model-request', 'model-request-events', 'review-run'])
+  assert.deepEqual(schema.slice(-8).map(migration => migration.name), [
+    'model-request', 'model-request-events', 'review-run', 'review-run-escalation',
+    'attempt-wait-record', 'task-stop-intent', 'integration-cancelled', 'decision-delivery',
+  ])
   assert.throws(() => controller.createModelRequestEventsMigration(-1), TypeError)
 })
 

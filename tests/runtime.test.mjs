@@ -370,6 +370,8 @@ test('the §39 agent-runtime suite covers create, resume, stop, status, late eve
       'late event',
       'cancellation',
       'process restart',
+      'delivery',
+      'delivery observation',
     ],
   )
   assert.deepEqual(report.missing, [], 'the runtime card must close the §39 gap it was written for')
@@ -385,6 +387,10 @@ test('a runtime that breaks the port contract fails the checks that cover it', a
     status: (handle, options) => runtime.status(handle, options),
     stop: (handle, options) => runtime.stop(handle, options),
     events: async () => ({ events: [], cursor: 0, hasMore: false }),
+    // Delivery is delegated, so the two delivery checks pass and the failed set
+    // below stays exactly the §39 operations this fake breaks on purpose.
+    deliver: (handle, text, options) => runtime.deliver(handle, text, options),
+    observe: (handle, options) => runtime.observe(handle, options),
   }
   const report = await adapterSdk.runConformance({
     kind: 'agent-runtime',

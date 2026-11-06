@@ -116,9 +116,31 @@ test('B-29: ru and en dictionaries carry the same closed key set, none empty', (
   }
   for (const lane of lanes.BOARD_LANES) assert.ok(`lane.${lane}` in en, `lane ${lane} is named`)
   for (const reason of contracts.NEEDS_ATTENTION_REASONS) assert.ok(`attention.${reason}` in en, `trigger ${reason} is named`)
+  // T08-F2: the resolve vocabulary is typed records, so every action, evidence
+  // token and refusal discriminant the contract publishes has words in both
+  // languages.
+  for (const action of contracts.ATTENTION_ACTIONS) {
+    assert.ok(`attention.action.${action}` in en && `attention.action.${action}` in ru, `action ${action} is named`)
+  }
+  const evidence = new Set([
+    ...Object.values(contracts.ATTENTION_RESOLUTION_CATALOG).flatMap(policy => policy.actions.flatMap(entry => entry.evidence)),
+    ...contracts.ATTENTION_UNRECORDED_POLICY.actions.flatMap(entry => entry.evidence),
+    // The integration overlay adds this token at runtime, so the closed
+    // contract's eight tokens include it even though no catalog row lists it.
+    'integration-not-committed',
+  ])
+  assert.equal(evidence.size, 8, 'guard: the evidence corpus is the closed eight tokens')
+  for (const token of evidence) {
+    assert.ok(`attention.missing.${token}` in en && `attention.missing.${token}` in ru, `evidence ${token} is explained`)
+  }
+  for (const refusal of ['not-in-attention', 'reason-mismatch', 'action-not-allowed', 'evidence-missing', 'note-required', 'integration-commit-recorded', 'foreign-workspace', 'unknown-outcome', 'other']) {
+    assert.ok(`attention.refusal.${refusal}` in en && `attention.refusal.${refusal}` in ru, `refusal ${refusal} is worded`)
+  }
   const t = locales.staticTranslate('ru-RU')
   assert.equal(t('status.revision', { n: 12 }), 'Ревизия 12')
   assert.equal(locales.staticTranslate('en')('lane.active'), 'In progress')
+  assert.equal(locales.staticTranslate('ru-RU')('attention.action.abandon'), 'Отменить работу')
+  assert.equal(locales.staticTranslate('en')('attention.missing.no-live-attempt'), 'a finished attempt')
 })
 
 // --------------------------------------------------------------- feed (B-15)
@@ -450,6 +472,73 @@ test('GUI preview: inspector retains the concrete attention trigger', () => {
   const p = page({ link: 'live', now: 1, snapshot: snapshotWith([['T-1', 'needs-attention', { attention: { reason: 'attempt-stalled', originState: 'executing' } }]]) })
   p.instance.actions.toggleCard('T-1')
   assert.match(textOf(elementsWith(p.redraw(), 'data-mw-inspector')[0]), /stopped making progress/)
+})
+
+// ------------------------------------------------- T08-F2 attention facts
+
+/** A capability as the server publishes it (`ResolveAttentionCapability`). */
+const resolveCapability = (overrides = {}) => ({
+  reason: 'attempt-stalled',
+  reasonSource: 'recorded',
+  expectedRevision: 7,
+  controllerEpoch: 3,
+  actions: [
+    { action: 'retry', target: 'ready', noteRequired: false },
+    { action: 'abandon', target: 'cancelled', noteRequired: true },
+  ],
+  missing: [],
+  ...overrides,
+})
+
+/** A snapshot whose one card is in needs-attention and carries `capability`. */
+const attentionSnapshot = (capability, cardExtra = {}, overrides = {}) => snapshotWith([
+  ['T-1', 'needs-attention', {
+    attention: { reason: capability.reason, originState: 'executing' },
+    capabilities: { resolveAttention: capability },
+    ...cardExtra,
+  }],
+], { workspaceId: 'W-1', commands: ['task.resolve-attention'], ...overrides })
+
+test('T08-F2: the card shows the trigger the capability published, its provenance and the waiting badge', () => {
+  const derived = resolveCapability({
+    reason: 'human-gate-deadline-exceeded',
+    reasonSource: 'derived',
+    decisionId: 'D-1',
+  })
+  const { tree } = page({ link: 'live', now: 1, snapshot: attentionSnapshot(derived, { attention: undefined }) })
+  const flagged = elementsWith(tree, 'data-mw-attention')
+  assert.equal(flagged.length, 1, 'the card names its trigger once')
+  assert.equal(flagged[0].props['data-mw-attention'], 'human-gate-deadline-exceeded')
+  const hint = elementsWith(tree, 'data-mw-attention-derived')[0]
+  assert.equal(hint?.props['data-mw-attention-derived'], 'derived', 'an inferred trigger is marked as such')
+  assert.match(textOf(hint), /inferred from the decision.s deadline/)
+  const badge = elementsWith(tree, 'data-mw-waiting')[0]
+  assert.equal(badge?.props['data-mw-waiting'], 'decision', 'the card waits on a person, as a machine word')
+})
+
+test('T08-F2: an unrecorded trigger is shown as not recorded rather than invented', () => {
+  const cap = resolveCapability({ reason: undefined, reasonSource: 'unrecorded', actions: [{ action: 'abandon', target: 'cancelled', noteRequired: true }], missing: ['durable-reason'] })
+  const { tree } = page({ link: 'live', now: 1, snapshot: attentionSnapshot(cap, { attention: undefined }) })
+  const flagged = elementsWith(tree, 'data-mw-attention')
+  assert.equal(flagged.length, 1)
+  assert.equal(flagged[0].props['data-mw-attention'], 'unrecorded')
+  assert.match(textOf(flagged[0]), /did not record why this card needs attention/)
+})
+
+test('T08-F2: the inspector footer renders only what the card capability published', () => {
+  const cap = resolveCapability({ actions: [{ action: 'abandon', target: 'cancelled', noteRequired: true }], missing: ['no-live-attempt'] })
+  const p = page({ link: 'live', now: 1, snapshot: attentionSnapshot(cap) })
+  p.instance.actions.toggleCard('T-1')
+  const tree = p.redraw()
+  const actions = elementsWith(tree, 'data-mw-attention-action').map(node => node.props['data-mw-attention-action'])
+  assert.deepEqual(actions, ['abandon'], 'the unpublished retry has no control')
+  assert.equal(elementsWith(tree, 'data-mw-attention-missing')[0].props['data-mw-attention-missing'], 'no-live-attempt')
+  assert.match(textOf(tree), /Not available yet/)
+  // A card the server published no capability for offers no resolve control,
+  // however urgent its state looks.
+  const back = page({ link: 'live', now: 1, snapshot: snapshotWith([['T-2', 'needs-attention']], { workspaceId: 'W-1', commands: ['task.resolve-attention'] }) })
+  back.instance.actions.toggleCard('T-2')
+  assert.deepEqual(elementsWith(back.redraw(), 'data-mw-attention-action'), [], 'no capability, no action')
 })
 
 

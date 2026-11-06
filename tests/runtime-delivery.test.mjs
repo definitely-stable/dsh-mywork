@@ -126,11 +126,11 @@ function deliveryFake(options = {}) {
   let seq = 0
 
   /** Append one durable event and answer with it. */
-  function emit(sessionId, type) {
+  function emit(sessionId, type, data) {
     const session = sessions.get(sessionId)
     if (session === undefined) throw dshFailure('session/not-found', `session "${sessionId}" not found`)
     seq += 1
-    const event = { type, seq, time: seq }
+    const event = { type, seq, time: seq, ...(data === undefined ? {} : { data }) }
     session.events.push(event)
     return event
   }
@@ -198,9 +198,13 @@ function deliveryFake(options = {}) {
 
   const sessionController = {
     async inspect(sessionId) {
+      record('session.inspect', { sessionId })
+      const unreadable = options.inspectFails === true
+        || (typeof options.inspectFails === 'function' && options.inspectFails())
+      if (unreadable) throw dshFailure('gateway/internal', 'the session log is unreadable')
       const saved = sessions.get(sessionId)
       if (saved === undefined) throw dshFailure('session/not-found', 'missing session')
-      return { meta: { id: sessionId, cwd: saved.cwd, agentPreset: saved.preset }, events: [] }
+      return { meta: { id: sessionId, cwd: saved.cwd, agentPreset: saved.preset }, events: saved.events }
     },
     async resolveAgent(sessionId) {
       const agent = agentRegistry.get(sessionId)
@@ -282,6 +286,9 @@ function deliveryFake(options = {}) {
       deliveries.push(delivery)
       delivered.set(key, delivery)
       sessions.get(request.sessionId).status = 'running'
+      // The platform records the admitted message with the identity it was given;
+      // `observe` reads exactly that durable echo (`commands.ts:330-335`).
+      emit(request.sessionId, 'user/message', { source: { kind: 'user', rpcId: request.requestId } })
       emit(request.sessionId, 'turn/start')
       if (options.holdAfterDelivery === true) await heldUntilAborted(signal)
       return { accepted: true }
@@ -583,7 +590,7 @@ test('(е) a cancelled admission round-trip delivers nothing, damages nothing, a
   const log = await postedRuntime.events({ runId: 'run-posted', sessionId: postedSession })
   assert.deepEqual(
     log.events.map(event => event.type),
-    ['turn/start'],
+    ['user/message', 'turn/start'],
     'the admitted message stays in the durable log: an abort reaches the round-trip, not the record',
   )
 
@@ -608,4 +615,113 @@ test('(е) a cancelled admission round-trip delivers nothing, damages nothing, a
     'function',
     'what does exist cancels the turn; it does not take the message back',
   )
+})
+
+test('(ж) deliver observes the turn state, keeps the caller identity, and never queues a disproven steer', async () => {
+  assertScratchHome()
+  const dsh = deliveryFake({ agentStatus: 'running' })
+  const runtime = new controller.DshAgentRuntime(dsh.api)
+  const handle = await runtime.start({ runId: 'run-deliver', workspacePath: '/w', prompt: 'attempt prompt', scope: ROUTE_ONLY_SCOPE })
+
+  // The continuation identity is the caller's, and it is not the attempt's own.
+  const requestId = `${controller.ANSWER_DELIVERY_REQUEST_PREFIX}${'a'.repeat(32)}`
+  const ack = await runtime.deliver(handle, 'the human answered', { requestId })
+  assert.deepEqual(ack, { mode: 'steer', accepted: true })
+  assert.deepEqual(dsh.modes().at(-1), ['steer', 'the human answered'])
+  assert.equal(dsh.deliveries.length, 2)
+  assert.notEqual(dsh.deliveries[0].requestId, requestId, 'the continuation must not reuse the attempt prompt identity')
+  // A retry under the same identity is answered by the platform without a second delivery.
+  const repeated = await runtime.deliver(handle, 'the human answered', { requestId })
+  assert.deepEqual(repeated, { mode: 'steer', accepted: true })
+  assert.equal(dsh.of('session.prompt').length, 3, 'the repeat is asked; the platform answers it')
+  assert.equal(dsh.deliveries.length, 2, 'an identity the platform already admitted is not a second delivery')
+
+  // An idle driver queues the continuation as the next turn.
+  const idle = deliveryFake({ agentStatus: 'idle' })
+  const idleRuntime = new controller.DshAgentRuntime(idle.api)
+  const idleHandle = await idleRuntime.start({ runId: 'run-deliver-idle', workspacePath: '/w', prompt: 'attempt', scope: ROUTE_ONLY_SCOPE })
+  // The start's own prompt opened the turn; the driver is quiet again when the
+  // continuation arrives.
+  idle.sessions.get(idleHandle.sessionId).status = 'idle'
+  assert.deepEqual(await idleRuntime.deliver(idleHandle, 'queued answer', { requestId: `${requestId}-q` }), { mode: 'queue', accepted: true })
+
+  // A session no live agent serves has no open turn either: queued, conservatively.
+  const absent = deliveryFake({ noLiveAgent: true })
+  const absentRuntime = new controller.DshAgentRuntime(absent.api)
+  const absentHandle = await absentRuntime.start({ runId: 'run-deliver-absent', workspacePath: '/w', prompt: 'attempt' })
+  assert.deepEqual(await absentRuntime.deliver(absentHandle, 'queued answer', { requestId: `${requestId}-a` }), { mode: 'queue', accepted: true })
+
+  // A turn state that became unreadable after the start is refused before delivery.
+  const shifting = deliveryFake({ agentStatus: 'idle' })
+  const shiftingRuntime = new controller.DshAgentRuntime(shifting.api)
+  const shiftingHandle = await shiftingRuntime.start({ runId: 'run-deliver-shifting', workspacePath: '/w', prompt: 'attempt' })
+  shifting.sessions.get(shiftingHandle.sessionId).status = 'paused'
+  const promptsBefore = shifting.of('session.prompt').length
+  await assert.rejects(
+    shiftingRuntime.deliver(shiftingHandle, 'never delivered', { requestId: `${requestId}-s` }),
+    turnStateRefusal('before-delivery'),
+  )
+  assert.equal(shifting.of('session.prompt').length, promptsBefore, 'nothing is delivered on an unobservable turn state')
+
+  // The race: the turn closes between the observation and the steer. The refusal is
+  // typed `at-delivery` and the steer is never replayed as a queue.
+  let raceStatus = 'idle'
+  const raced = deliveryFake({ agentStatus: () => raceStatus, refuseSteer: true })
+  const racedRuntime = new controller.DshAgentRuntime(raced.api)
+  const racedHandle = await racedRuntime.start({ runId: 'run-deliver-raced', workspacePath: '/w', prompt: 'attempt' })
+  raceStatus = 'running'
+  raced.sessions.get(racedHandle.sessionId).status = 'running'
+  await assert.rejects(
+    racedRuntime.deliver(racedHandle, 'steered too late', { requestId: `${requestId}-r` }),
+    error => {
+      assert.equal(turnStateRefusal('at-delivery')(error), true)
+      assert.equal(error.details?.dshCode, 'session/steer-unavailable')
+      return true
+    },
+  )
+  assert.equal(raced.modes().filter(([, text]) => text === 'steered too late').length, 1, 'one steer was attempted')
+
+  // Caller cancellation and an absent identity are refused before the owner is touched.
+  const cancelledCalls = dsh.of('session.prompt').length
+  await assert.rejects(
+    runtime.deliver(handle, 'cancelled', { requestId: `${requestId}-c`, signal: AbortSignal.abort() }),
+    adapterErrorWith('cancelled'),
+  )
+  await assert.rejects(runtime.deliver(handle, 'no identity', { requestId: '' }), adapterErrorWith('invalid-ref'))
+  assert.equal(dsh.of('session.prompt').length, cancelledCalls, 'neither refusal reached the platform')
+})
+
+test('(з) observe reads the durable log for one identity without prompting or activating the session', async () => {
+  assertScratchHome()
+  let unreadable = false
+  const dsh = deliveryFake({ agentStatus: 'idle', inspectFails: () => unreadable })
+  const runtime = new controller.DshAgentRuntime(dsh.api)
+  const handle = await runtime.start({ runId: 'run-observe', workspacePath: '/w', prompt: 'attempt prompt' })
+  const attemptIdentity = `${controller.DSH_REQUEST_ID_PREFIX}run-observe`
+  const answerIdentity = `${controller.ANSWER_DELIVERY_REQUEST_PREFIX}${'b'.repeat(32)}`
+
+  // Before any continuation: the log is readable, the identity is provably absent,
+  // and the attempt's own prompt identity is visible.
+  const before = await runtime.observe(handle, { requestId: answerIdentity })
+  assert.equal(before.readable, true)
+  assert.equal(before.requestSeen, false)
+  assert.equal(typeof before.lastSeq, 'number')
+  assert.equal((await runtime.observe(handle, { requestId: attemptIdentity })).requestSeen, true)
+  assert.equal((await runtime.observe(handle)).requestSeen, undefined, 'no identity asked, none reported')
+
+  // Delivering makes the identity visible, and observing it never prompts.
+  await runtime.deliver(handle, 'the human answered', { requestId: answerIdentity })
+  const prompts = dsh.of('session.prompt').length
+  const after = await runtime.observe(handle, { requestId: answerIdentity })
+  assert.equal(after.requestSeen, true)
+  assert.equal(after.lastSeq >= before.lastSeq, true)
+  assert.equal(dsh.of('session.prompt').length, prompts, 'a read must not admit anything')
+
+  // An unknown session and an unreadable log answer "cannot tell", never a throw.
+  const absent = await runtime.observe({ runId: 'run-gone', sessionId: 'session-gone' })
+  assert.deepEqual(absent, { readable: false })
+  unreadable = true
+  assert.deepEqual(await runtime.observe(handle, { requestId: answerIdentity }), { readable: false })
+  unreadable = false
+  await assert.rejects(runtime.observe(handle, { signal: AbortSignal.abort() }), adapterErrorWith('cancelled'))
 })

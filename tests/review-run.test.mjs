@@ -1,5 +1,5 @@
 /**
- * T05-D1: the autonomous reviewer.
+ * T05-D1/T05-D2b: the autonomous reviewer.
  *
  * What is pinned here:
  *
@@ -8,8 +8,14 @@
  *   bound, only while the run is under way, and only once;
  * - the runner claims through the queue with the declared reviewer's grant, runs a
  *   read-only session in the attempt's checkout, and rules through the review path;
- * - no verdict, an escalation, an unreadable or oversized package, and a scope that
- *   is not read-only end in `failed` and no ruling;
+ * - no verdict, an unreadable or oversized package, and a scope that is not read-only
+ *   end in `failed` and no ruling;
+ * - T05-D2b: the reviewer's own `escalate` verdict is ruled through the review path
+ *   and raised through the escalation carrier (with its §28 gate); a crash between
+ *   the ruling and the carrier is healed by the carrier alone; a terminal failure is
+ *   escalated by the sweep with `review-failed`; a refused carrier keeps the verdict
+ *   for the next pass. Without a carrier both keep the pre-D2b behaviour
+ *   (`ESCALATION_HELD`, `failed`);
  * - the review is walked to `reviewing` before its session starts, and a checkout
  *   that moved past the reviewed head starts none;
  * - a restart restarts a run that never bound its session (the model was never
@@ -42,7 +48,7 @@ const baseMigrations = storage.canonicalMigrations([
   execution.CLAIM_SAGA_MIGRATIONS,
 ])
 
-/** A store with the review-run book and the worktree table, numbered by the allocator. */
+/** A store with the review-run book, its escalation acknowledgement, and the worktree table. */
 async function openBook(name) {
   const dir = join(workRoot, name)
   rmSync(dir, { recursive: true, force: true })
@@ -51,8 +57,13 @@ async function openBook(name) {
   let numbers
   try {
     const allocator = controller.createMigrationAllocator(registry)
-    numbers = ['attempt-worktree', controller.MODEL_REQUEST_ALLOCATION_KEY, controller.MODEL_REQUEST_EVENTS_ALLOCATION_KEY, controller.REVIEW_RUN_ALLOCATION_KEY]
-      .map(key => allocator.allocate({ key }))
+    numbers = [
+      'attempt-worktree',
+      controller.MODEL_REQUEST_ALLOCATION_KEY,
+      controller.MODEL_REQUEST_EVENTS_ALLOCATION_KEY,
+      controller.REVIEW_RUN_ALLOCATION_KEY,
+      controller.REVIEW_RUN_ESCALATION_ALLOCATION_KEY,
+    ].map(key => allocator.allocate({ key }))
   } finally {
     registry.close()
   }
@@ -65,6 +76,7 @@ async function openBook(name) {
         controller.createModelRequestMigration(numbers[1]),
         controller.createModelRequestEventsMigration(numbers[2]),
         controller.createReviewRunMigration(numbers[3]),
+        controller.createReviewRunEscalationMigration(numbers[4]),
       ],
     ]),
   })
@@ -115,6 +127,23 @@ function fakeQueue({ permission = 'read-only', state = 'queued', claim = 'ok', r
       permission,
       evidence: { reviewed: { headSha: HEAD, diffHash: 'd'.repeat(64) }, diff: ref('diff'), workerReport: ref('report'), gates: [ref('gate')] },
     }),
+    evidenceOf: () => ({
+      reviewed: { headSha: HEAD, diffHash: 'd'.repeat(64) },
+    }),
+    escalateUnresolvedReview(command) {
+      calls.push(['escalateUnresolved', command])
+      if (command.expectedReviewerId !== undefined && current.reviewerId !== command.expectedReviewerId) {
+        return { ok: false, error: { code: 'TASK_CONFLICT', message: 'the review is not this failed run`s' } }
+      }
+      current = { ...current, state: 'escalated', revision: current.revision + 1 }
+      return {
+        ok: true,
+        value: {
+          claim: current,
+          attention: { taskId: current.taskId, reason: command.reason, detail: command.detail, requestedAt: 30 },
+        },
+      }
+    },
   }
 }
 
@@ -122,6 +151,30 @@ function fakeQueue({ permission = 'read-only', state = 'queued', claim = 'ok', r
 function fakeLaunch(answer = { ok: true, value: { reason: 'ruled' } }) {
   const rulings = []
   return { rulings, rule: async request => { rulings.push(request); return answer } }
+}
+
+/**
+ * The escalation carrier double: records every raise and answers with a marker.
+ * `answer` is mutable so a test can refuse once and succeed on the next pass.
+ */
+function fakeCarrier(answer) {
+  const calls = []
+  const state = {
+    answer: answer ?? {
+      ok: true,
+      value: { attentionId: `review-attention-${'a'.repeat(32)}`, decisionId: `review-gate-${'b'.repeat(32)}` },
+    },
+  }
+  return {
+    calls,
+    set answer(value) {
+      state.answer = value
+    },
+    async raise(facts, meta) {
+      calls.push([facts, meta])
+      return state.answer
+    },
+  }
 }
 
 /**
@@ -160,6 +213,7 @@ function runnerOver(store, overrides = {}) {
     store: () => store,
     queue: () => overrides.queue,
     launch: () => overrides.launch,
+    ...(overrides.escalation === undefined ? {} : { escalation: overrides.escalation }),
     book,
     runs: overrides.runs,
     requests: { registerReview: (sessionId, runId) => registered.push([sessionId, runId]) },
@@ -182,12 +236,74 @@ function runnerOver(store, overrides = {}) {
 
 const approve = { verdict: 'approve', summary: 'The change does what the task asks.' }
 
-test('the review-run book is an allocated migration, and the application lists it last', () => {
+test('the review-run book is an allocated migration, and the application lists it before its escalation acknowledgement', () => {
   assert.throws(() => controller.createReviewRunMigration(0), TypeError)
   assert.equal(controller.createReviewRunMigration(4).name, controller.REVIEW_RUN_SCHEMA_NAME)
   let next = controller.MYWORK_DATABASE_MIGRATIONS.at(-1).version
   const schema = controller.myworkDatabaseMigrations({ allocate: () => (next += 1) })
-  assert.equal(schema.at(-1).name, 'review-run')
+  const names = schema.map(migration => migration.name)
+  // Until the composition root registers the acknowledgement migration the book is
+  // the last allocated one; once it does, the acknowledgement follows it. Both states
+  // keep the invariant this pin is about: the book is in the allocated list and its
+  // ALTER is ordered after the table it changes.
+  const bookIndex = names.indexOf(controller.REVIEW_RUN_SCHEMA_NAME)
+  assert.notEqual(bookIndex, -1, 'the book is an allocated migration')
+  const acknowledgementIndex = names.indexOf(controller.REVIEW_RUN_ESCALATION_SCHEMA_NAME)
+  assert.ok(
+    acknowledgementIndex === -1 || acknowledgementIndex > bookIndex,
+    'the escalation acknowledgement is allocated after the book it alters',
+  )
+})
+
+test('T05-D2b fix: the escalation acknowledgement is an allocated ALTER TABLE migration, not a rebuild', async () => {
+  assert.throws(() => controller.createReviewRunEscalationMigration(0), TypeError)
+  assert.equal(
+    controller.createReviewRunEscalationMigration(6).name,
+    controller.REVIEW_RUN_ESCALATION_SCHEMA_NAME,
+  )
+  const store = await openBook('escalation-migration')
+  try {
+    const columns = store.read(reader => reader.all('PRAGMA table_info(review_run)')).map(row => row.name)
+    assert.ok(columns.includes('escalated_at'), 'the durable acknowledgement column exists')
+    assert.ok(columns.includes('escalation_attempted_at'), 'the fair-rotation column exists')
+    const applied = store.read(reader => reader.all('SELECT version, name FROM schema_migrations'))
+    const bookVersion = applied.find(row => row.name === controller.REVIEW_RUN_SCHEMA_NAME)
+    const escalationVersion = applied.find(row => row.name === controller.REVIEW_RUN_ESCALATION_SCHEMA_NAME)
+    assert.ok(bookVersion !== undefined && escalationVersion !== undefined, 'both migrations are on disk')
+    assert.ok(Number(escalationVersion.version) > Number(bookVersion.version), 'the ALTER follows the CREATE')
+    const row = store.read(reader => reader.get('SELECT escalated_at, escalation_attempted_at FROM review_run LIMIT 1'))
+    assert.equal(row, undefined, 'a fresh book has no rows to acknowledge')
+  } finally {
+    store.close()
+  }
+})
+
+test('T05-D2b fix: the book acknowledges escalation durably and rotates failed attempts', async () => {
+  const store = await openBook('acknowledgement')
+  try {
+    const clock = new adapterTesting.FakeClock(1)
+    const book = controller.createReviewRunBook(() => store, clock)
+    const start = id => ({ reviewId: id, taskId: 'task-1', attemptId: 'attempt-1', workspaceId: 'W-1', reviewerId: 'reviewer-1', blueprintId: 'bp-review', preset: 'reviewer' })
+    book.begin(start('R-1'))
+    book.settle('R-1', 'failed', 'NO_VERDICT', 'silent')
+    book.begin(start('R-2'))
+    book.settle('R-2', 'failed', 'NO_VERDICT', 'silent')
+    assert.deepEqual(book.failedPendingEscalation(16).map(row => row.reviewId), ['R-1', 'R-2'])
+
+    // A failed attempt moves the row behind the untouched one but keeps it pending.
+    assert.equal(book.markEscalationAttempt('R-1', clock.now()), true)
+    assert.deepEqual(book.failedPendingEscalation(16).map(row => row.reviewId), ['R-2', 'R-1'])
+    assert.equal(book.markEscalationAttempt('R-1', clock.now()), true, 'an attempt is not terminal')
+
+    // Acknowledgement is a compare-and-set: the first writer retires the row.
+    assert.equal(book.markEscalated('R-1', clock.now()), true)
+    assert.equal(book.markEscalated('R-1', clock.now()), false)
+    assert.deepEqual(book.failedPendingEscalation(16).map(row => row.reviewId), ['R-2'])
+    assert.equal(book.markEscalationAttempt('R-1', clock.now()), false, 'a retired row takes no attempt marker')
+    assert.deepEqual(book.retryable(), [], 'the acknowledgement columns change no retry classification')
+  } finally {
+    store.close()
+  }
 })
 
 test('a verdict is a closed shape: bounded text, and a gate on an escalation only', () => {
@@ -349,6 +465,167 @@ test('no verdict, an escalation, or a refused ruling ends in failed, and the rev
     } finally {
       store.close()
     }
+  }
+})
+
+test('T05-D2b: an escalate verdict is ruled through the review path and raised through the carrier', async () => {
+  const store = await openBook('escalate-carrier')
+  try {
+    insertAttempt(store)
+    const launch = fakeLaunch()
+    const queue = fakeQueue()
+    const carrier = fakeCarrier()
+    let book
+    const runs = fakeRuns(null, sessionId => book.record(sessionId, {
+      verdict: 'escalate', summary: 'the migration is unsafe', findings: ['line 3'], gate: 'schema-migration',
+    }))
+    const made = runnerOver(store, { queue, launch, runs: runs.port, escalation: carrier })
+    book = made.book
+    const record = await made.runner.admit(ADMISSION)
+    assert.equal(record.outcome, 'escalated', record.reason)
+    assert.equal(record.verdict, 'escalate')
+    assert.equal(record.escalation, 'raised')
+
+    const [ruling] = launch.rulings
+    assert.equal(ruling.verdict, 'escalate')
+    assert.equal(ruling.gate, 'schema-migration')
+    assert.equal(ruling.attentionReason, 'review-escalated')
+    assert.match(ruling.detail, /migration is unsafe/)
+    assert.deepEqual(ruling.actor, { kind: 'agent', grant: { agentId: 'reviewer-1', permissions: ['workspace.read', 'git.read'] } })
+
+    assert.equal(carrier.calls.length, 1)
+    const [facts, meta] = carrier.calls[0]
+    assert.equal(facts.reviewId, 'R-1')
+    assert.equal(facts.taskId, 'task-1')
+    assert.equal(facts.attemptId, 'attempt-1')
+    assert.equal(facts.workspaceId, 'W-1')
+    assert.equal(facts.reason, 'review-escalated')
+    assert.equal(facts.gate, 'schema-migration')
+    assert.equal(facts.headSha, HEAD, 'the decision is bound to the reviewed head')
+    assert.equal(meta.operationId, 'review-run:R-1:escalate-attention')
+    assert.equal(book.read('R-1').state, 'ruled')
+    assert.equal(made.runner.stats().escalated, 1)
+
+    // The settled verdict is not ruled again.
+    assert.deepEqual(await made.runner.reconcile(), [])
+    assert.equal(carrier.calls.length, 1)
+  } finally {
+    store.close()
+  }
+})
+
+test('T05-D2b: an escalation a previous pass ruled is healed by the carrier alone, without ruling the review again', async () => {
+  const store = await openBook('escalate-heal')
+  try {
+    insertAttempt(store)
+    const book = controller.createReviewRunBook(() => store, new adapterTesting.FakeClock(1))
+    book.begin(startOf('R-1'))
+    book.bind('R-1', 'S-1')
+    assert.equal(book.record('S-1', { verdict: 'escalate', summary: 'needs a person', gate: 'schema-migration' }).ok, true)
+    const launch = { rule: async () => { throw new Error('the crash-heal pass must not rule the review again') } }
+    const carrier = fakeCarrier()
+    const queue = {
+      ...fakeQueue(),
+      reviewOf: () => ({
+        reviewId: 'R-1', taskId: 'task-1', attemptId: 'attempt-1', workspaceId: 'W-1',
+        state: 'escalated', revision: 5, reviewerId: 'reviewer-1', headSha: HEAD,
+      }),
+    }
+    const made = runnerOver(store, { book, queue, launch, runs: fakeRuns(null).port, escalation: carrier })
+    const [record] = await made.runner.reconcile()
+    assert.equal(record.outcome, 'escalated', record.reason)
+    assert.equal(record.escalation, 'raised')
+    assert.equal(carrier.calls.length, 1)
+    assert.equal(carrier.calls[0][0].reason, 'review-escalated')
+    assert.equal(book.read('R-1').state, 'ruled')
+  } finally {
+    store.close()
+  }
+})
+
+test('T05-D2b: a refused carrier keeps the escalate verdict, and the next pass raises it', async () => {
+  const store = await openBook('escalate-refused')
+  try {
+    insertAttempt(store)
+    const launch = fakeLaunch()
+    const queue = fakeQueue()
+    const carrier = fakeCarrier({ ok: false, error: { code: 'ADAPTER_UNAVAILABLE', message: 'the store is busy' } })
+    let book
+    const runs = fakeRuns(null, sessionId => book.record(sessionId, { verdict: 'escalate', summary: 'needs a person', gate: 'schema-migration' }))
+    const made = runnerOver(store, { queue, launch, runs: runs.port, escalation: carrier })
+    book = made.book
+    const first = await made.runner.admit(ADMISSION)
+    assert.equal(first.outcome, 'refused')
+    assert.equal(first.code, 'ADAPTER_UNAVAILABLE')
+    assert.equal(first.escalation, 'deferred')
+    assert.equal(book.read('R-1').state, 'verdict', 'the verdict is kept for the next pass')
+    assert.equal(made.runner.stats().escalationDeferred, 1)
+
+    carrier.answer = { ok: true, value: { attentionId: `review-attention-${'a'.repeat(32)}` } }
+    const [second] = await made.runner.reconcile()
+    assert.equal(second.outcome, 'escalated', second.reason)
+    assert.equal(second.escalation, 'raised')
+    assert.equal(book.read('R-1').state, 'ruled')
+    // The fake queue never moves the claim, so a second pass replays the ruling to it;
+    // what the durable runner guarantees here is that the verdict survived the refusal
+    // and the carrier ran on the next pass. The crash-heal edge where a moved claim
+    // skips the ruling is pinned against a real claim in
+    // `tests/review-escalation.test.mjs`.
+    assert.equal(launch.rulings.length, 2, 'the surviving verdict is the point, not the fake queue')
+  } finally {
+    store.close()
+  }
+})
+
+test('T05-D2b: a terminal failure is escalated by the sweep with the run’s reviewer and reason review-failed', async () => {
+  const store = await openBook('failure-carrier')
+  try {
+    insertAttempt(store)
+    const queue = fakeQueue()
+    const carrier = fakeCarrier({ ok: true, value: { attentionId: `review-attention-${'a'.repeat(32)}` } })
+    const runs = fakeRuns(null, undefined, 'failed')
+    const made = runnerOver(store, { queue, launch: fakeLaunch(), runs: runs.port, escalation: carrier })
+    const record = await made.runner.admit(ADMISSION)
+    assert.equal(record.outcome, 'failed')
+    assert.equal(record.code, 'NO_VERDICT')
+
+    const escalated = queue.calls.filter(([kind]) => kind === 'escalateUnresolved')
+    assert.equal(escalated.length, 1)
+    assert.equal(escalated[0][1].reason, 'review-failed')
+    assert.equal(escalated[0][1].expectedReviewerId, 'reviewer-1')
+    assert.match(escalated[0][1].detail, /without a verdict/)
+    assert.equal(queue.reviewOf('R-1').state, 'escalated')
+    assert.equal(carrier.calls.length, 1)
+    assert.equal(carrier.calls[0][0].reason, 'review-failed')
+    assert.equal(carrier.calls[0][0].gate, undefined, 'a failure names no gate')
+    assert.equal(carrier.calls[0][0].code, 'NO_VERDICT')
+    const swept = made.runner.entries().filter(entry => entry.outcome === 'escalated')
+    assert.equal(swept.length, 1)
+    assert.equal(swept[0].escalation, 'raised')
+  } finally {
+    store.close()
+  }
+})
+
+test('T05-D2b: a failed run whose review another reviewer holds is skipped, never escalated by force', async () => {
+  const store = await openBook('failure-foreign')
+  try {
+    insertAttempt(store)
+    // The run failed before it could claim the review (another reviewer holds it): the
+    // failed row a crash leaves behind, with the claim untouched.
+    const book = controller.createReviewRunBook(() => store, new adapterTesting.FakeClock(1))
+    book.begin(startOf('R-1'))
+    book.settle('R-1', 'failed', 'TASK_CONFLICT', 'the review is held by reviewer-2')
+    const queue = fakeQueue({ state: 'reviewing', reviewerId: 'reviewer-2' })
+    const carrier = fakeCarrier()
+    const made = runnerOver(store, { book, queue, launch: fakeLaunch(), runs: fakeRuns(null).port, escalation: carrier })
+    const records = await made.runner.reconcile()
+    assert.equal(records.length, 1)
+    assert.equal(records[0].escalation, 'skipped', records[0].reason)
+    assert.equal(records[0].code, 'TASK_CONFLICT')
+    assert.equal(carrier.calls.length, 0, 'a review this run does not own is not escalated')
+  } finally {
+    store.close()
   }
 })
 

@@ -644,6 +644,15 @@ test('the panel states and needs-attention catalogue are closed and exhaustive',
     // how it ended, so the attempt stays live and a human decides. Appended for the
     // same reason as the values above: a stored card names one of them by value.
     'attempt-end-unknown',
+    // Appended by stage 5 (T05-D2b): a reviewer run ended on a terminal cause without
+    // a ruleable verdict, and the reviewer's own `escalate` verdict names a human.
+    // Appended for the same reason as every value above.
+    'review-failed',
+    'review-escalated',
+    // Appended by stage 5 (T08-D): an answered decision could not be delivered to
+    // its attempt and the Host cannot prove whether the prompt was admitted.
+    // Appended for the same reason as every value above.
+    'decision-delivery-unknown',
   ])
   for (const reason of contracts.NEEDS_ATTENTION_REASONS) {
     assert.equal(typeof reason, 'string')

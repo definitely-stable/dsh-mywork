@@ -577,3 +577,224 @@ test('a rebuilt port restores the exact started session from SQLite before statu
     rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
+
+// ---------------------------------------------------------------------------
+// T08-C: the bounded stop and the durable yield probe
+// ---------------------------------------------------------------------------
+
+/** Replace the fake owner's stop with a recorder, since the port now may stop it. */
+function recordStops(fake) {
+  const stops = []
+  fake.runtime.stop = async (handle, callOptions) => {
+    stops.push({ handle, signal: callOptions?.signal })
+    fake.calls.push('stop')
+  }
+  return stops
+}
+
+/** Make the owner report a settled session with one readable end above the floor. */
+function settledOwner(fake, end = { turn: 1, kind: 'completed' }) {
+  fake.runtime.status = async handle => ({
+    runId: handle.runId,
+    sessionId: handle.sessionId,
+    running: false,
+    lastTurnEnd: end,
+  })
+}
+
+test('T08-C: stop confirms a quiescent run under a cleanup signal of its own', async () => {
+  const { fake, port } = harness({ runningPolls: 0 })
+  const request = runRequest()
+  await port.run(request, meta())
+  const stops = recordStops(fake)
+  settledOwner(fake)
+  const caller = new AbortController()
+  const answer = await port.stop({ runId: request.runId, attemptId: request.attemptId }, meta(), { signal: caller.signal })
+
+  assert.equal(answer.ok, true, answer.ok ? '' : answer.error.message)
+  assert.equal(answer.value.report, 'stop')
+  assert.equal(answer.value.runId, request.runId)
+  assert.equal(answer.value.attemptId, request.attemptId)
+  assert.equal(answer.value.state, 'confirmed')
+  assert.equal(answer.value.sessionId, 'session-fake-1')
+  assert.deepEqual(answer.value.confirmation, {
+    turnFloor: 0,
+    endTurn: 1,
+    endKind: 'completed',
+    observedAt: 1_000,
+  })
+  assert.equal('reason' in answer.value, false, 'a confirmed stop carries evidence, not a reason')
+  assert.equal(stops.length, 1)
+  assert.equal(stops[0].signal instanceof AbortSignal, true)
+  assert.notEqual(stops[0].signal, caller.signal, 'the port creates its own cleanup controller and never reuses the run signal')
+})
+
+test('T08-C: a stop nobody observes is unknown, and the unknown carries why', async () => {
+  const { fake, clock, recorder, port } = harness({ runningPolls: 0 })
+  const request = runRequest()
+  await port.run(request, meta())
+  recordStops(fake)
+  fake.runtime.status = async handle => ({
+    runId: handle.runId,
+    sessionId: handle.sessionId,
+    running: true,
+  })
+  let settled
+  const pending = port.stop({ runId: request.runId, attemptId: request.attemptId, timeoutMs: 1 }, meta())
+    .then(result => { settled = result; return result })
+  await flush()
+  for (let step = 0; step < 8 && settled === undefined; step += 1) {
+    await clock.advance(recorder.sleeps.at(-1) ?? 250)
+    await flush()
+  }
+  assert.notEqual(settled, undefined, 'the stop is bounded: it must answer instead of waiting for the turn')
+  assert.equal(settled.ok, true)
+  assert.equal(settled.value.state, 'unknown')
+  assert.equal(settled.value.reason, 'stop-timeout')
+  assert.equal('confirmation' in settled.value, false, 'no confirmation means no boundary')
+  assert.equal(
+    recorder.sleeps.slice(-1)[0] <= 300_000,
+    true,
+    'the poll cadence stays bounded by the largest documented stop bound',
+  )
+})
+
+test('T08-C: an already-aborted stop guard touches no owner', async () => {
+  const { fake, port } = harness({ runningPolls: 0 })
+  const request = runRequest()
+  await port.run(request, meta())
+  const stops = recordStops(fake)
+  const caller = new AbortController()
+  caller.abort()
+  const answer = await port.stop({ runId: request.runId, attemptId: request.attemptId }, meta(), { signal: caller.signal })
+  assert.equal(answer.ok, true)
+  assert.equal(answer.value.state, 'unknown')
+  assert.equal(answer.value.reason, 'cleanup-signal-aborted')
+  assert.equal(stops.length, 0, 'an aborted caller is not turned into an owner stop')
+})
+
+test('T08-C: a vanished session answers unknown with session-gone, never confirmed', async () => {
+  const { fake, port } = harness({ runningPolls: 0 })
+  const request = runRequest()
+  await port.run(request, meta())
+  fake.runtime.stop = async () => { throw refusal('dsh-mywork: no such session', 'invalid-ref') }
+  const answer = await port.stop({ runId: request.runId, attemptId: request.attemptId }, meta())
+  assert.equal(answer.ok, true)
+  assert.equal(answer.value.state, 'unknown')
+  assert.equal(answer.value.reason, 'session-gone')
+})
+
+test('T08-C: a completed turn with a pending decision of the attempt is a yield, not an outcome', async () => {
+  const fake = fakeRuntime({ runningPolls: 0 })
+  const clock = new adapterTesting.FakeClock(1_000)
+  const asked = []
+  const port = controller.createAttemptRunPort({
+    runtime: fake.runtime,
+    clock,
+    yields: {
+      pendingForAttempt: async attemptId => {
+        asked.push(attemptId)
+        return attemptId === 'attempt-op-1' ? { decisionId: 'D-1', createdAt: 1_100 } : undefined
+      },
+    },
+  })
+  const request = runRequest()
+  const result = await port.run(request, meta())
+
+  assert.equal(result.ok, true, result.ok ? '' : result.error.message)
+  assert.equal(contracts.isAttemptRunYielded(result.value), true)
+  assert.equal(result.value.report, 'yielded')
+  assert.equal(result.value.decisionId, 'D-1')
+  assert.equal(result.value.sessionId, 'session-fake-1')
+  assert.deepEqual(result.value.boundary, { turnFloor: 0, endTurn: 1, endKind: 'completed', observedAt: 1_000 })
+  assert.deepEqual([...result.value.artifactRefs], [])
+  assert.deepEqual(Object.keys(result.value).sort(), [...contracts.ATTEMPT_RUN_YIELDED_FIELDS].sort())
+  assert.deepEqual(asked, ['attempt-op-1'], 'the probe is keyed by the attempt, as D-19 revised it')
+  assert.equal(contracts.isAttemptRunStateUnknown(result.value), false)
+})
+
+test('T08-C: an end that is not a completed/blocked turn is never a yield', async () => {
+  const makePort = turnEnd => {
+    const fake = fakeRuntime({ runningPolls: 0, turnEnd })
+    const clock = new adapterTesting.FakeClock(1_000)
+    return controller.createAttemptRunPort({
+      runtime: fake.runtime,
+      clock,
+      yields: { pendingForAttempt: async () => ({ decisionId: 'D-1', createdAt: 1_100 }) },
+    })
+  }
+  const aborted = await makePort({ turn: 1, kind: 'aborted' }).run(runRequest(), meta())
+  assert.equal(aborted.value.outcome, 'cancelled', 'an aborted observation is a cancellation, never a yield')
+  const unknown = await makePort(null).run(runRequest(), meta())
+  assert.equal(contracts.isAttemptRunStateUnknown(unknown.value), true, 'no end is unknown, never a yield')
+})
+
+test('T08-C: an unreadable decision record makes the end unknown, and no probe means no yield', async () => {
+  const fake = fakeRuntime({ runningPolls: 0 })
+  const clock = new adapterTesting.FakeClock(1_000)
+  const throwing = controller.createAttemptRunPort({
+    runtime: fake.runtime,
+    clock,
+    yields: { pendingForAttempt: async () => { throw new Error('the decision table is unreadable') } },
+  })
+  const unknown = await throwing.run(runRequest(), meta())
+  assert.equal(unknown.ok, true)
+  assert.equal(contracts.isAttemptRunStateUnknown(unknown.value), true, 'a store that cannot be read is not a no-decision answer')
+  assert.match(unknown.value.reason, /decision record could not be read/)
+
+  // A port composed without a probe never recognises a yield: the safe default.
+  const fakeAgain = fakeRuntime({ runningPolls: 0 })
+  const plain = controller.createAttemptRunPort({ runtime: fakeAgain.runtime, clock })
+  const completed = await plain.run(runRequest(), meta())
+  assert.equal(completed.value.outcome, 'completed')
+  assert.equal(contracts.isAttemptRunYielded(completed.value), false)
+})
+
+
+// ---------------------------------------------------------------------------
+// T08-C residual N-1: a rebuilt port whose session is dead must answer a stop
+// observation (`session-gone`), never a bare failure — the engine's liveness gate
+// (`provedDead`) is what decides whether that observation authorises a cancel.
+// ---------------------------------------------------------------------------
+
+test('T08-C: a rebuilt port whose session is dead answers session-gone to a stop, not a failure', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-mywork-stop-detached-'))
+  const path = join(directory, 'state.sqlite')
+  const clock = new adapterTesting.FakeClock(1_000)
+  let store = await storage.openStore({ path, migrations: controller.MYWORK_DATABASE_MIGRATIONS })
+  const request = runRequest('attempt-op-dead')
+  try {
+    // The attempt the checkpoint belongs to (the checkpoint store reads it while saving).
+    store.transaction(tx => tx.run(
+      'INSERT INTO attempt (attempt_id, task_id, workspace_id, agent_id, state, revision, fence, controller_epoch, lease_expires_at, operation_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      request.attemptId, 'T-1', 'W-1', 'Neo-1', 'running', 1, 1, 1, 90_000, 'op-dead', 1_000,
+    ))
+    const checkpoints = () => controller.createAttemptRunCheckpointStore(() => store, clock)
+    const first = controller.createAttemptRunPort({ runtime: fakeRuntime({ runningPolls: 0 }).runtime, clock, checkpoints: checkpoints() })
+    const ran = await first.run(request, meta())
+    assert.equal(ran.ok, true, ran.ok ? '' : ran.error.message)
+    assert.equal(ran.value.outcome, 'completed')
+    assert.equal(store.read(reader => reader.get("SELECT count(*) AS count FROM artifacts WHERE kind = 'checkpoint'")).count, 1)
+
+    // The process is gone: a rebuilt port has an empty `known` set, so `place()`
+    // must adopt the recorded session — and the dead owner refuses that adoption.
+    store.close()
+    store = await storage.openStore({ path, migrations: controller.MYWORK_DATABASE_MIGRATIONS })
+    const dead = fakeRuntime({ onResume: () => refusal('dsh-mywork: the session is gone', 'invalid-ref') })
+    const rebuilt = controller.createAttemptRunPort({ runtime: dead.runtime, clock, checkpoints: checkpoints() })
+    const answer = await rebuilt.stop({ runId: request.runId, attemptId: request.attemptId }, meta())
+
+    // The refusal to adopt is the session's verdict, not a transportation failure:
+    // a `session-gone` observation is what the caller's liveness gate reads.
+    assert.equal(answer.ok, true, answer.ok ? '' : `${answer.error.code}: ${answer.error.message}`)
+    assert.equal(answer.value.report, 'stop')
+    assert.equal(answer.value.state, 'unknown')
+    assert.equal(answer.value.reason, 'session-gone')
+    assert.equal(answer.value.sessionId, 'session-fake-1', 'the recorded session id travels, so liveness can be asked about it')
+    assert.equal('confirmation' in answer.value, false)
+    assert.deepEqual(dead.calls, ['resume'], 'the dead adoption is the only owner call: no stop is sent to a session nobody knows')
+  } finally {
+    try { store.close() } catch { /* already closed by the failure path */ }
+    rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})

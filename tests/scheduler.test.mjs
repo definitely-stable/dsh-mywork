@@ -382,6 +382,35 @@ test('an executing attempt reserves capacity without inventing a model or tool p
   }
 })
 
+test('a waiting-human reservation charges its attempt and not the worker pool (plan 24 §7.4)', () => {
+  // The durable reservation of a yielded attempt (T08-C): `resource` names the
+  // state, so the §15 counters are the waiting state's own — one active attempt,
+  // no pool slot, no model call — exactly as an observed waiting instance.
+  const waiting = { attemptId: 'A-1', agentId: 'Neo-1', pool: 'workers', roleId: 'backend-developer', workspaceId: 'W-1', resource: 'waiting-human' }
+  const running = { attemptId: 'A-2', agentId: 'Neo-2', pool: 'workers', roleId: 'backend-developer', workspaceId: 'W-1' }
+  assert.equal(contracts.DEFAULT_RESERVATION_RESOURCE, 'model-active')
+  const counted = core.countSchedulerOccupancy([], core.resolveSchedulerPolicy(), [waiting, running])
+  assert.equal(counted.activeAttempts, 2, 'both reservations keep their task')
+  assert.equal(counted.llmCalls, 0, 'a reservation never invents a model call: §15 phases are read from observed instances')
+  assert.equal(counted.heavyTools, 0, 'and never a heavy tool')
+  assert.deepEqual(counted.pools, { workers: 1 }, 'the waiting attempt holds no pool slot')
+
+  const plan = core.planSchedulerTick(tick({
+    agents: [worker()], workers: [ready('T-2')],
+    reservations: [waiting],
+    workspaces: [workspace({ pools: { workers: { minActive: 0, maxActive: 1 } } })],
+  }))
+  assert.equal(plan.admissions.length, 1, 'a wait for a person does not block the worker pool')
+  assert.equal(plan.occupancy.activeAttempts, 1, 'the wait still counts against maxAttempts')
+  assert.deepEqual(plan.occupancy.pools, {}, 'and charges no pool')
+
+  assert.throws(
+    () => core.countSchedulerOccupancy([], core.resolveSchedulerPolicy(), [{ ...waiting, resource: 'running' }]),
+    TypeError,
+    'a reservation names a §15 resource state or nothing',
+  )
+})
+
 test('a declared ceiling of zero is a hard stop, not an absent limit', () => {
   const plan = core.planSchedulerTick(tick({
     agents: [worker()],

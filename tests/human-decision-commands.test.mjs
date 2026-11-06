@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { controller, manualClock, openState, tempDir } from './lib/board-state.mjs'
-import { execution, planner } from './lib/fixtures.mjs'
+import { contracts, execution, planner } from './lib/fixtures.mjs'
 
 const HEAD = 'a'.repeat(40)
 const OWNER = { kind: 'owner', id: 'owner' }
@@ -176,4 +176,75 @@ test('a non-string decision id cannot resolve one checkout and answer a differen
   refused(await h.commands.answer(command({ decisionId: true }), OWNER, meta('boolean-id')), 'CONTRACT_MISMATCH')
   assert.equal(reads, 0)
   assert.deepEqual(value(h.commands.pending('W-1', meta('read'))).decisions.map(d => d.decisionId).sort(), ['1', 'true'])
+})
+
+/** Insert the attempt one answered decision is bound to. */
+function insertAttempt(h, attemptId, state, settledAt) {
+  h.state.store.transaction(tx => execution.insertAttempt(tx, {
+    id: attemptId,
+    taskId: 'T-1',
+    workspaceId: 'W-1',
+    agentId: 'worker',
+    state,
+    revision: 1,
+    fence: 1,
+    controllerEpoch: 3,
+    leaseExpiresAt: 900_000,
+    operationId: `claim:${attemptId}`,
+    createdAt: 0,
+    ...(settledAt === undefined ? {} : { settledAt }),
+  }))
+}
+
+/** The delivery row one answered decision revision is owed. */
+function deliveryRowOf(h, decision) {
+  const deliveryKey = controller.decisionDeliveryKey(decision.decisionId, decision.revision)
+  return {
+    deliveryKey,
+    row: h.state.store.read(reader => reader.get('SELECT * FROM decision_delivery WHERE delivery_key = ?', deliveryKey)),
+  }
+}
+
+test('answering a live attempt writes one pending delivery row and its outbox intent in the answer transaction', async t => {
+  const h = await harness(t)
+  insertAttempt(h, 'A-1', 'waiting-human')
+  value(h.commands.request(request({ bindings: { taskId: 'T-1', attemptId: 'A-1', headSha: HEAD } }), meta('open-attempt')))
+  const answered = value(await h.commands.answer(command(), OWNER, meta('answer-attempt')))
+  assert.equal(answered.state, 'answered')
+  const { deliveryKey, row } = deliveryRowOf(h, answered)
+  assert.equal(row?.state, 'pending')
+  assert.equal(row?.decision_id, 'D-1')
+  assert.equal(row?.attempt_id, 'A-1')
+  assert.equal(row?.run_id, contracts.attemptRunId('A-1'))
+  assert.equal(row?.workspace_id, 'W-1')
+  assert.equal(row?.task_id, 'T-1')
+  assert.equal(row?.revision, answered.revision)
+  const intents = h.state.store.outbox.pending().filter(record => record.envelope.type === 'gate.delivery.requested')
+  assert.equal(intents.length, 1)
+  assert.equal(intents[0].envelope.eventId, deliveryKey, 'the intent id is the delivery key')
+  assert.equal(intents[0].envelope.payload.deliveryKey, deliveryKey)
+  assert.equal(intents[0].envelope.payload.attemptId, 'A-1')
+  // No Host call happened: the answer command never waits on delivery.
+  assert.equal(h.state.store.read(reader => reader.get('SELECT attempts FROM decision_delivery WHERE delivery_key = ?', deliveryKey)).attempts, 0)
+})
+
+test('answering an attempt that already settled owes no delivery, and a replayed answer still owes exactly one', async t => {
+  const h = await harness(t)
+  insertAttempt(h, 'A-1', 'completed', 5)
+  value(h.commands.request(request({ bindings: { taskId: 'T-1', attemptId: 'A-1', headSha: HEAD } }), meta('open-settled')))
+  const answered = value(await h.commands.answer(command(), OWNER, meta('answer-settled')))
+  assert.equal(answered.state, 'answered')
+  assert.equal(deliveryRowOf(h, answered).row, undefined, 'a settled attempt cannot receive a continuation')
+  assert.equal(h.state.store.outbox.pending().filter(record => record.envelope.type === 'gate.delivery.requested').length, 0)
+
+  // A live attempt: the first answer writes the pair, the replayed command writes nothing new.
+  const live = await harness(t)
+  insertAttempt(live, 'A-2', 'running')
+  value(live.commands.request(request({ decisionId: 'D-2', bindings: { taskId: 'T-1', attemptId: 'A-2', headSha: HEAD } }), meta('open-live')))
+  const first = value(await live.commands.answer(command({ decisionId: 'D-2' }), OWNER, meta('answer-live')))
+  const replayed = value(await live.commands.answer(command({ decisionId: 'D-2' }), OWNER, meta('answer-live')))
+  assert.equal(replayed.revision, first.revision)
+  assert.equal(deliveryRowOf(live, first).row?.state, 'pending')
+  assert.equal(live.state.store.read(reader => reader.get('SELECT count(*) AS n FROM decision_delivery').n), 1)
+  assert.equal(live.state.store.outbox.pending().filter(record => record.envelope.type === 'gate.delivery.requested').length, 1)
 })

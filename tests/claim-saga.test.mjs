@@ -1418,3 +1418,42 @@ test('D7: every audit branch of the saga is reachable on a real-length scheduler
     'every audit branch the freeze names must be reached on a real-length key',
   )
 })
+
+test('D-23: a task an operator is stopping admits no attempt, and the refusal leaves no saga', async () => {
+  const clock = new adapterTesting.FakeClock(1_000)
+  const store = await openSagaDatabase(clock, [version => execution.createTaskStopIntentMigration(version)])
+  const graph = fakeGraph({})
+  graph.addTask('T-1', 'ready')
+  graph.addTask('T-2', 'ready')
+  const stops = execution.createTaskStopIntentStore({ store, clock })
+  const saga = execution.createClaimSaga({ store, graph: graph.port, clock, stopIntents: stops })
+  unwrap(stops.open({
+    intent: {
+      operationId: 'stop-T-1',
+      correlationId: 'corr-stop',
+      workspaceId: 'W-1',
+      taskId: 'T-1',
+      phase: 'requested',
+      expectedRevision: 1,
+      controllerEpoch: 3,
+      reason: 'an operator is stopping this task',
+    },
+    digest: 'digest-stop-T-1',
+    meta: meta({ operationId: 'stop-T-1', correlationId: 'corr-stop' }),
+  }))
+
+  const refusedClaim = await saga.claim(claimCommand())
+  assert.equal(refusedClaim.ok, false)
+  assert.equal(refusedClaim.error.code, 'UNSCHEDULABLE')
+  assert.equal(refusedClaim.error.details.reason, 'task-stopping')
+  assert.equal(refusedClaim.error.details.operationId, 'stop-T-1')
+  // The refusal is a decision, not a fault: no §9 step 1, no attempt, no live lease.
+  assert.equal(intentCount(store), 0)
+  assert.equal(liveCount(store, 'T-1'), 0)
+  assert.equal(graph.calls.includes('claim:T-1:worker-1'), false)
+
+  // The close is per task: a sibling in the same workspace is still admitted.
+  const sibling = await saga.claim(claimCommand({ taskId: 'T-2', claimant: 'worker-2', meta: meta({ operationId: 'op-sibling' }) }))
+  assert.equal(sibling.ok, true, sibling.ok ? '' : JSON.stringify(sibling.error))
+  assert.equal(liveCount(store, 'T-2'), 1)
+})

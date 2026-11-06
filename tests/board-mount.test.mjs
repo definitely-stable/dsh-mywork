@@ -134,17 +134,19 @@ test('the controller mounts and unloads on a bare Cordis context, registering no
   assert.equal(ctx.get('myworkController'), undefined)
 })
 
-test('with webServer and connection present, board and owner decision routes mount and unload together', async () => {
+test('with webServer and connection present, board and all operator routes mount and unload together', async () => {
   const web = fakeWebServer()
   const { fiber } = await mount({ web, connection: fakeConnection(undefined) })
   assert.deepEqual(
     [...web.routes.keys()].sort(),
     [`exact ${SNAPSHOT_PATH}`, `exact ${EVENTS_PATH}`, `exact ${MOVES_PATH}`,
-      'exact /api/mywork/v1/decisions/pending', 'exact /api/mywork/v1/decisions/answer'].sort(),
+      'exact /api/mywork/v1/decisions/pending', 'exact /api/mywork/v1/decisions/answer',
+      'exact /api/mywork/v1/board/attention/resolve',
+      'exact /api/mywork/v1/decisions/delivery'].sort(),
   )
   await fiber.dispose()
   assert.equal(web.routes.size, 0, 'unloading the controller removes its routes')
-  assert.equal(web.disposed, 5)
+  assert.equal(web.disposed, 7)
 })
 
 test('routes follow the services: they appear when the platform arrives later', async () => {
@@ -158,7 +160,7 @@ test('routes follow the services: they appear when the platform arrives later', 
     },
   })
   await provider.await()
-  assert.equal(web.routes.size, 5)
+  assert.equal(web.routes.size, 7)
   await provider.dispose()
   assert.equal(web.routes.size, 0)
   await fiber.dispose()

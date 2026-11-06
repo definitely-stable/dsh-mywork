@@ -17,6 +17,7 @@ import { join } from 'node:path'
 import test, { after } from 'node:test'
 
 import { adapterTesting, contracts, core, evidence, execution, lease, repoRoot, storage } from './lib/fixtures.mjs'
+import { controller } from './lib/board-state.mjs'
 import { runCaptured } from '../scripts/lib/process.mjs'
 
 const tempDirs = []
@@ -107,6 +108,11 @@ function countRows(store, table) {
 
 /** Open a temporary controller database carrying every schema the worker writes through. */
 async function openWorkerDatabase(clock, path = join(tempDir(), 'controller.sqlite')) {
+  // T08-C: the worker now writes the allocated `attempt_wait` table, and the await
+  // state it writes needs T07-B's widened attempt CHECK. Both are numbered above
+  // the base migrations here because this suite's crash child opens the same file
+  // with the base list; a test database needs the schema, not the allocator book.
+  const { createAttemptWaitMigration } = controller
   return storage.openStore({
     path,
     migrations: [
@@ -114,6 +120,8 @@ async function openWorkerDatabase(clock, path = join(tempDir(), 'controller.sqli
       ...evidence.EVIDENCE_MIGRATIONS,
       ...lease.LEASE_MIGRATIONS,
       ...execution.CLAIM_SAGA_MIGRATIONS,
+      createAttemptWaitMigration(88),
+      execution.createAttemptWaitRecordMigration(90),
     ],
     clock: { now: () => clock.now() },
   })
@@ -250,6 +258,15 @@ function fakeRuntime(sessions, journal, options = {}) {
         sessionSeq += 1
         const sessionId = `session-fake-${sessions.size + sessionSeq}`
         sessions.set(request.runId, sessionId)
+        // T08-C: a scripted owner answer, so a test can script a yield instead of
+        // a completed turn without owning a second fake runtime.
+        const scripted = options.answer?.(request, sessionId)
+        if (scripted !== undefined) {
+          return core.ok(
+            Object.freeze({ runId: request.runId, attemptId: request.attemptId, sessionId, artifactRefs: [], ...scripted }),
+            callMeta,
+          )
+        }
         if (options.gate !== undefined) await options.gate
         return core.ok(
           Object.freeze({
@@ -346,7 +363,7 @@ async function restartFixture(options = {}) {
     get: ref => realArtifacts.get(ref),
     find: artifactId => realArtifacts.find(artifactId),
   }
-  const build = runtime =>
+  const build = (runtime, extras = {}) =>
     execution.createWorker({
       store,
       saga,
@@ -355,6 +372,7 @@ async function restartFixture(options = {}) {
       runtime: runtime.port,
       evidence: artifacts,
       clock,
+      ...extras,
     })
   return {
     clock,
@@ -367,6 +385,7 @@ async function restartFixture(options = {}) {
     runtimeA,
     runtimeB,
     artifacts,
+    build,
     workerA: build(runtimeA),
     workerB: build(runtimeB),
   }
@@ -706,3 +725,97 @@ test('a repeated resume is idempotent', async () => {
   assert.equal(countRows(fixture.store, 'attempt_worktree'), 1)
   assert.equal(fixture.store.transaction(tx => Number(tx.get('SELECT COUNT(*) AS n FROM attempt WHERE settled_at IS NULL').n)), 0)
 })
+
+// ---------------------------------------------------------------------------
+// T08-C: a yielding run is a wait, not a settlement
+// ---------------------------------------------------------------------------
+
+/** The yield answer a scripted owner reports, in the frozen contract shape. */
+function scriptedYield() {
+  return {
+    report: 'yielded',
+    decisionId: 'D-1',
+    boundary: { turnFloor: 0, endTurn: 1, endKind: 'completed', observedAt: 1_000 },
+    artifactRefs: [],
+  }
+}
+
+/** A pending decision bound to whatever live attempt the fixture has (D-19: the attempt is the binding). */
+function yieldDecisionReader(fixture) {
+  return decisionId => {
+    const live = fixture.store.read(reader => reader.get(
+      'SELECT attempt_id, created_at FROM attempt WHERE settled_at IS NULL LIMIT 1',
+    ))
+    if (live === undefined) return undefined
+    return {
+      decisionId,
+      workspaceId: 'W-1',
+      gate: 'release',
+      question: 'Continue the work?',
+      choices: ['approve', 'reject'],
+      reasonRequired: [],
+      bindings: { taskId: 'T-1', attemptId: String(live.attempt_id) },
+      state: 'pending',
+      revision: 1,
+      deadlineAt: Number(live.created_at) + 60_000,
+      createdAt: Number(live.created_at),
+      requestOperationId: 'op-decision',
+    }
+  }
+}
+
+test('T08-C: a yielding run persists the durable wait, settles nothing, and a rebuilt worker refuses to observe it', async () => {
+  const fixture = await restartFixture({ answer: () => scriptedYield() })
+  const waits = execution.createAttemptWaitStore({ store: fixture.store, clock: fixture.clock })
+  const worker = fixture.build(fixture.runtimeA, { waits: () => waits, readDecision: yieldDecisionReader(fixture) })
+  const report = unwrap(await worker.runAttempt(admission()))
+
+  assert.equal(execution.isAttemptWaitReport(report), true, 'a yield is its own report, never a settled one')
+  assert.equal(report.report, execution.ATTEMPT_WAIT_REPORT)
+  assert.equal(report.decisionId, 'D-1')
+  assert.equal(report.attemptState, 'waiting-human')
+  assert.equal(report.sessionId, 'session-fake-1')
+  assert.equal('outcome' in report, false, 'a wait has no outcome to settle')
+  assert.equal(countRows(fixture.store, 'attempt'), 1)
+
+  const row = attemptRow(fixture.store, report.attemptId)
+  assert.equal(row.state, 'waiting-human')
+  assert.equal(row.settled_at, null, 'the attempt keeps its task and its lease')
+  const wait = waits.waitOf(report.attemptId)
+  assert.equal(wait.state, 'open')
+  assert.equal(wait.decisionId, 'D-1')
+  assert.equal(wait.sessionId, 'session-fake-1')
+
+  // A rebuilt process meets the durable wait; it must not observe it. Observing a
+  // waiting attempt would be the automatic worker repeat §7.4 forbids.
+  const registration = readWorktree(fixture.store, report.attemptId)
+  const restarted = fixture.build(fixture.runtimeB, { waits: () => waits, readDecision: yieldDecisionReader(fixture) })
+  const refused = await restarted.resumeAttempt({
+    attemptId: report.attemptId,
+    scope: admission().scope,
+    frozen: admission().frozen,
+    prompt: runRequest(report.attemptId, registration).prompt,
+    meta: meta({ operationId: 'op-resume-wait', correlationId: 'corr-resume' }),
+  })
+  assert.equal(refused.ok, false)
+  assert.equal(refused.error.code, 'TASK_CONFLICT')
+  assert.equal(refused.error.details.reason, 'attempt-waiting')
+  assert.equal(fixture.runtimeB.resumes.length, 0, 'no session was adopted for a waiting attempt')
+  assert.equal(attemptRow(fixture.store, report.attemptId).state, 'waiting-human', 'and nothing was settled either')
+})
+
+test('T08-C: a yield this worker cannot persist is refused instead of settled', async () => {
+  const fixture = await restartFixture({ answer: () => scriptedYield() })
+  const refused = await fixture.workerA.runAttempt(admission())
+  assert.equal(refused.ok, false, 'a run that asked a person must not be reported as finished')
+  assert.equal(refused.error.code, 'ADAPTER_UNAVAILABLE')
+  assert.equal(refused.error.details.reason, 'wait-store-not-composed')
+  const live = fixture.store.read(reader => reader.get('SELECT attempt_id FROM attempt WHERE settled_at IS NULL'))
+  assert.ok(live !== undefined, 'the attempt is left live, for recovery to escalate')
+  assert.equal(
+    attemptRow(fixture.store, String(live.attempt_id)).state,
+    'leased',
+    'the worker\'s live attempt keeps the claim\'s state; only the wait store may suspend it',
+  )
+})
+

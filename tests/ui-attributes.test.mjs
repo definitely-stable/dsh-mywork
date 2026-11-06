@@ -38,12 +38,23 @@ const PANEL_ID = 'mywork'
 const EXPECTED_ATTRIBUTES = [
   'data-mw-all',
   'data-mw-attention',
+  // Resolve attention (T08-F2): the capability's actions, the evidence still
+  // missing, the inferred-trigger hint, the confirmation sheet, its answer, the
+  // waiting badge and the card's decision inbox.
+  'data-mw-attention-action',
+  'data-mw-attention-actions',
+  'data-mw-attention-derived',
+  'data-mw-attention-dialog',
+  'data-mw-attention-missing',
+  'data-mw-attention-notice',
   'data-mw-banner',
   'data-mw-board',
   'data-mw-board-state',
   'data-mw-card',
   'data-mw-card-expanded',
   'data-mw-closing',
+  'data-mw-decision',
+  'data-mw-decision-answer',
   // Moves (B-34/B-35): the dragged card, a target's verdict, the sheet, the
   // card in flight, the refusal shown, and one target of the sheet.
   'data-mw-dragging',
@@ -67,6 +78,7 @@ const EXPECTED_ATTRIBUTES = [
   'data-mw-target',
   'data-mw-tone',
   'data-mw-urgent',
+  'data-mw-waiting',
 ]
 
 /** Every file under `packages/web/src`, recursively. */

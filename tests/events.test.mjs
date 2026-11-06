@@ -58,6 +58,11 @@ const DECLARED_BUT_NOT_YET_PRODUCED = [
   'evidence.discarded',
   'board.placement.changed',
   'board.view.revised',
+  // Appended by stage 5 (T08-D): the answer transaction writes the delivery
+  // intent; the delivery pass consumes it on a later tick. It stays in this list
+  // because the closed-vocabulary check here is about pure transitions, not about
+  // the store-side producer the delivery tests pin.
+  'gate.delivery.requested',
   // The claim saga's own four: it is a stored operation driven by a store and a
   // graph port, not a pure transition, so its events are produced by
   // `@dsh-mywork/execution` and asserted in `tests/claim-saga.test.mjs`.

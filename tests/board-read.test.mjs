@@ -681,3 +681,101 @@ test('S5-02: the row config boardReadTimeoutMs is validated before any timer see
   const base = { resolveGraph: () => undefined, clock: manualClock(), epoch: 'e' }
   assert.throws(() => controller.createBoardReadService({ ...base, readTimeoutMs: 2 ** 31 }), TypeError)
 })
+
+/** A capability fixture, the way the controller publishes one. */
+const ATTENTION_CAPABILITY = Object.freeze({
+  reason: 'attempt-stalled',
+  reasonSource: 'recorded',
+  expectedRevision: 1,
+  controllerEpoch: 3,
+  actions: Object.freeze([Object.freeze({ action: 'retry', target: 'ready', noteRequired: false })]),
+  missing: Object.freeze([]),
+})
+
+test('T08-A2: attention facts are merged after the attempt count, for the needs-attention cards only', async () => {
+  const graph = listGraph([task('T-1', 'needs-attention'), task('T-2', 'ready')])
+  const calls = []
+  const { board } = service(graph, {
+    attemptsOf: () => 2,
+    attentionOf: tasks => {
+      calls.push(tasks.map(entry => entry.id))
+      return new Map([['T-1', Object.freeze({
+        attention: Object.freeze({ reason: 'attempt-stalled' }),
+        capabilities: Object.freeze({ resolveAttention: ATTENTION_CAPABILITY }),
+      })]])
+    },
+  })
+  const snapshot = await board.snapshot()
+  // The seam is handed only the cards that can carry a fact.
+  assert.deepEqual(calls, [['T-1']])
+  const zone = contracts.ZONE_BY_STATE['needs-attention']
+  const card = zoneOf(snapshot, zone).cards.find(entry => entry.taskId === 'T-1')
+  assert.equal(card.attemptCount, 2)
+  assert.deepEqual(card.attention, { reason: 'attempt-stalled' })
+  assert.deepEqual(card.capabilities, { resolveAttention: ATTENTION_CAPABILITY })
+  const readyCard = zoneOf(snapshot, 'ready').cards.find(entry => entry.taskId === 'T-2')
+  assert.equal(readyCard.attemptCount, 2)
+  assert.equal(readyCard.attention, undefined)
+  assert.equal(readyCard.capabilities, undefined)
+  board.stop()
+})
+
+test('T08-A2: a throwing attention seam leaves the card without a fact, never the board read failed', async () => {
+  const graph = listGraph([task('T-1', 'needs-attention')])
+  const { board } = service(graph, {
+    attentionOf: () => {
+      throw new Error('attention store exploded')
+    },
+  })
+  const snapshot = await board.snapshot()
+  assert.equal(snapshot.panelState, 'ready')
+  const card = zoneOf(snapshot, contracts.ZONE_BY_STATE['needs-attention']).cards[0]
+  assert.equal(card.attention, undefined)
+  assert.equal(card.capabilities, undefined)
+  board.stop()
+})
+
+test('T08-A2: the deployment command surface rides the snapshot once and is part of its revision', async () => {
+  const graph = listGraph([task('T-1', 'ready')])
+  let commands
+  const { board } = service(graph, { commands: () => commands })
+  const bare = await board.snapshot()
+  assert.equal(Object.hasOwn(bare, 'commands'), false)
+  commands = Object.freeze(['task.resolve-attention'])
+  const withCommands = await board.snapshot()
+  assert.deepEqual(withCommands.commands, ['task.resolve-attention'])
+  assert.equal(withCommands.boardRevision, bare.boardRevision + 1)
+  const again = await board.snapshot()
+  assert.equal(again.boardRevision, withCommands.boardRevision)
+  commands = undefined
+  const cleared = await board.snapshot()
+  assert.equal(Object.hasOwn(cleared, 'commands'), false)
+  assert.equal(cleared.boardRevision, again.boardRevision + 1)
+  board.stop()
+})
+
+test('T08-A2: a throwing command surface reads as no surface, like a throwing moves seam', async () => {
+  const graph = listGraph([task('T-1', 'ready')])
+  const { board } = service(graph, {
+    commands: () => {
+      throw new Error('no operator')
+    },
+  })
+  const snapshot = await board.snapshot()
+  assert.equal(snapshot.panelState, 'ready')
+  assert.equal(Object.hasOwn(snapshot, 'commands'), false)
+  board.stop()
+})
+
+test('T08-A2: a degraded board publishes no command surface, and keeps the cards it last read', async () => {
+  const graph = listGraph([task('T-1', 'ready')])
+  const { board } = service(graph, { commands: () => Object.freeze(['task.resolve-attention']) })
+  assert.deepEqual((await board.snapshot()).commands, ['task.resolve-attention'])
+  graph.failure = Object.assign(new Error('down'), { code: 'ADAPTER_UNAVAILABLE' })
+  const degraded = await board.snapshot()
+  assert.equal(degraded.panelState, 'degraded')
+  assert.equal(Object.hasOwn(degraded, 'commands'), false)
+  assert.equal(Object.hasOwn(degraded, 'moves'), false)
+  assert.deepEqual(zoneOf(degraded, 'ready').cards.map(card => card.taskId), ['T-1'])
+  board.stop()
+})

@@ -148,6 +148,24 @@ test('three exact routes are produced, at the documented paths', () => {
   assert.ok(snapshot !== undefined && events !== undefined)
 })
 
+test('a composed operator adds the resolve-attention route as a fourth exact path', () => {
+  const attention = {
+    available: () => true,
+    async resolveAttention() {
+      return { ok: true, value: {} }
+    },
+  }
+  const { routes } = routesOf({ board: fakeBoard(), connection: fakeConnection(undefined), attention })
+  assert.equal(routes.length, 4)
+  assert.equal(controller.BOARD_ATTENTION_RESOLVE_PATH, '/api/mywork/v1/board/attention/resolve')
+  const resolve = routes.find(route => route.path === controller.BOARD_ATTENTION_RESOLVE_PATH)
+  assert.notEqual(resolve, undefined)
+  assert.equal(resolve.kind, 'exact')
+  assert.equal(typeof resolve.handler, 'function')
+  // Without the operator the board keeps its three routes: the surface is optional.
+  assert.equal(routesOf({ board: fakeBoard(), connection: fakeConnection(undefined) }).routes.length, 3)
+})
+
 for (const [label, pick, path] of [
   ['snapshot', routes => routes.snapshot, SNAPSHOT_PATH],
   ['events', routes => routes.events, EVENTS_PATH],

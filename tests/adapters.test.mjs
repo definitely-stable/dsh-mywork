@@ -454,6 +454,8 @@ test('the agent-runtime suite covers every §39 name for the fake and rejects a 
     'late event',
     'cancellation',
     'process restart',
+    'delivery',
+    'delivery observation',
   ])
   assert.deepEqual(report.missing, [], 'the runtime card must close the §39 gap it was written for')
   for (const required of adapterSdk.REQUIRED_CONFORMANCE_CHECKS['agent-runtime']) {

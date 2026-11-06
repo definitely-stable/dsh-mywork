@@ -245,7 +245,8 @@ test('done stays unreachable without the review admission the gates guard', asyn
   putGateResult(artifacts, { id: 'tests', verdict: 'fail', suffix: 'a' })
 
   // The gate check refuses, so no review is queued, so `approved` is never
-  // reached — and `approved` is the only door to `integrating`.
+  // reached — and `approved` is the only review-admitted door to `integrating`
+  // (`needs-attention` re-enters only through T08-E's evidence-bound recovery).
   refusalOf(execution.assertGatesSatisfied(ATTEMPT, HEAD, readGates(store)))
 
   const intoDone = Object.entries(core.TASK_TRANSITIONS)
@@ -255,7 +256,7 @@ test('done stays unreachable without the review admission the gates guard', asyn
   const intoIntegrating = Object.entries(core.TASK_TRANSITIONS)
     .filter(([, targets]) => targets.includes('integrating'))
     .map(([from]) => from)
-  assert.deepEqual(intoIntegrating, ['approved'])
+  assert.deepEqual(intoIntegrating, ['approved', 'needs-attention'])
   const intoApproved = Object.entries(core.REVIEW_TRANSITIONS)
     .filter(([, targets]) => targets.includes('approved'))
     .map(([from]) => from)
@@ -264,7 +265,29 @@ test('done stays unreachable without the review admission the gates guard', asyn
   // the failing gate at its head is what keeps `done` out of reach.
   assert.equal(core.canTransitionTask('awaiting-review', 'done'), false)
   assert.equal(core.canTransitionTask('reviewing', 'done'), false)
+  // T08-E's additional predecessor is not a second door: the edge is listed but
+  // a bare transition is refused, so only the recovery command carrying the
+  // settled operation's own evidence may walk it.
+  const settled = {
+    id: 'T-1',
+    workspaceId: 'W-1',
+    title: 'Task 1',
+    description: 'Do the work',
+    state: 'needs-attention',
+    revision: 3,
+    dependsOn: [],
+  }
+  const bare = core.transitionTask(
+    settled,
+    { to: 'integrating', at: 1_000 },
+    core.defineOperationMeta({ operationId: 'op-gates-bare-recovery', correlationId: 'corr-1', expectedRevision: 3 }),
+  )
+  assert.equal(bare.ok, false, 'needs-attention must not re-enter integrating without recovery evidence')
+  assert.equal(bare.error.code, 'TASK_CONFLICT')
+  assert.equal(bare.error.details.reason, 'recovery-command-required')
+  assert.equal(settled.state, 'needs-attention', 'the refusal must leave the task where it was')
 })
+
 
 // ---------------------------------------------------------------------------
 // E-17 is a *call*: the review queue asks the gates before it queues anything.

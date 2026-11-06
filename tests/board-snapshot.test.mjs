@@ -304,3 +304,82 @@ test('the result is frozen', () => {
   assert.ok(Object.isFrozen(state))
   assert.ok(Object.isFrozen(zoneOf(snapshot, 'ready').cards[0]))
 })
+
+/** A capability fixture, the way the controller publishes one. */
+const CAPABILITY = Object.freeze({
+  reason: 'attempt-stalled',
+  reasonSource: 'recorded',
+  expectedRevision: 1,
+  controllerEpoch: 3,
+  actions: Object.freeze([Object.freeze({ action: 'retry', target: 'ready', noteRequired: false })]),
+  missing: Object.freeze([]),
+})
+
+test('T08-A2: an attention card carries its published capability, and a change of evidence moves the zone', () => {
+  const zone = contracts.ZONE_BY_STATE['needs-attention']
+  const tasks = [task('T-1', 'needs-attention')]
+  const attentionFact = { attention: Object.freeze({ reason: 'attempt-stalled' }) }
+  const first = project(tasks, { facts: new Map([['T-1', attentionFact]]) })
+  const before = zoneOf(first.snapshot, zone).cards[0]
+  assert.deepEqual(before.attention, attentionFact.attention)
+  assert.equal(before.capabilities, undefined)
+
+  const second = project(tasks, {
+    previous: first.state,
+    facts: new Map([['T-1', { ...attentionFact, capabilities: Object.freeze({ resolveAttention: CAPABILITY }) }]]),
+  })
+  const after = zoneOf(second.snapshot, zone).cards[0]
+  assert.deepEqual(after.capabilities, { resolveAttention: CAPABILITY })
+  // The affordances changed, so the card's zone (and the board) moved with them.
+  assert.equal(second.snapshot.boardRevision, first.snapshot.boardRevision + 1)
+  assert.equal(zoneOf(second.snapshot, zone).columnRevision, zoneOf(first.snapshot, zone).columnRevision + 1)
+
+  // The same input again moves nothing: capabilities are part of the fingerprint,
+  // not a per-read timestamp.
+  const third = project(tasks, {
+    previous: second.state,
+    facts: new Map([['T-1', { ...attentionFact, capabilities: Object.freeze({ resolveAttention: CAPABILITY }) }]]),
+  })
+  assert.equal(third.snapshot.boardRevision, second.snapshot.boardRevision)
+})
+
+test('T08-A2: attention and capabilities are dropped on a card that is not in needs-attention', () => {
+  const facts = new Map([['T-1', {
+    attention: Object.freeze({ reason: 'attempt-stalled' }),
+    capabilities: Object.freeze({ resolveAttention: CAPABILITY }),
+  }]])
+  for (const state of ['ready', 'executing', 'done', 'cancelled']) {
+    const card = zoneOf(project([task('T-1', state)], { facts }).snapshot, contracts.ZONE_BY_STATE[state]).cards[0]
+    assert.equal(card.attention, undefined, state)
+    assert.equal(card.capabilities, undefined, state)
+  }
+})
+
+test('T08-A2: the command surface joins the envelope, is byte-stable, and its appearance moves the board once', () => {
+  const tasks = [task('T-1', 'ready')]
+  const bare = project(tasks)
+  assert.equal(Object.hasOwn(bare.snapshot, 'commands'), false)
+  const withCommands = project(tasks, {
+    previous: bare.state,
+    commands: Object.freeze(['task.resolve-attention']),
+  })
+  assert.deepEqual(withCommands.snapshot.commands, ['task.resolve-attention'])
+  assert.equal(withCommands.snapshot.boardRevision, bare.snapshot.boardRevision + 1)
+  const again = project(tasks, { previous: withCommands.state, commands: Object.freeze(['task.resolve-attention']) })
+  assert.equal(again.snapshot.boardRevision, withCommands.snapshot.boardRevision)
+  // Losing the operator moves the board again: a client holding the old cursor
+  // must refetch to learn it may no longer write.
+  const cleared = project(tasks, { previous: again.state })
+  assert.equal(Object.hasOwn(cleared.snapshot, 'commands'), false)
+  assert.equal(cleared.snapshot.boardRevision, again.snapshot.boardRevision + 1)
+})
+
+test('T08-A2: the command surface moves the envelope without moving any zone', () => {
+  const tasks = [task('T-1', 'ready')]
+  const first = project(tasks)
+  const second = project(tasks, { previous: first.state, commands: Object.freeze(['task.resolve-attention']) })
+  assert.deepEqual(
+    second.snapshot.zones.map(entry => entry.columnRevision),
+    first.snapshot.zones.map(entry => entry.columnRevision),
+  )
+})
