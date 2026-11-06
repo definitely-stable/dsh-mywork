@@ -132,7 +132,10 @@ async function compose(t, options = {}) {
     clock,
     epoch: 'e1',
     persistence: () => persistence,
-    attentionOf: controller.attentionFactsOf(reader, currentEpoch),
+    // T10 replaced the per-family seams with the one batched `factsOf` seam; the
+    // attention adapter still answers it (and only needs-attention cards carry a
+    // trigger or a capability).
+    factsOf: controller.attentionFactsOf(reader, currentEpoch),
     commands: () => (attention.available() ? Object.freeze(['task.resolve-attention']) : undefined),
   })
   t.after(() => board.stop())
@@ -425,10 +428,11 @@ test('composed: the real application boots with a non-vacuous attention facts su
   //
   // What this proves is the app surface itself: `app.attention` exists and
   // reports unsupported/unavailable before the lease and available after it, and
-  // `app.attentionFacts` is the wired production seam — empty before the lease,
-  // and producing a real capability for a needs-attention card after it. The
-  // board's `commands: ['task.resolve-attention']` wiring lives in
-  // `controller/src/index.ts` (the plugin body, not reachable from
+  // `app.boardFacts` is the wired production seam (T10 replaced `attentionFacts`
+  // with the one batched reader): before the lease every family is `unavailable`
+  // provenance and no capability exists; after it the same card carries the real
+  // capability. The board's `commands: ['task.resolve-attention']` wiring lives
+  // in `controller/src/index.ts` (the plugin body, not reachable from
   // `MyWorkApplication`); it is covered by the Lead's composed harness, so this
   // case deliberately does not re-derive that expression here.
   const home = tempDir()
@@ -452,25 +456,36 @@ test('composed: the real application boots with a non-vacuous attention facts su
     dependsOn: [],
   }]
   // Before the controller leads there is no store and no lease: the surface is
-  // unavailable, and the facts seam answers an empty map, not a throw.
+  // unavailable, and the facts seam answers the bounded card's provenance with
+  // every family named `unavailable` — a fact answer, never a throw.
   assert.equal(app.store, undefined)
   assert.equal(app.attention.available(), false)
-  const factsBefore = app.attentionFacts(attentionCard)
+  const factsBefore = app.boardFacts(attentionCard)
   assert.equal(factsBefore instanceof Map, true)
-  assert.equal(factsBefore.size, 0)
+  assert.equal(factsBefore.size, 1, 'the seam answers for the bounded card even with no store')
+  assert.deepEqual(factsBefore.get('T-boot').provenance, {
+    attempt: 'unavailable',
+    review: 'unavailable',
+    decision: 'unavailable',
+    integration: 'unavailable',
+    evidence: 'unavailable',
+    sessions: 'unavailable',
+  })
+  assert.equal(factsBefore.get('T-boot').capabilities, undefined, 'no lease, no capability')
 
   await app.start()
   assert.notEqual(app.store, undefined)
   assert.equal(app.attention.available(), true)
   // Non-vacuous: the app publishes the card's capability from its own reader,
   // decision store and lease epoch — an unrecorded card is cancel-only.
-  const factsAfter = app.attentionFacts(attentionCard)
+  const factsAfter = app.boardFacts(attentionCard)
   assert.equal(factsAfter instanceof Map, true)
   assert.equal(factsAfter.size, 1)
   const capability = factsAfter.get('T-boot').capabilities.resolveAttention
   assert.equal(capability.reasonSource, 'unrecorded')
   assert.deepEqual(capability.actions.map(action => action.action), ['abandon'])
   assert.equal(capability.expectedRevision, 3)
+  assert.equal(factsAfter.get('T-boot').provenance.review, 'review-queue', 'the open store answers the review family')
   // An empty batch stays empty and does not throw either.
-  assert.equal(app.attentionFacts([]).size, 0)
+  assert.equal(app.boardFacts([]).size, 0)
 })

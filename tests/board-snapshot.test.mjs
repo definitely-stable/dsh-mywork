@@ -383,3 +383,76 @@ test('T08-A2: the command surface moves the envelope without moving any zone', (
     first.snapshot.zones.map(entry => entry.columnRevision),
   )
 })
+
+// ------------------------------------------------------ T10 authoritative facts
+
+/** The facts a batched read hands the projector (T10): display facts in any state. */
+const FULL_FACTS = Object.freeze({
+  attemptCount: 2,
+  attempt: Object.freeze({ attemptId: 'A-2', state: 'running', live: true, startedAt: 100 }),
+  review: Object.freeze({ reviewId: 'R-1', state: 'rejected', revision: 3, requestedAt: 200, settledAt: 300 }),
+  decision: Object.freeze({ decisionId: 'D-1', state: 'pending', revision: 1, deadlineAt: 5_000 }),
+  integration: Object.freeze({ operationId: 'op-1', state: 'landed', landedHeadSha: 'a'.repeat(40) }),
+  evidence: Object.freeze([Object.freeze({ artifactId: 'ev-1', kind: 'diff', label: 'diff', at: 400, available: true })]),
+  sessions: Object.freeze([Object.freeze({
+    sessionId: 'S-1', attemptId: 'A-2', active: true, activeReason: 'live', startedAt: 50,
+  })]),
+  provenance: Object.freeze({
+    attempt: 'review-queue',
+    review: 'review-queue',
+    decision: 'human-decisions',
+    integration: 'integration-ledger',
+    evidence: 'review-queue',
+    sessions: 'instance-bindings',
+  }),
+})
+
+test('T10: the batched facts reach the card in any state and keep the contract field names', () => {
+  for (const state of ['ready', 'executing', 'reviewing', 'done', 'needs-attention']) {
+    const card = zoneOf(project([task('T-1', state)], { facts: new Map([['T-1', FULL_FACTS]]) }).snapshot, contracts.ZONE_BY_STATE[state]).cards[0]
+    assert.deepEqual(card.attempt, FULL_FACTS.attempt, state)
+    assert.deepEqual(card.review, FULL_FACTS.review, state)
+    assert.deepEqual(card.decision, FULL_FACTS.decision, state)
+    assert.deepEqual(card.integration, FULL_FACTS.integration, state)
+    assert.deepEqual(card.evidence, FULL_FACTS.evidence, state)
+    assert.deepEqual(card.sessions, FULL_FACTS.sessions, state)
+    assert.deepEqual(card.provenance, FULL_FACTS.provenance, state)
+    assert.equal(card.attemptCount, 2, state)
+    // T10 review fix F5: the workspace travels with the card, from the task
+    // (a stored fact), so the on-demand evidence read can be scoped to it.
+    assert.equal(card.workspaceId, 'ws', state)
+  }
+})
+
+test('T10: a card without a fact family omits its field, exactly as the contract says', () => {
+  const facts = new Map([['T-1', { provenance: Object.freeze({ attempt: 'unavailable', sessions: 'unavailable' }) }]])
+  const card = zoneOf(project([task('T-1', 'ready')], { facts }).snapshot, 'ready').cards[0]
+  for (const key of ['attempt', 'review', 'decision', 'integration', 'evidence', 'sessions', 'attemptCount']) {
+    assert.equal(Object.hasOwn(card, key), false, `absent ${key} stays absent`)
+  }
+  assert.deepEqual(card.provenance, { attempt: 'unavailable', sessions: 'unavailable' })
+})
+
+test('T10: a snapshot over stored facts is clock-free and byte-identical across read clocks', () => {
+  const facts = new Map([['T-1', FULL_FACTS]])
+  const first = project([task('T-1', 'executing')], { facts })
+  const second = project([task('T-1', 'executing')], { facts, at: 9_999 })
+  // Only the projection's own clock reading differs: every fact timestamp is a
+  // stored reading the projector copied, so the revision does not move.
+  assert.deepEqual({ ...second.snapshot, generatedAt: 0 }, { ...first.snapshot, generatedAt: 0 })
+  assert.equal(second.snapshot.boardRevision, first.snapshot.boardRevision)
+  assert.equal(JSON.stringify(project([task('T-1', 'executing')], { facts }).snapshot), JSON.stringify(first.snapshot))
+})
+
+test('T10: a change of one fact family moves the card zone once, and the same facts move nothing', () => {
+  const tasks = [task('T-1', 'executing')]
+  const first = project(tasks, { facts: new Map([['T-1', FULL_FACTS]]) })
+  const changed = project(tasks, {
+    previous: first.state,
+    facts: new Map([['T-1', { ...FULL_FACTS, attemptCount: 3 }]]),
+  })
+  assert.equal(changed.snapshot.boardRevision, first.snapshot.boardRevision + 1)
+  assert.equal(zoneOf(changed.snapshot, 'in-progress').columnRevision, zoneOf(first.snapshot, 'in-progress').columnRevision + 1)
+  const again = project(tasks, { previous: changed.state, facts: new Map([['T-1', { ...FULL_FACTS, attemptCount: 3 }]]) })
+  assert.equal(again.snapshot.boardRevision, changed.snapshot.boardRevision, 'facts are part of the fingerprint, not a per-read timestamp')
+})

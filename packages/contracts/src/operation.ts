@@ -107,6 +107,13 @@ export type MyWorkErrorCode =
   | 'GATE_ALREADY_ANSWERED'
   /** An operation id was reused for a different request; the first one stands (Q-14). */
   | 'OPERATION_ID_REUSED'
+  /**
+   * The work type's finish criteria are not met: the evidence the work type
+   * requires is missing, or the human acceptance it needs has not been answered
+   * (ADR028; plan 26 §B4). Additive at the end of the vocabulary, so no accepted
+   * code changes meaning.
+   */
+  | 'FINISH_CRITERIA_UNMET'
 
 /** Every error code, in the order the architecture lists them. */
 export const MYWORK_ERROR_CODES: readonly MyWorkErrorCode[] = Object.freeze([
@@ -139,6 +146,7 @@ export const MYWORK_ERROR_CODES: readonly MyWorkErrorCode[] = Object.freeze([
   'GATE_CANCELLED',
   'GATE_ALREADY_ANSWERED',
   'OPERATION_ID_REUSED',
+  'FINISH_CRITERIA_UNMET',
 ])
 
 /**

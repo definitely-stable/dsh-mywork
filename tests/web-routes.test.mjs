@@ -546,3 +546,143 @@ test('review NIT: open streams are capped, and the cap answers 503 after the fen
   assert.equal(connection.requests.length, 2, 'the cap is checked only after the fence')
   assert.equal(board.calls.subscribe, 1, 'the refused stream never subscribed')
 })
+
+// ------------------------------------------------ T10 on-demand evidence route
+
+const EVIDENCE_PATH = '/api/mywork/v1/board/evidence'
+const EVIDENCE_BODY = Object.freeze({
+  artifactId: 'ev-1', taskId: 'T-1', workspaceId: 'ws', kind: 'diff', contentType: 'text/plain', size: 15, text: 'diff --git a b',
+})
+
+/** The evidence route URL for one scope; every parameter is required (T10, F5). */
+function evidenceUrl({ taskId = 'T-1', workspaceId = 'ws', artifactId = 'ev-1' } = {}) {
+  return `${EVIDENCE_PATH}?workspaceId=${workspaceId}&taskId=${taskId}&artifactId=${artifactId}`
+}
+
+/** An evidence reader that records requests and answers one fixed outcome. */
+function fakeEvidence(outcome) {
+  const calls = []
+  return {
+    calls,
+    read(request) {
+      calls.push(request)
+      return typeof outcome === 'function' ? outcome(request) : outcome
+    },
+  }
+}
+
+/** The evidence route of one route set. */
+function evidenceRouteOf(options) {
+  return controller.createBoardRouteSet({ board: fakeBoard(), connection: fakeConnection(undefined), ...options })
+    .routes.find(route => route.path === EVIDENCE_PATH)
+}
+
+/** Call the evidence route with one URL. */
+async function callEvidence(route, url, { method = 'GET' } = {}) {
+  const res = fakeResponse()
+  await route.handler(fakeRequest({ method, url, headers: {} }), res)
+  return res
+}
+
+test('T10: a composed evidence reader adds the bounded body route as a fourth exact path', () => {
+  const bare = controller.createBoardRouteSet({ board: fakeBoard(), connection: fakeConnection(undefined) }).routes
+  assert.equal(bare.length, 3, 'without the reader the board keeps its three routes')
+  assert.equal(controller.BOARD_EVIDENCE_PATH, EVIDENCE_PATH, 'the pinned path is the exported constant')
+  const evidence = fakeEvidence({ ok: true, value: EVIDENCE_BODY })
+  const routes = controller.createBoardRouteSet({ board: fakeBoard(), connection: fakeConnection(undefined), evidence }).routes
+  assert.equal(routes.length, 4)
+  const route = routes.find(candidate => candidate.path === EVIDENCE_PATH)
+  assert.notEqual(route, undefined)
+  assert.equal(route.kind, 'exact')
+  assert.equal(typeof route.handler, 'function')
+})
+
+test('T10: the evidence route fences before the store is touched', async () => {
+  for (const [status, code] of [[403, 'forbidden'], [401, 'unauthorized']]) {
+    const evidence = fakeEvidence({ ok: true, value: EVIDENCE_BODY })
+    const set = controller.createBoardRouteSet({
+      board: fakeBoard(), connection: fakeConnection(status), evidence,
+    })
+    const route = set.routes.find(candidate => candidate.path === EVIDENCE_PATH)
+    const res = await callEvidence(route, evidenceUrl())
+    assert.equal(res.statusCode, status)
+    assert.equal(jsonBody(res).error.code, code)
+    assert.deepEqual(evidence.calls, [], 'the reader is never reached before the fence')
+  }
+  // No connection service: fail closed, and the store is not touched either.
+  const evidence = fakeEvidence({ ok: true, value: EVIDENCE_BODY })
+  const route = controller.createBoardRouteSet({ board: fakeBoard(), connection: undefined, evidence })
+    .routes.find(candidate => candidate.path === EVIDENCE_PATH)
+  const res = await callEvidence(route, evidenceUrl())
+  assert.equal(res.statusCode, 503)
+  assert.deepEqual(evidence.calls, [])
+})
+
+test('T10: the evidence route serves one body with the board headers', async () => {
+  const evidence = fakeEvidence({ ok: true, value: EVIDENCE_BODY })
+  const route = evidenceRouteOf({ evidence })
+  const res = await callEvidence(route, evidenceUrl())
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.headers['cache-control'], 'no-store')
+  assert.equal(res.headers['content-type'], 'application/json; charset=utf-8')
+  assert.deepEqual(jsonBody(res), { ok: true, value: EVIDENCE_BODY })
+  // The whole scope pair (task AND workspace) reaches the reader.
+  assert.deepEqual(evidence.calls, [{ taskId: 'T-1', workspaceId: 'ws', artifactId: 'ev-1' }])
+})
+
+test('T10: a malformed or method-mismatched evidence request never reaches the reader', async () => {
+  const evidence = fakeEvidence({ ok: true, value: EVIDENCE_BODY })
+  const route = evidenceRouteOf({ evidence })
+  const notGet = await callEvidence(route, evidenceUrl(), { method: 'POST' })
+  assert.equal(notGet.statusCode, 405)
+  assert.equal(notGet.headers.allow, 'GET')
+  for (const url of [
+    EVIDENCE_PATH,
+    `${EVIDENCE_PATH}?artifactId=ev-1`,
+    `${EVIDENCE_PATH}?taskId=T-1&artifactId=ev-1`,
+    `${EVIDENCE_PATH}?workspaceId=ws&artifactId=ev-1`,
+    `${EVIDENCE_PATH}?workspaceId=ws&taskId=T-1`,
+    `${EVIDENCE_PATH}?workspaceId=&taskId=T-1&artifactId=ev-1`,
+    `${EVIDENCE_PATH}?workspaceId=ws&taskId=&artifactId=ev-1`,
+    `${EVIDENCE_PATH}?workspaceId=ws&taskId=T-1&artifactId=`,
+    `${EVIDENCE_PATH}?workspaceId=ws&workspaceId=other&taskId=T-1&artifactId=ev-1`,
+    `${EVIDENCE_PATH}?workspaceId=ws&taskId=T-1&taskId=T-2&artifactId=ev-1`,
+    `${EVIDENCE_PATH}?workspaceId=ws&taskId=T-1&artifactId=ev-1&artifactId=ev-2`,
+    `${EVIDENCE_PATH}?workspaceId=${'w'.repeat(300)}&taskId=T-1&artifactId=ev-1`,
+    `${EVIDENCE_PATH}?workspaceId=ws&taskId=${'t'.repeat(300)}&artifactId=ev-1`,
+  ]) {
+    const res = await callEvidence(route, url)
+    assert.equal(res.statusCode, 400, url)
+    assert.equal(jsonBody(res).error.code, 'invalid-request', url)
+  }
+  assert.deepEqual(evidence.calls, [], 'no malformed request reached the reader')
+})
+
+test('T10: every evidence refusal maps onto a stable HTTP status and code', async () => {
+  for (const [code, status, envelopeCode] of [
+    ['not-found', 404, 'not-found'],
+    ['forbidden', 403, 'forbidden'],
+    ['kind-not-allowed', 403, 'evidence-kind-not-allowed'],
+    ['payload-too-large', 413, 'payload-too-large'],
+    ['not-text', 415, 'unsupported-media-type'],
+    ['unavailable', 503, 'unavailable'],
+  ]) {
+    const route = evidenceRouteOf({ evidence: fakeEvidence({ ok: false, code }) })
+    const res = await callEvidence(route, evidenceUrl())
+    assert.equal(res.statusCode, status, code)
+    assert.equal(jsonBody(res).error.code, envelopeCode, code)
+    assert.equal(res.headers['cache-control'], 'no-store')
+  }
+})
+
+test('T10: a throwing evidence reader is a 500 without its message', async () => {
+  const route = evidenceRouteOf({
+    evidence: fakeEvidence(() => {
+      throw new Error('a path and a secret')
+    }),
+  })
+  const res = await callEvidence(route, evidenceUrl())
+  assert.equal(res.statusCode, 500)
+  assert.equal(jsonBody(res).error.code, 'internal')
+  assert.doesNotMatch(jsonBody(res).error.message, /path|secret/)
+})

@@ -64,6 +64,27 @@ export type ArtifactKind =
    * `gate-decision`; no existing kind is reinterpreted.
    */
   | 'gate-result'
+  /**
+   * The design document of `document` work (ADR028). Added additively by T09;
+   * no existing kind is reinterpreted.
+   */
+  | 'design-doc'
+  /**
+   * The receipt of a `manual` operation, attested by its operator (ADR028).
+   * Added additively by T09; no existing kind is reinterpreted.
+   */
+  | 'manual-receipt'
+  /**
+   * The receipt of a command run for `non-git-ops` work: what was run and what it
+   * answered, never a live shell. Added additively by T09; no existing kind is
+   * reinterpreted.
+   */
+  | 'command-receipt'
+  /**
+   * A web source cited by `research`/`analysis` work (ADR028). Added additively
+   * by T09; no existing kind is reinterpreted.
+   */
+  | 'web-citation'
 
 /** Every artifact kind, in the order §32 lists them. */
 export const ARTIFACT_KINDS: readonly ArtifactKind[] = Object.freeze([
@@ -80,6 +101,10 @@ export const ARTIFACT_KINDS: readonly ArtifactKind[] = Object.freeze([
   'checkpoint',
   'gate-decision',
   'gate-result',
+  'design-doc',
+  'manual-receipt',
+  'command-receipt',
+  'web-citation',
 ])
 
 /**

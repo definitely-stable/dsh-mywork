@@ -355,6 +355,39 @@ export function listOpenIntegrationOperations(executor: SqlExecutor): readonly I
 }
 
 /**
+ * Read the latest operation of each given task in **one statement** (T10).
+ *
+ * The batched form of the ledger's per-task read, for a board that answers for up
+ * to 200 cards per snapshot: one `task_id IN (…)` statement over the existing
+ * `integration_operation` table and its task index, then the newest row per task
+ * in memory (`updated_at`, then `operation_id`, matching the single-task read).
+ * A task with no operation simply has no entry. The caller bounds the id list;
+ * ids are bound parameters, never interpolated into SQL.
+ * @param executor - transaction or read surface to read through.
+ * @param taskIds - tasks whose latest operation is wanted.
+ * @returns each task id mapped to its latest operation, when it has one.
+ */
+export function latestIntegrationOperationsForTasks(
+  executor: SqlExecutor,
+  taskIds: readonly string[],
+): ReadonlyMap<string, IntegrationOperationRecord> {
+  const ids = [...new Set(taskIds)]
+  const latest = new Map<string, IntegrationOperationRecord>()
+  if (ids.length === 0) return latest
+  const placeholders = ids.map(() => '?').join(', ')
+  const rows = executor.all(
+    `SELECT * FROM integration_operation WHERE task_id IN (${placeholders})
+      ORDER BY task_id, updated_at DESC, operation_id DESC`,
+    ...ids,
+  )
+  for (const row of rows) {
+    const record = toRecord(row as unknown as IntegrationRow)
+    if (!latest.has(record.taskId)) latest.set(record.taskId, record)
+  }
+  return latest
+}
+
+/**
  * Advance one integration operation, guarded by the state it was read in.
  *
  * The `WHERE` clause re-states the observed state, so two callers that read the

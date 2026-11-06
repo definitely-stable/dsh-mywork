@@ -980,6 +980,15 @@ function integratorOver(app, pieces, queue) {
     gates: () => gatePortOver(app, pieces),
     attention: pieces.attention.port,
     approval: pieces.approval.port,
+    // T09: the required finish-criteria port. The scenario's review evidence has
+    // already stored the `diff` and its gates are green, so the `code` facts are
+    // stated here; the app-level composition (`app.ts`) passes the production
+    // evidence-backed provider instead.
+    finishCriteria: {
+      async factsFor(_taskId, _attemptId, callMeta) {
+        return core.ok(Object.freeze({ present: Object.freeze(['diff', 'test-report']), acceptance: 'none' }), callMeta)
+      },
+    },
     clock: pieces.clock,
     integrationSchemaVersion: () => allocationOf(app, INTEGRATION_ALLOCATION_KEY).version,
     checkout: pieces.checkout,

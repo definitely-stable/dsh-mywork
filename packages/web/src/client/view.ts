@@ -22,19 +22,22 @@ import type {
   AttentionEvidence,
   AttentionRefusalReason,
   BoardCard,
+  BoardFactProvenance,
   BoardMoves,
   BoardSnapshot,
   BoardZone,
   EpochMs,
+  EvidenceSummary,
   NeedsAttentionReason,
   RezoneTarget,
+  SessionLink,
 } from '@dsh-mywork/contracts'
 import { BOARD_LANES, LANE_TONES, laneOfState, type BoardLane, type LaneTone } from './board/lanes.ts'
 import { BOARD_INSPECTOR_MIN_WIDTH_PX } from './board/layout.ts'
 import { createBoardMotion } from './board/motion.ts'
 import { createDragScroll } from './board/drag-scroll.ts'
 import { isFinal, laneVerdict, needsReason, stepPoint, type DropVerdict, type LaneSlot } from './board/moves.ts'
-import type { BoardFeed, FeedLink, FeedState } from './feed.ts'
+import type { BoardFeed, EvidenceBodies, FeedLink, FeedState } from './feed.ts'
 import { glyph } from './icons.ts'
 import type { RefusalCode, Translate, WordKey } from './locales.ts'
 import { KNOWN_REFUSALS, type BoardMoves as MovesHandle, type MovesState } from './moves.ts'
@@ -162,6 +165,34 @@ export interface BoardViewActions {
   toggleCard(cardId: string): void
 }
 
+/** Whether the Host can prove one session link is openable (T10, C3). */
+export type SessionNavigationState =
+  /** The Host lists the session and it is not archived: opening is allowed. */
+  | 'available'
+  /** The Host catalog is still loading, so membership is not yet known. */
+  | 'loading'
+  /** The Host lists the session but it is archived. */
+  | 'archived'
+  /** The Host does not list the session: removed, foreign, or never seen. */
+  | 'unavailable'
+  /** This page has no session/workspace services to ask, so membership is unproven. */
+  | 'unverified'
+
+/**
+ * The guarded session navigation the inspector's session chip uses (T10, C3).
+ *
+ * The chip opens a session only after the Host's own list proves membership;
+ * otherwise it is disabled with the reason, and no URL is ever invented. The
+ * plugin mounts without the Host services: every method answers the honest
+ * "unverified" then.
+ */
+export interface SessionNavigation {
+  /** Membership state for one session, read from the Host's own list. */
+  state(sessionId: string): SessionNavigationState
+  /** Open one session through the supported Host navigation; false when it was not proven openable. */
+  open(sessionId: string): boolean
+}
+
 /** Everything the page receives from the seat. */
 export interface BoardPanelProps {
   /** Store read, from the seat. */
@@ -174,6 +205,10 @@ export interface BoardPanelProps {
   readonly moves: MovesHandle
   /** The attention commands, from the registration's `inject`. */
   readonly attention: AttentionHandle
+  /** The guarded session navigation, from the registration's `inject`. */
+  readonly sessions: SessionNavigation
+  /** The on-demand evidence bodies, from the registration's `inject`. */
+  readonly evidenceBodies: EvidenceBodies
   /** Translate, from the registration's `inject`. */
   readonly t: Translate
 }
@@ -269,10 +304,13 @@ function isLive(card: BoardCard): boolean {
  * @param props - the seat's share plus the registration's face.
  */
 export function BoardPanel(props: BoardPanelProps): ReactElement {
-  const { feed, t, actions, moves, attention } = props
+  const { feed, t, actions, moves, attention, sessions, evidenceBodies } = props
   const state = useSyncExternalStore(feed.subscribe, feed.getState)
   const interaction = useSyncExternalStore(moves.subscribe, moves.getState)
   const attentionState = useSyncExternalStore(attention.subscribe, attention.getState)
+  // The evidence store is read as an external snapshot too: a body arriving while
+  // the inspector is open re-renders the panel without remounting it.
+  useSyncExternalStore(evidenceBodies.subscribe, evidenceBodies.version)
   const view = props.useStore(snapshot => snapshot)
   const snapshot = state.snapshot
   const groups = useMemo(() => snapshot === undefined ? [] : groupByLane(snapshot), [snapshot])
@@ -383,7 +421,7 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
         h(Lanes, { groups, view, actions, t, now: state.now, context }),
         selected === undefined ? null : h(Inspector, {
           card: selected, laneCards: groups.find(group => group.lane === laneOfState(selected.exactState))?.cards ?? [], t, context,
-          attention, attentionState, snapshot,
+          attention, attentionState, snapshot, sessions, evidenceBodies,
           onClose: () => actions.toggleCard(selected.taskId),
         })))
       if (sheet !== undefined && sheetCard !== undefined) {
@@ -912,6 +950,11 @@ function Card(props: {
   card.moveReason === undefined
     ? null
     : h('p', { className: 'mw-move-reason' }, h('span', { className: 'mw-move-reason-label' }, t('card.reason')), card.moveReason),
+  // T10: the card carries only a marker that a live session link exists; the
+  // navigable chip lives in the inspector, where the guarded navigation is.
+  card.sessions?.some(link => link.active) === true
+    ? h('span', { className: 'mw-meta-item mw-card-session', 'data-mw-card-session': '' }, glyph('link', 12), t('card.session'))
+    : null,
   h('div', { className: 'mw-card-meta' }, ...meta))
 }
 
@@ -924,9 +967,11 @@ function Inspector(props: {
   readonly attention: AttentionHandle
   readonly attentionState: AttentionState
   readonly snapshot: BoardSnapshot
+  readonly sessions: SessionNavigation
+  readonly evidenceBodies: EvidenceBodies
   readonly onClose: () => void
 }): ReactElement {
-  const { card, t, context, onClose, attention, attentionState, snapshot } = props
+  const { card, t, context, onClose, attention, attentionState, snapshot, sessions, evidenceBodies } = props
   const seat = useRef<HTMLDivElement | null>(null)
   const dialog = useRef<HTMLDialogElement | null>(null)
   const [overlay, setOverlay] = useState(false)
@@ -1049,9 +1094,11 @@ function Inspector(props: {
       }, glyph('close', 16))),
     h('div', { key: 'body', className: 'mw-inspector-scroll' },
       h('h2', { id: `${id}-title`, className: 'mw-inspector-title' }, card.title || card.taskId),
+      h(SessionChip, { key: 'session', card, sessions, t }),
       attentionBody,
       card.moveReason === undefined ? null : h('p', { className: 'mw-inspector-reason' }, h('strong', null, t('card.reason')), card.moveReason),
       h(CardDetails, { card, id: `${id}-facts`, t }),
+      h(EvidenceList, { key: 'evidence', card, evidenceBodies, t }),
       card.exactState === 'needs-attention' && (inbox !== undefined || capability?.decisionId !== undefined)
         ? h(DecisionInbox, { key: 'inbox', inbox, attention, t })
         : null),
@@ -1097,12 +1144,165 @@ function CardDetails(props: { readonly card: BoardCard; readonly id: string; rea
     if (source !== undefined) row('attention-source', t('attention.source'), t(`attention.source.${source}`))
     if (trigger.decisionId !== undefined) row('attention-decision', t('attention.decisionId'), trigger.decisionId)
   }
+  // T10: the facts the batched read published, each row rendered from the
+  // server's value — the inspector never derives a state from a lane or a name.
+  if (card.attemptCount !== undefined) row('attempt-count', t('details.attemptCount'), String(card.attemptCount))
+  if (card.attempt !== undefined) {
+    row('attempt-id', t('details.attemptId'), card.attempt.attemptId)
+    row('attempt-state', t('details.attemptState'), t(`attemptState.${card.attempt.state}` as WordKey))
+    row('attempt-live', t('details.attemptStatus'), card.attempt.live ? t('details.live') : t('details.settled'))
+  }
+  if (card.review !== undefined) {
+    row('review-id', t('details.review'), card.review.reviewId)
+    row('review-state', t('details.reviewState'), t(`reviewState.${card.review.state}` as WordKey))
+  }
+  if (card.decision !== undefined) {
+    row('decision-id', t('details.decision'), card.decision.decisionId)
+    row('decision-state', t('details.decisionState'), t(`decisionState.${card.decision.state}` as WordKey))
+    if (card.decision.choice !== undefined) row('decision-choice', t('details.decisionChoice'), card.decision.choice)
+  }
+  if (card.integration !== undefined) {
+    row('integration-id', t('details.integration'), card.integration.operationId)
+    row('integration-state', t('details.integrationState'), t(`integrationState.${card.integration.state}` as WordKey))
+    if (card.integration.landedHeadSha !== undefined) row('integration-head', t('details.integrationHead'), card.integration.landedHeadSha)
+    if (card.integration.attentionReason !== undefined) row('integration-attention', t('attention.reason'), card.integration.attentionReason)
+  }
   if (card.roleId !== undefined) row('role', t('card.role'), card.roleId)
   if (card.assignee !== undefined) row('holder', t('details.holder'), card.assignee)
-  if (card.activeAttemptId !== undefined) row('attempt', t('details.attempt'), card.activeAttemptId)
+  if (card.activeAttemptId !== undefined) row('attempt', t('details.activeAttempt'), card.activeAttemptId)
   if (card.dependsOn.length > 0) row('deps', t('card.dependsOn'), card.dependsOn.join(', '))
   if (card.epicId !== undefined) row('epic', t('details.epic'), card.epicId)
+  // The provenance of every fact family the batched read answered for: a person
+  // can tell "this task has no attempt" from "the queue could not be read".
+  const provenance = card.provenance
+  if (provenance !== undefined) {
+    const families: readonly [keyof NonNullable<BoardCard['provenance']>, string][] = [
+      ['attempt', 'details.provenance.attempt'],
+      ['review', 'details.provenance.review'],
+      ['decision', 'details.provenance.decision'],
+      ['integration', 'details.provenance.integration'],
+      ['evidence', 'details.provenance.evidence'],
+      ['sessions', 'details.provenance.sessions'],
+    ]
+    const present = families.filter(([family]) => provenance[family] !== undefined)
+    if (present.length > 0) {
+      rows.push(h('dt', { key: 'provenance-t' }, t('details.provenance')))
+      rows.push(h('dd', { key: 'provenance-d', className: 'mw-provenance' },
+        ...present.map(([family, label]) => h('span', {
+          key: family, className: 'mw-provenance-item', 'data-mw-provenance': family,
+        }, `${t(label as WordKey)}: ${provenanceText(provenance[family] as BoardFactProvenance, t)}`))))
+    }
+  }
   return h('div', { className: 'mw-details', id }, h('dl', null, ...rows))
+}
+
+/**
+ * The words for one fact family's source.
+ * @param source - the provenance the server published.
+ * @param t - translate.
+ */
+function provenanceText(source: BoardFactProvenance, t: Translate): string {
+  return t(`provenance.${source}` as WordKey)
+}
+
+/**
+ * The card's live-session chip (T10, C3).
+ *
+ * A chip is offered only for a link the server published, and it opens the
+ * session only when the Host's own list proves membership. Otherwise it is
+ * disabled and says why — a removed, foreign or archived session never becomes a
+ * navigable URL, and this page invents none.
+ */
+function SessionChip(props: {
+  readonly card: BoardCard
+  readonly sessions: SessionNavigation
+  readonly t: Translate
+}): ReactElement | null {
+  const { card, sessions, t } = props
+  const link: SessionLink | undefined = card.sessions?.[0]
+  if (link === undefined) return null
+  const state = sessions.state(link.sessionId)
+  const openable = state === 'available'
+  const disabledReason = t(`session.state.${state}` as WordKey)
+  const live = link.activeReason === undefined
+    ? link.active ? t('session.active') : t('session.inactive')
+    : t(`session.reason.${link.activeReason}` as WordKey)
+  return h('div', {
+    className: 'mw-session',
+    'data-mw-session': link.sessionId,
+    'data-mw-session-state': state,
+    'data-mw-session-active': link.active ? '' : undefined,
+  },
+  h('button', {
+    type: 'button',
+    className: 'mw-button mw-session-open',
+    disabled: !openable,
+    title: openable ? t('session.open') : disabledReason,
+    'aria-label': openable ? t('session.open') : `${t('session.open')}: ${disabledReason}`,
+    onClick: () => {
+      if (!openable) return
+      sessions.open(link.sessionId)
+    },
+  }, glyph('link', 12), t('session.open')),
+  h('span', { className: 'mw-session-id' }, link.sessionId),
+  h('span', { className: 'mw-session-reason', 'data-mw-session-reason': link.activeReason ?? (link.active ? 'live' : 'inactive') }, live),
+  openable ? null : h('span', { className: 'mw-session-disabled', 'data-mw-session-disabled': state }, disabledReason))
+}
+
+/**
+ * The evidence refs the card's latest review package names (T10, C4).
+ *
+ * Metadata only: the snapshot never carries a body. Each row reads its body on
+ * demand from the bounded, authenticated evidence route — scoped to the card's
+ * task **and workspace** (review fix F5; without a workspace the read is not
+ * offered) — and a refusal is shown as the server's code rather than retried in
+ * a loop. The display class is worded from the closed locale key set; the raw
+ * package role stays visible beside it, so the row never mislabels the artifact.
+ */
+function EvidenceList(props: {
+  readonly card: BoardCard
+  readonly evidenceBodies: EvidenceBodies
+  readonly t: Translate
+}): ReactElement | null {
+  const { card, evidenceBodies, t } = props
+  const evidence: readonly EvidenceSummary[] | undefined = card.evidence
+  if (evidence === undefined || evidence.length === 0) return null
+  const workspaceId = card.workspaceId
+  return h('section', { className: 'mw-evidence', 'data-mw-evidence': '' },
+    h('h3', { className: 'mw-evidence-title' }, t('evidence.title')),
+    h('ul', { className: 'mw-evidence-list' }, ...evidence.map(item => {
+      const bodyState = evidenceBodies.stateOf(item.artifactId)
+      const loading = bodyState?.phase === 'loading'
+      const loadable = item.available && workspaceId !== undefined
+      return h('li', {
+        key: item.artifactId,
+        className: 'mw-evidence-item',
+        'data-mw-evidence-item': item.artifactId,
+        'data-mw-evidence-kind': item.kind,
+      },
+      h('div', { className: 'mw-evidence-head' },
+        // The display class is worded from the closed locale key set and anchored
+        // as a machine word, so a test can tell the localised class word from the
+        // raw package role beside it (review fix N4).
+        h('span', { className: 'mw-evidence-class', 'data-mw-evidence-class': item.kind }, t(`evidence.kind.${item.kind}` as WordKey)),
+        h('span', { className: 'mw-evidence-label' }, item.label),
+        loadable
+          ? h('button', {
+            type: 'button',
+            className: 'mw-button mw-evidence-load',
+            'data-mw-evidence-load': item.artifactId,
+            disabled: loading,
+            'aria-busy': loading ? 'true' : undefined,
+            onClick: () => evidenceBodies.load(card.taskId, workspaceId, item.artifactId),
+          }, loading ? t('evidence.loading') : t('evidence.load'))
+          : h('span', { className: 'mw-evidence-unavailable', 'data-mw-evidence-unavailable': item.artifactId }, t('evidence.unavailable'))),
+      bodyState?.phase === 'loaded'
+        ? h('pre', { className: 'mw-evidence-body', 'data-mw-evidence-body': item.artifactId }, bodyState.body.text)
+        : null,
+      bodyState?.phase === 'refused'
+        ? h('p', { className: 'mw-evidence-refused', 'data-mw-evidence-refused': bodyState.code }, t('evidence.refused'))
+        : null)
+    })))
 }
 
 /** The name a notice uses for its card: the title, or the id. */

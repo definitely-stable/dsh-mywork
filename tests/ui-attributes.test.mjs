@@ -52,6 +52,8 @@ const EXPECTED_ATTRIBUTES = [
   'data-mw-board-state',
   'data-mw-card',
   'data-mw-card-expanded',
+  // T10: the live-session marker on a card.
+  'data-mw-card-session',
   'data-mw-closing',
   'data-mw-decision',
   'data-mw-decision-answer',
@@ -60,6 +62,16 @@ const EXPECTED_ATTRIBUTES = [
   'data-mw-dragging',
   'data-mw-drop',
   'data-mw-empty',
+  // T10: the on-demand evidence list in the single inspector: one anchor per
+  // body, its load control, the loaded text, and the server's refusal.
+  'data-mw-evidence',
+  'data-mw-evidence-body',
+  'data-mw-evidence-class',
+  'data-mw-evidence-item',
+  'data-mw-evidence-kind',
+  'data-mw-evidence-load',
+  'data-mw-evidence-refused',
+  'data-mw-evidence-unavailable',
   'data-mw-focus',
   'data-mw-focused',
   'data-mw-inspector',
@@ -72,7 +84,16 @@ const EXPECTED_ATTRIBUTES = [
   'data-mw-panel',
   'data-mw-panel-state',
   'data-mw-pending',
+  // T10: the per-family provenance of a card's facts.
+  'data-mw-provenance',
   'data-mw-refusal',
+  // T10: the guarded session chip: the link, the Host membership state, whether
+  // it is live, why, and the disabled reason.
+  'data-mw-session',
+  'data-mw-session-active',
+  'data-mw-session-disabled',
+  'data-mw-session-reason',
+  'data-mw-session-state',
   'data-mw-stale',
   'data-mw-state',
   'data-mw-target',

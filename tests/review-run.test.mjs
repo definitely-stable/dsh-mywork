@@ -61,6 +61,7 @@ async function openBook(name) {
       'attempt-worktree',
       controller.MODEL_REQUEST_ALLOCATION_KEY,
       controller.MODEL_REQUEST_EVENTS_ALLOCATION_KEY,
+      controller.MODEL_REQUEST_PRICING_ALLOCATION_KEY,
       controller.REVIEW_RUN_ALLOCATION_KEY,
       controller.REVIEW_RUN_ESCALATION_ALLOCATION_KEY,
     ].map(key => allocator.allocate({ key }))
@@ -75,8 +76,9 @@ async function openBook(name) {
         execution.createAttemptWorktreeMigration(numbers[0]),
         controller.createModelRequestMigration(numbers[1]),
         controller.createModelRequestEventsMigration(numbers[2]),
-        controller.createReviewRunMigration(numbers[3]),
-        controller.createReviewRunEscalationMigration(numbers[4]),
+        controller.createModelRequestPricingMigration(numbers[3]),
+        controller.createReviewRunMigration(numbers[4]),
+        controller.createReviewRunEscalationMigration(numbers[5]),
       ],
     ]),
   })

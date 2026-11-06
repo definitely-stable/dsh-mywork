@@ -111,8 +111,10 @@ export function baselineRequire() {
 }
 
 /**
- * A client root context answering `slots` and `effect`; `locale` is optional.
- * @param options - `{ locale }` to provide a locale service.
+ * A client root context answering `slots` and `effect`; `locale` and Host
+ * `services` are optional (T10: the session chip resolves `uiWorkspace`,
+ * `sessions` and `workspaces` through the context's own `get`).
+ * @param options - `{ locale, services }` to provide those services.
  * @returns the context plus what the registrations recorded.
  */
 export function fakeClientContext(options = {}) {
@@ -151,6 +153,9 @@ export function fakeClientContext(options = {}) {
     },
   }
   if (options.locale !== undefined) context.locale = options.locale
+  if (options.services !== undefined) {
+    context.get = name => options.services[name]
+  }
   return context
 }
 

@@ -658,6 +658,13 @@ test('the composed integration surface re-enters a settled operation (deployment
     gates: () => gates,
     attention,
     approval,
+    // T09: the required finish-criteria port; this scenario's `code` facts are
+    // satisfied by the reviewed diff and the recorded green gate run.
+    finishCriteria: {
+      async factsFor(_taskId, _attemptId, callMeta) {
+        return core.ok(Object.freeze({ present: Object.freeze(['diff', 'test-report']), acceptance: 'none' }), callMeta)
+      },
+    },
     clock,
     integrationSchemaVersion: () => INTEGRATION_VERSION,
     checkout: CHECKOUT,

@@ -468,6 +468,14 @@ async function scenario(options = {}) {
     gates: () => gates,
     attention,
     approval,
+    // T09: the required finish-criteria port. This suite proves the composition of
+    // the eight pre-T09 checks, so its scenarios state the `code` facts as
+    // satisfied; the gating behaviour itself is `tests/work-finish.test.mjs`.
+    finishCriteria: {
+      async factsFor(_taskId, _attemptId, callMeta) {
+        return core.ok(Object.freeze({ present: Object.freeze(['diff', 'test-report']), acceptance: 'none' }), callMeta)
+      },
+    },
     clock,
     integrationSchemaVersion: () => version,
     checkout: CHECKOUT,
@@ -912,6 +920,11 @@ test('a composition mistake fails where it was wired, not as an integration', ()
     gates: () => undefined,
     attention: attentionWriter(),
     approval: approvalPort(),
+    finishCriteria: {
+      async factsFor(_taskId, _attemptId, callMeta) {
+        return core.ok(Object.freeze({ present: Object.freeze(['diff', 'test-report']), acceptance: 'none' }), callMeta)
+      },
+    },
     clock: new adapterTesting.FakeClock(1_000),
     integrationSchemaVersion: () => undefined,
     checkout: CHECKOUT,
@@ -926,6 +939,8 @@ test('a composition mistake fails where it was wired, not as an integration', ()
   assert.throws(() => controller.createIntegrationComposition({ ...base(), approval: {} }), TypeError)
   assert.throws(() => controller.createIntegrationComposition({ ...base(), approval: { request: () => {} } }), TypeError)
   assert.throws(() => controller.createIntegrationComposition({ ...base(), approval: undefined }), TypeError)
+  assert.throws(() => controller.createIntegrationComposition({ ...base(), finishCriteria: undefined }), TypeError)
+  assert.throws(() => controller.createIntegrationComposition({ ...base(), finishCriteria: {} }), TypeError)
   assert.throws(() => controller.createIntegrationComposition({ ...base(), checkout: '' }), TypeError)
   assert.throws(() => controller.createIntegrationComposition({ ...base(), checkout: undefined }), TypeError)
   assert.throws(() => controller.createIntegrationComposition({ ...base(), store: undefined }), TypeError)

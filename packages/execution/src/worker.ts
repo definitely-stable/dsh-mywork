@@ -67,6 +67,7 @@ import type {
   WorktreeRef,
   WorktreeRegistration,
   WorkspaceId,
+  WorkType,
 } from '@dsh-mywork/contracts'
 import {
   ATTEMPT_RUN_STATE_UNKNOWN,
@@ -76,10 +77,11 @@ import {
   GIT_SHA_LENGTH,
   isAttemptRunStateUnknown,
   isAttemptRunYielded,
+  isWorkType,
   MYWORK_ERROR_CODES,
   resolveWorktreeRefusal,
 } from '@dsh-mywork/contracts'
-import { attemptYieldRefusal, fail, MyWorkError, ok } from '@dsh-mywork/core'
+import { attemptYieldRefusal, fail, MyWorkError, ok, runnableWorkTypeRefusal } from '@dsh-mywork/core'
 import type { ArtifactStore } from '@dsh-mywork/evidence'
 import type { MyWorkStore } from '@dsh-mywork/storage'
 
@@ -245,6 +247,18 @@ export interface WorkerAdmission {
   readonly frozen: FrozenRevisions
   /** Task text handed to the agent; the worker adds the identity lines. */
   readonly instructions: string
+  /**
+   * Work type of the task the admission is about (ADR028, plan 26 §B3, T09).
+   *
+   * The scheduler's decision carries the graph's own per-task type here so the
+   * worker can choose the work *plan* before the claim and before any worktree
+   * exists. Absent means `code`, the pre-T09 behaviour: every accepted slice
+   * admitted work without this field, so a composition that does not write it
+   * keeps running the code path unchanged. This build executes only `code`;
+   * every other declared type is refused with the typed capability refusal
+   * before the claim ({@link runnableWorkTypeRefusal}).
+   */
+  readonly workType?: WorkType
   /** Operation identity of the whole admission (§9). */
   readonly meta: OperationMeta
 }
@@ -616,6 +630,15 @@ function requireAdmission(admission: WorkerAdmission): void {
     throw new ExecutionError('invalid-input', `dsh-mywork: baseSha must be ${GIT_SHA_LENGTH} lowercase hex characters`)
   }
   requireText(input['instructions'], 'instructions')
+  // T09: a present work type must be one of the closed six. Absent is `code`, so
+  // no accepted admission changes meaning; a value the contract does not carry is
+  // a malformed admission, not a type the worker may guess at.
+  if (input['workType'] !== undefined && !isWorkType(input['workType'])) {
+    throw new ExecutionError(
+      'invalid-input',
+      `dsh-mywork: worker admission workType ${JSON.stringify(input['workType'])} is not one of the six work types (ADR028)`,
+    )
+  }
   const scope = requireObject(input['scope'], 'the run scope')
   requireText(scope['agentPreset'], 'scope.agentPreset')
   requireObject(input['frozen'], 'the frozen revisions')
@@ -1744,6 +1767,13 @@ export function createWorker(deps: WorkerDeps): Worker {
     ): Promise<Result<AttemptRunReport>> {
       requireAdmission(admission)
       const meta = admission.meta
+      // T09 (plan 26 §B5, ADR028): the work type chooses the plan **before** the
+      // claim and before any worktree or Git branch exists. This build runs the
+      // `code` path only; every other declared type is a typed capability refusal
+      // here, never a silently-executed code path. Nothing is written: the saga is
+      // not asked, so the refusal mints no attempt and releases no slot.
+      const notRunnable = runnableWorkTypeRefusal(admission.workType)
+      if (notRunnable !== undefined) return fail(notRunnable, meta)
       const claimed = await call('the claim', meta, () =>
         saga.claim({
           taskId: admission.taskId,

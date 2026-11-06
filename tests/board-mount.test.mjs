@@ -32,6 +32,10 @@ const { Context } = await import('@deepseek-ai/cordis')
 const SNAPSHOT_PATH = '/api/mywork/v1/board/snapshot'
 const EVENTS_PATH = '/api/mywork/v1/events'
 const MOVES_PATH = '/api/mywork/v1/board/moves'
+// T10: the on-demand evidence body route. Named through the controller's own
+// export, so the path the mount registers and the path a client calls cannot
+// drift apart; the pinned literal is asserted in the mount test below.
+const EVIDENCE_PATH = controller.BOARD_EVIDENCE_PATH
 
 /** A web server that records registrations and hands back disposers. */
 function fakeWebServer() {
@@ -135,6 +139,7 @@ test('the controller mounts and unloads on a bare Cordis context, registering no
 })
 
 test('with webServer and connection present, board and all operator routes mount and unload together', async () => {
+  assert.equal(EVIDENCE_PATH, '/api/mywork/v1/board/evidence', 'the pinned evidence path is what the route registers')
   const web = fakeWebServer()
   const { fiber } = await mount({ web, connection: fakeConnection(undefined) })
   assert.deepEqual(
@@ -142,11 +147,14 @@ test('with webServer and connection present, board and all operator routes mount
     [`exact ${SNAPSHOT_PATH}`, `exact ${EVENTS_PATH}`, `exact ${MOVES_PATH}`,
       'exact /api/mywork/v1/decisions/pending', 'exact /api/mywork/v1/decisions/answer',
       'exact /api/mywork/v1/board/attention/resolve',
-      'exact /api/mywork/v1/decisions/delivery'].sort(),
+      'exact /api/mywork/v1/decisions/delivery',
+      // T10: one bounded, authenticated body read per artifact, mounted with the
+      // rest of the board envelope.
+      `exact ${EVIDENCE_PATH}`].sort(),
   )
   await fiber.dispose()
   assert.equal(web.routes.size, 0, 'unloading the controller removes its routes')
-  assert.equal(web.disposed, 7)
+  assert.equal(web.disposed, 8)
 })
 
 test('routes follow the services: they appear when the platform arrives later', async () => {
@@ -160,7 +168,7 @@ test('routes follow the services: they appear when the platform arrives later', 
     },
   })
   await provider.await()
-  assert.equal(web.routes.size, 7)
+  assert.equal(web.routes.size, 8, 'the board envelope including the T10 evidence route mounts with the platform')
   await provider.dispose()
   assert.equal(web.routes.size, 0)
   await fiber.dispose()

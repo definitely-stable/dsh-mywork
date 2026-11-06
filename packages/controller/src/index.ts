@@ -32,6 +32,8 @@ import {
   type AttemptRunYieldProbe,
   type ClockPort,
   type ControllerInfo,
+  type DiagnosticReport,
+  type ModelRateTable,
   type MyWorkController,
   type TaskGraphPort,
 } from '@dsh-mywork/contracts'
@@ -68,7 +70,7 @@ import {
   type AttemptRunCheckpointStore,
   type AttemptRunSessionBook,
 } from './attempt-run.ts'
-import { createModelRequestLedger, mountModelRequestGuard, type ModelRequestHost } from './model-request.ts'
+import { createModelRequestLedger, mountModelRequestGuard, readModelRates, type ModelRequestHost } from './model-request.ts'
 import type { AttentionCommands } from './attention-commands.ts'
 import { createReviewRunBook, mountReviewVerdictTool, type ReviewVerdictToolHost } from './review-run.ts'
 import { workspaceFromRow } from './team-state.ts'
@@ -76,6 +78,7 @@ import { TEAM_WORKSPACE_FIELDS, TEAM_WORKSPACE_TABLE } from './team-state-schema
 import { createMyWorkApplication } from './app.ts'
 import { createBoardCommandService, type BoardCommandService } from './board-commands.ts'
 import { BOARD_FRESH_MS, BOARD_READ_TIMEOUT_MS, BOARD_TIMER_MAX_MS, createBoardReadService, isTimerBudget } from './board-read.ts'
+import { createBoardEvidenceReader, type BoardEvidenceReads } from './board-facts.ts'
 import { createBoardPersistence, type BoardPersistence, type BoardStoreBackend } from './board-store.ts'
 import { checkInvariants, invariantError, type InvariantReport } from './invariant.ts'
 import { createBoardRouteSet, type BoardRouteConnection, type BoardWebRoute } from './web-routes.ts'
@@ -361,7 +364,9 @@ export {
   INTEGRATION_CAPACITY,
   INTEGRATION_CORRELATION_ID,
   INTEGRATION_EVENT_BY_STATE,
+  createEvidenceFinishCriteria,
   createIntegrationComposition,
+  type EvidenceFinishCriteriaDeps,
   type IntegrationAttentionWriter,
   type IntegrationComposition,
   type IntegrationCompositionDeps,
@@ -448,12 +453,15 @@ export {
   MODEL_REQUEST_ALLOCATION_KEY,
   MODEL_REQUEST_EVENTS_ALLOCATION_KEY,
   MODEL_REQUEST_EVENTS_SCHEMA_NAME,
+  MODEL_REQUEST_PRICING_ALLOCATION_KEY,
+  MODEL_REQUEST_PRICING_SCHEMA_NAME,
   MODEL_REQUEST_SCHEMA_NAME,
   MODEL_REQUEST_TABLE,
   MODEL_SESSION_TABLE,
   createModelRequestEventsMigration,
   createModelRequestLedger,
   createModelRequestMigration,
+  createModelRequestPricingMigration,
   modelRequestKey,
   mountModelRequestGuard,
   type ModelRequestEstimate,
@@ -625,6 +633,22 @@ export {
   type AttentionReader,
   type AttentionReaderSources,
 } from './board-attention.ts'
+/** The board's batched authoritative facts and on-demand evidence body read (`T10`). */
+export {
+  BOARD_EVIDENCE_ID_MAX_LENGTH,
+  BOARD_EVIDENCE_KINDS,
+  BOARD_EVIDENCE_MAX_BYTES,
+  createBoardEvidenceReader,
+  createBoardFactsReader,
+  type BoardEvidenceBody,
+  type BoardEvidenceOutcome,
+  type BoardEvidenceReaderOptions,
+  type BoardEvidenceReads,
+  type BoardEvidenceRefusal,
+  type BoardEvidenceRequest,
+  type BoardFactsReader,
+  type BoardFactsSources,
+} from './board-facts.ts'
 /** The operator's resolve-attention command surface (`T08-A1`). */
 export {
   ATTENTION_RESOLUTION_SCHEMA,
@@ -905,6 +929,7 @@ export {
 } from './board-commands.ts'
 export {
   BOARD_EVENTS_PATH,
+  BOARD_EVIDENCE_PATH,
   BOARD_HEARTBEAT_MS,
   BOARD_MAX_STREAMS,
   BOARD_MOVES_PATH,
@@ -989,6 +1014,31 @@ export interface Config {
    * of at most {@link BOARD_TIMER_MAX_MS}.
    */
   boardReadTimeoutMs?: number
+  /**
+   * Price of every model route the deployment runs on (T05-C tails), keyed
+   * `provider/model`, each `{ provider, model, inputPerToken, outputPerToken }`
+   * in the unit the §30 cost limits are stated in.
+   *
+   * A request is priced from the input/output tokens its provider reported and
+   * the rate of the route it ran on, and the price is persisted with the request,
+   * so a later change of this table never rewrites what work already cost. A
+   * route with no entry here has an **unknown** cost — never a free one — and a
+   * declared money limit then refuses the step as `limit-unverifiable`. Absent
+   * means this deployment prices nothing. Malformed values fail the mount.
+   */
+  modelRates?: ModelRateTable
+  /**
+   * Provider calls one model step may retry beyond the first (T05-C tails), from
+   * the adapter's retry policy. An integer of at least `0`; absent means the
+   * historical one call.
+   *
+   * DSH can retry one provider call without telling a plugin in advance, so a
+   * declared envelope makes the pre-step reserve `(1 + envelope) × estimate`
+   * before the first call; the reported usage replaces that reservation at
+   * settle and the unused rest is released. A malformed value fails the mount
+   * rather than silently reading as "no retries".
+   */
+  providerRetryEnvelope?: number
 }
 
 /**
@@ -1004,6 +1054,46 @@ export function boardReadTimeoutOf(config?: Config): number {
     throw new TypeError(
       `dsh-mywork: boardReadTimeoutMs must be a positive integer of at most ${String(BOARD_TIMER_MAX_MS)} ms, received ${JSON.stringify(config?.boardReadTimeoutMs)}`,
     )
+  }
+  return value
+}
+
+/**
+ * The route-price table the row declared (`modelRates`, T05-C tails).
+ *
+ * Validated here, before the ledger exists, so a profile typo fails the mount
+ * instead of silently leaving some routes unpriced: a key that disagrees with the
+ * route it describes, an unknown field, a negative or non-numeric rate are all
+ * refused. Absent means no route is priced; an empty object means the same thing,
+ * stated explicitly. The table's own validator lives beside the ledger that
+ * prices with it (`readModelRates`), so the config door and the ledger cannot
+ * disagree about what a rate is.
+ * @param config - the row configuration.
+ * @returns the validated table, or `undefined` when the row declared none.
+ * @throws {TypeError} when the declaration is malformed.
+ */
+export function modelRatesOf(config?: Config): ModelRateTable | undefined {
+  const value: unknown = config?.modelRates
+  if (value === undefined) return undefined
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError(`dsh-mywork: modelRates must be an object keyed by "provider/model", received ${JSON.stringify(value)}`)
+  }
+  return readModelRates(value as ModelRateTable)
+}
+
+/**
+ * The provider-retry envelope the row declared (`providerRetryEnvelope`, T05-C
+ * tails): provider calls one step may retry beyond the first.
+ * @param config - the row configuration.
+ * @returns the envelope in calls; `0` when the row declared none.
+ * @throws {TypeError} when the value is not a non-negative integer — a typo must
+ *   not read as "no retries".
+ */
+export function providerRetryEnvelopeOf(config?: Config): number {
+  const value: unknown = config?.providerRetryEnvelope
+  if (value === undefined) return 0
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new TypeError(`dsh-mywork: providerRetryEnvelope must be a non-negative integer, received ${JSON.stringify(value)}`)
   }
   return value
 }
@@ -1088,6 +1178,10 @@ export function liveAttemptRuntime(
 export async function apply(ctx: Context, config?: Config): Promise<void> {
   const resolved = resolveControllerConfig(config)
   const boardReadTimeoutMs = boardReadTimeoutOf(config)
+  // T05-C tails: the deployment's route prices and retry envelope are validated
+  // before anything is composed, so a profile typo fails the mount.
+  const modelRates = modelRatesOf(config)
+  const providerRetryEnvelope = providerRetryEnvelopeOf(config)
   const clock = resolveClock(ctx)
   const service = new MyWorkControllerService(ctx, resolved, clock)
   const adapters = new MyWorkAdaptersService(ctx)
@@ -1116,6 +1210,13 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   const modelRequests = createModelRequestLedger({
     store: () => app.store,
     clock,
+    // T05-C tails: a request is priced from the declared route rates, and a
+    // declared retry envelope reserves every provider call before the first one.
+    ...(modelRates === undefined ? {} : { rates: modelRates }),
+    retryEnvelope: providerRetryEnvelope,
+    // The doctor reports the meter's real availability: the service is resolved on
+    // every probe, so a reloaded or absent `tokenMeter` plugin is reported honestly.
+    meterAvailable: () => tokenMeterAvailable(ctx),
     // One workspace's row, read inside the reservation: an unrelated malformed
     // declaration does not stop every workspace, and a limit changed meanwhile
     // is not decided on a stale copy.
@@ -1126,6 +1227,10 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
       return row === undefined ? undefined : workspaceFromRow(row).budget
     },
   })
+  // T05-C tails: the book's doctor is reachable from the published control-plane
+  // service (`myworkController`) — the embeds/resident entry gets the service, not
+  // this closure, so the read is attached to it rather than kept local.
+  service.attachModelRequestDiagnostics(() => modelRequests.diagnostics())
   const runCheckpoints = createAttemptRunCheckpointStore(() => app.store, clock)
   const liveRun = attemptRuntimeEnabled(config)
     ? liveAttemptRuntime(
@@ -1234,10 +1339,10 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     resolveGraph,
     persistence,
     moves: () => (commands?.available() === true ? boardMoves() : undefined),
-    // T08-A2: the durable attention facts the card renders, read through the
-    // application's own reader. A card that is not in `needs-attention` carries
-    // none, and a reader that throws leaves the rest of the snapshot intact.
-    attentionOf: tasks => app.attentionFacts(tasks),
+    // T10: the one batched authoritative-facts seam. It reads every family from
+    // the store that owns it, bounded like the attention batch; a failing family
+    // costs its own fields, never the snapshot.
+    factsOf: tasks => app.boardFacts(tasks),
     // T08-A: what operator commands this deployment accepts at all. Per-card
     // capability says what a card allows; this says whether the surface exists.
     commands: () => (app.attention.available() ? Object.freeze(['task.resolve-attention' as const]) : undefined),
@@ -1268,7 +1373,12 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     },
     'mywork controller shutdown',
   )
-  mountBoardRoutes(ctx, board, commands, app.humanDecisions, app.attention, app.decisionDeliveries)
+  mountBoardRoutes(
+    ctx, board, commands, app.humanDecisions, app.attention, app.decisionDeliveries,
+    // T10: one artifact body per request, read through the open store's artifact
+    // store on demand; the reader refuses an absent store with a typed code.
+    createBoardEvidenceReader({ artifacts: () => app.evidence?.artifacts }),
+  )
   const meter = resolvedTokenMeter(() => ctx.get('tokenMeter'))
   mountModelRequestGuard(ctx as unknown as ModelRequestHost, modelRequests, {
     estimate: session => knownAmount(meter.measure(session).totalTokens),
@@ -1351,6 +1461,7 @@ function mountBoardRoutes(
   decisions: HumanDecisionCommands,
   attention: AttentionCommands,
   deliveries: DecisionDeliveryReads,
+  evidence: BoardEvidenceReads,
 ): void {
   void ctx.inject(['webServer', 'connection'], web => {
     const platform = web as unknown as {
@@ -1358,7 +1469,9 @@ function mountBoardRoutes(
       readonly connection: BoardRouteConnection
     }
     web.effect(() => {
-      const set = createBoardRouteSet({ board, connection: platform.connection, commands, decisions, attention, delivery: deliveries })
+      const set = createBoardRouteSet({
+        board, connection: platform.connection, commands, decisions, attention, delivery: deliveries, evidence,
+      })
       const disposers: Array<() => void> = []
       try {
         for (const route of set.routes) {
@@ -1409,6 +1522,25 @@ function resolveClock(ctx: Context): ClockPort {
 }
 
 /**
+ * Whether the platform currently provides a token meter (T05-C tails).
+ *
+ * Asked on every doctor reading, not captured at mount: `tokenMeter` is a plugin
+ * of its own and may load, unload or reload after this row mounted, so a captured
+ * answer would report a state of the world that may no longer hold. A probe that
+ * throws reads as "not available" — never as "available but zero".
+ * @param ctx - the plugin's host context.
+ * @returns whether a usable meter is provided right now.
+ */
+function tokenMeterAvailable(ctx: Context): boolean {
+  try {
+    const meter = ctx.get('tokenMeter') as { readonly measure?: unknown } | null | undefined
+    return meter !== null && typeof meter === 'object' && typeof meter.measure === 'function'
+  } catch {
+    return false
+  }
+}
+
+/**
  * SQLite part of the mount diagnostic (S5-03): the linked library version and
  * whether it carries the WAL-reset fix. Reporting only — an unsafe runtime
  * still mounts; refusing it is the release/doctor policy's call, not this
@@ -1430,6 +1562,8 @@ export class MyWorkControllerService extends Service implements MyWorkController
   private state: ControllerState
   private readonly config: ControllerConfig
   private readonly clock: ClockPort
+  /** The attached model-request doctor; absent until `apply` composes the book. */
+  private modelRequestDoctor: (() => readonly DiagnosticReport[]) | undefined
 
   /**
    * @param ctx - the context the service is registered in; the owning fiber
@@ -1452,6 +1586,44 @@ export class MyWorkControllerService extends Service implements MyWorkController
       version: CONTROLLER_VERSION,
       boundedContexts: BOUNDED_CONTEXTS,
     })
+  }
+
+  /**
+   * Attach the read-only model-request doctor to the published service (T05-C
+   * tails).
+   *
+   * `apply` owns the `ModelRequestLedger`, but the embeds and the resident entry
+   * get the *service*, so the doctor is reached through it rather than through a
+   * closure only the row can see. Creating the ledger happens after the service
+   * is constructed, which is why this is an attachment and not a constructor
+   * argument.
+   * @param read - the doctor reading, called on each request.
+   */
+  attachModelRequestDiagnostics(read: () => readonly DiagnosticReport[]): void {
+    this.modelRequestDoctor = read
+  }
+
+  /**
+   * The T05-C doctor of the model-request book: its state, the token meter's
+   * availability, unknown usage, retry charges, tracked sessions and rate
+   * coverage, in the canonical `DiagnosticReport` shape.
+   *
+   * A composition that never attached a book says so (an `unknown`, not an empty
+   * "all good" report), and this method never writes: it is the read-only door
+   * the full doctor/CLI (T17) will consume.
+   */
+  modelRequestDiagnostics(): readonly DiagnosticReport[] {
+    const read = this.modelRequestDoctor
+    if (read === undefined) {
+      return Object.freeze([
+        Object.freeze({
+          check: 'model-request.book',
+          severity: 'warning' as const,
+          detail: 'unknown: this composition did not attach a model-request book',
+        }),
+      ])
+    }
+    return read()
   }
 
   /**

@@ -54,12 +54,15 @@
 import {
   MYWORK_ERROR_CODES,
   REVIEW_TERMINAL_STATES,
+  type ArtifactKind,
   type AttemptGatePort,
   type AttemptGateRequest,
   type AttemptId,
   type AttemptRecord,
   type ClockPort,
   type EpochMs,
+  type FinishCriteriaFacts,
+  type FinishCriteriaPort,
   type GateRunResult,
   type GitCallOptions,
   type GitCommitRequest,
@@ -84,6 +87,7 @@ import { MyWorkError, canTransitionTask, defineOperationMeta, fail, ok } from '@
 import {
   createIntegrator,
   isIntegrationTerminal,
+  latestIntegrationOperationsForTasks,
   readAttempt,
   readIntegrationOperation,
   readLiveAttempt,
@@ -218,6 +222,18 @@ export interface IntegrationCompositionDeps {
    * `createIntegrationApproval` (`./integration-approval.ts`).
    */
   readonly approval: IntegrationApprovalPort
+  /**
+   * Where the completion path reads the finish-criteria facts of a task (T09,
+   * ADR028; plan 26 §B4).
+   *
+   * Required, like {@link approval}: no work type reaches `done` without verified
+   * finish criteria, and a composition that forgot the port must fail where it is
+   * wired rather than integrate without the last gate. The production
+   * implementation is {@link createEvidenceFinishCriteria}, which reads the
+   * stored artifact kinds and projects the deployment's own test evidence; a test
+   * composes a fake that states the facts it wants.
+   */
+  readonly finishCriteria: FinishCriteriaPort
   /** Time source; a fake clock keeps every record deterministic in tests. */
   readonly clock: ClockPort
   /**
@@ -342,6 +358,16 @@ export interface IntegrationComposition {
    * all — the same "no fact" answer as an unreadable store.
    */
   operationForTask(taskId: TaskId): IntegrationOperationRecord | undefined
+  /**
+   * The latest integration operation of each given task, in **one statement**
+   * (T10).
+   *
+   * The batched form of {@link operationForTask}, for the board's facts read: one
+   * query over the ledger's task index, newest row per task, instead of one
+   * statement per card. A task with no operation has no entry.
+   * @param taskIds - tasks whose latest operation is wanted.
+   */
+  operationsForTasks(taskIds: readonly TaskId[]): ReadonlyMap<TaskId, IntegrationOperationRecord>
   /** The retained records, oldest first. */
   entries(): readonly IntegrationRecord[]
   /** A frozen snapshot of the counters. */
@@ -489,6 +515,122 @@ interface AttentionTransitionMeta extends OperationMeta {
 }
 
 /**
+ * Everything the evidence-backed finish-criteria provider reads through.
+ *
+ * A resolver rather than a store instance for the same reason every other seam in
+ * this composition is one: the controller store exists only while this leadership
+ * holds it, and a captured instance would keep reading a database the next
+ * leadership already closed.
+ */
+export interface EvidenceFinishCriteriaDeps {
+  /** The open controller store the artifact rows and the integration ledger live in. */
+  readonly store: () => MyWorkStore | undefined
+}
+
+/**
+ * SQL: the distinct evidence kinds stored for one attempt, plus the task-level
+ * evidence that names no attempt (a published `design-doc`, a `manual-receipt`).
+ *
+ * Attempt-scoped on purpose: a kind that only a *previous* attempt of the same
+ * task produced must not satisfy this attempt's criteria, while evidence the work
+ * type allows at task level (ADR028's publish path) has no attempt to name.
+ */
+const EVIDENCE_KINDS_SQL =
+  'SELECT DISTINCT kind FROM artifacts WHERE attempt_id = ? OR (task_id = ? AND attempt_id IS NULL)'
+
+/**
+ * Whether a recorded gate run admits the head it ran against.
+ * @param serialized - the operation row's `gates` column, as stored.
+ */
+function recordedGatesPass(serialized: string | null | undefined): boolean {
+  if (serialized === null || serialized === undefined || serialized === '') return false
+  try {
+    const parsed: unknown = JSON.parse(serialized)
+    return Array.isArray(parsed) && parsed.length > 0
+      && (parsed as readonly { readonly verdict?: unknown }[]).every(result => result.verdict === 'pass')
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The production finish-criteria provider (T09, ADR028; plan 26 §B4).
+ *
+ * It states exactly what this slice can prove, and nothing else:
+ *
+ * - **`present`** is the set of `ArtifactKind`s the evidence store holds for this
+ *   attempt (plus task-level evidence that names no attempt). This is the read the
+ *   eight completion checks never made: they re-verify the approval and the gate
+ *   run, but they do not look at the Artifact Store.
+ * - **`test-report`** is projected from the integration's recorded gate run. This
+ *   build has no separate `test-report` writer (R-74: the run stores `gate-result`
+ *   rows), and the workspace gate run for the integrated head *is* the test
+ *   evidence; the projection is added only when every recorded verdict passed, so
+ *   it can never outrun a red gate the finalize also refuses. Its one
+ *   non-attempt-scoped reading is deliberate and bounded (T09 review F6): the run
+ *   is looked up by the finalize's operation id first and by the task's newest
+ *   ledger row only when that id names no row, so a resume whose derived identity
+ *   is not the ledger row's cannot lose its own test evidence. The finalize's own
+ *   `record.gates` check remains the authority; the projection only states it.
+ * - **`acceptance`** is `none`: this build has no `work-acceptance` `HumanDecision`
+ *   trigger yet (T09-remainder), so no acceptance record exists for any work type.
+ *   `code` does not need one — its acceptance is the integration approval the
+ *   finalize re-verified — and an `always` work type would be refused
+ *   `FINISH_CRITERIA_UNMET` for it.
+ *
+ * It deliberately does **not** prove the kinds this runtime never produces
+ * (`design-doc`, `manual-receipt`, `command-receipt`, `web-citation`) or any
+ * work-acceptance answer: those belong to the non-Git T09 paths that remain open,
+ * and this provider reports their absence rather than inventing them.
+ * @param deps - the controller store resolver.
+ * @returns the port the integrator's finalize asks for its facts.
+ */
+export function createEvidenceFinishCriteria(deps: EvidenceFinishCriteriaDeps): FinishCriteriaPort {
+  return Object.freeze({
+    async factsFor(taskId: TaskId, attemptId: AttemptId, meta: OperationMeta): Promise<Result<FinishCriteriaFacts>> {
+      const store = deps.store()
+      if (store === undefined) {
+        return fail(
+          new MyWorkError('ADAPTER_UNAVAILABLE', `dsh-mywork: the controller store is not open, so the evidence of task "${taskId}" cannot be read`, {
+            details: { taskId, attemptId, reason: 'store-unavailable' },
+          }),
+          meta,
+        )
+      }
+      try {
+        const present = new Set<ArtifactKind>()
+        for (const row of store.read(reader => reader.all(EVIDENCE_KINDS_SQL, attemptId, taskId))) {
+          const kind = row['kind']
+          if (typeof kind === 'string') present.add(kind as ArtifactKind)
+        }
+        // The operation this finalize belongs to is the ledger row under the
+        // operation identity; a resume may carry a derived identity, so the task's
+        // newest row is the fallback rather than a silent "no gates ran".
+        const gates = store.read(reader => {
+          const byOperation = reader.get(
+            'SELECT gates FROM integration_operation WHERE operation_id = ?',
+            meta.operationId,
+          )
+          if (byOperation !== undefined) return byOperation['gates'] as string | null
+          const latest = reader.get(
+            'SELECT gates FROM integration_operation WHERE task_id = ? ORDER BY updated_at DESC, operation_id DESC LIMIT 1',
+            taskId,
+          )
+          return latest === undefined ? undefined : (latest['gates'] as string | null)
+        })
+        if (recordedGatesPass(gates)) present.add('test-report')
+        return ok(Object.freeze({ present: Object.freeze([...present]), acceptance: 'none' as const }), meta)
+      } catch (error) {
+        return fail(
+          thrownShape(error, `reading the evidence kinds of attempt "${attemptId}"`, 'ADAPTER_UNAVAILABLE'),
+          meta,
+        )
+      }
+    },
+  })
+}
+
+/**
  * Build the integrator over the durable state this deployment holds.
  *
  * The integrator is bound lazily, on the first call, because its dependencies
@@ -526,6 +668,15 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
   ) {
     throw new TypeError(
       'dsh-mywork: an integration composition needs an approval port with request() and read()',
+    )
+  }
+  // T09 (plan 26 §B4): the completion gate is required, not optional. A
+  // composition that cannot answer the finish-criteria facts cannot finalize a
+  // task, and it must say so where it is wired rather than integrate without the
+  // work type's own evidence check.
+  if (deps.finishCriteria === null || typeof deps.finishCriteria?.factsFor !== 'function') {
+    throw new TypeError(
+      'dsh-mywork: an integration composition needs a finish-criteria port with factsFor()',
     )
   }
   if (typeof deps.checkout !== 'string' || deps.checkout.trim() === '') {
@@ -1063,6 +1214,7 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
         gates: gatesPort,
         escalation: escalationPort,
         approval: deps.approval,
+        finishCriteria: deps.finishCriteria,
         clock,
         integrationSchemaVersion: version,
       })
@@ -1204,6 +1356,17 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
 
     operationForTask(taskId: TaskId): IntegrationOperationRecord | undefined {
       return typeof taskId === 'string' && taskId.trim() !== '' ? rowOfTask(taskId) : undefined
+    },
+
+    operationsForTasks(taskIds: readonly TaskId[]): ReadonlyMap<TaskId, IntegrationOperationRecord> {
+      const store = deps.store()
+      // Unlike the single-task read, a batch that cannot reach the ledger is an
+      // unavailable *source*, not "no operation": the board's facts reader marks
+      // the family unavailable from the throw instead of claiming it read nothing.
+      if (store === undefined) {
+        throw new MyWorkError('ADAPTER_UNAVAILABLE', 'dsh-mywork: the integration ledger is not readable')
+      }
+      return store.transaction(tx => latestIntegrationOperationsForTasks(tx, taskIds))
     },
 
     entries(): readonly IntegrationRecord[] {

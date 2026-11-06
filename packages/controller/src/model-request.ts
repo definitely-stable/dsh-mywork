@@ -34,8 +34,31 @@
  * - **The limits are the workspace's declared §30 limits.** The scopes this
  *   module measures are `task` and `workspace-day`; a declared limit of another
  *   scope (`provider-day`, `optimizer-day`) is refused by the admission gate as
- *   unmeasured, and a declared cost limit is refused as unverifiable because no
- *   request is priced here.
+ *   unmeasured.
+ * - **A request is priced once, from the split the provider reported (T05-C
+ *   tails).** The price of a settled request is computed from its stored
+ *   input/output tokens and the rate of the route it ran on, and written into
+ *   the row: a later change of the rate table cannot rewrite what a request
+ *   already cost. A route with no configured rate is *unknown* cost, never a
+ *   made-up zero, and a declared money limit then refuses the step as
+ *   unverifiable.
+ * - **A declared retry envelope is reserved before the first provider call
+ *   (T05-C tails).** DSH may retry one provider call without telling this
+ *   module in advance, so a deployment that declares `providerRetryEnvelope`
+ *   reserves `(1 + envelope) × estimate` up front; the usage reported when the
+ *   step settles replaces that reservation and releases the unused rest, while
+ *   every retried call stays charged at the estimate. With no envelope declared
+ *   the historical one-call behaviour is unchanged.
+ * - **The workspace-day ledger is a projection, not a counter (T05-C tails).**
+ *   After a settle or a retry the current UTC day is recomputed from the
+ *   request rows and written into the declared workspace's `ledgers` column in
+ *   the same transaction, where the existing §30 scheduler gate reads it. It is
+ *   derived, so a restart can neither double nor lose it, and it never moves
+ *   the declaration revision. Task-scope projection is out of this slice.
+ * - **The doctor reads and never writes.** {@link ModelRequestLedger.diagnostics}
+ *   reports the book's state, the meter's availability, unknown usage, retries,
+ *   tracked sessions and rate coverage in the canonical `DiagnosticReport`
+ *   shape; an unavailable book is reported as unknown rather than as zero.
  * @module
  */
 
@@ -43,16 +66,32 @@ import {
   EMPTY_BUDGET_CONSUMPTION,
   type AttemptId,
   type BudgetAmount,
+  type BudgetConsumption,
   type BudgetDecision,
   type BudgetLedger,
   type BudgetLimits,
   type ClockPort,
+  type DiagnosticReport,
+  type ModelRate,
+  type ModelRateTable,
+  type ModelRoute,
   type SessionId,
 } from '@dsh-mywork/contracts'
-import { addAmounts, decideBudgetAdmission, knownAmount, readCallTokens, systemClock, unknownAmount } from '@dsh-mywork/core'
+import {
+  addAmounts,
+  decideBudgetAdmission,
+  knownAmount,
+  modelCallCost,
+  modelRateOf,
+  readCallTokens,
+  systemClock,
+  unknownAmount,
+} from '@dsh-mywork/core'
 import type { Migration, MigrationContext, MyWorkStore, MyWorkTransaction, SqlReader, SqlRow } from '@dsh-mywork/storage'
 
 import { REVIEW_RUN_ID_PREFIX, REVIEW_RUN_LIVE_STATES, REVIEW_RUN_TABLE } from './review-run.ts'
+import { workspaceFromRow } from './team-state.ts'
+import { TEAM_WORKSPACE_FIELDS, TEAM_WORKSPACE_TABLE } from './team-state-schema.ts'
 
 /** Journal name of the migration that creates the request tables. */
 export const MODEL_REQUEST_SCHEMA_NAME = 'model-request'
@@ -65,6 +104,12 @@ export const MODEL_REQUEST_EVENTS_SCHEMA_NAME = 'model-request-events'
 
 /** Key the composition root requests that version under. */
 export const MODEL_REQUEST_EVENTS_ALLOCATION_KEY = 'model-request-events'
+
+/** Journal name of the migration that prices a request and records its retry envelope (T05-C tails). */
+export const MODEL_REQUEST_PRICING_SCHEMA_NAME = 'model-request-pricing'
+
+/** Key the composition root requests that version under. */
+export const MODEL_REQUEST_PRICING_ALLOCATION_KEY = 'model-request-pricing'
 
 /** Sessions a MyWork attempt runs in, registered before their prompt. */
 export const MODEL_SESSION_TABLE = 'model_session'
@@ -158,6 +203,46 @@ export function createModelRequestEventsMigration(version: number): Migration {
   })
 }
 
+/**
+ * The third request DDL, allocated at the tail of the allocator: the price of a
+ * request and the retry envelope it was admitted against (T05-C tails).
+ *
+ * `route` is the `provider/model` the call ran on, recorded when it is known, so
+ * the doctor can say which recorded routes the deployment's `modelRates` does not
+ * price. `cost` is the settled price in the §30 cost unit, written once and never
+ * recomputed: a later change of the rate table must not rewrite what a request
+ * already cost. `cost_unknown` keeps an unpriced settled request unknown for good,
+ * the same rule `usage_unknown` applies to tokens. `reserved_cost` is the
+ * per-call upper bound reserved at admission — the charge of each retried call —
+ * and `retry_envelope` is the number of calls the admission reserved room for,
+ * kept on the row so a restart charges the envelope it admitted.
+ */
+const MODEL_REQUEST_PRICING_DDL = `
+ALTER TABLE ${MODEL_REQUEST_TABLE} ADD COLUMN route TEXT;
+ALTER TABLE ${MODEL_REQUEST_TABLE} ADD COLUMN retry_envelope INTEGER NOT NULL DEFAULT 0 CHECK (retry_envelope >= 0);
+ALTER TABLE ${MODEL_REQUEST_TABLE} ADD COLUMN reserved_cost REAL CHECK (reserved_cost IS NULL OR reserved_cost >= 0);
+ALTER TABLE ${MODEL_REQUEST_TABLE} ADD COLUMN cost REAL CHECK (cost IS NULL OR cost >= 0);
+ALTER TABLE ${MODEL_REQUEST_TABLE} ADD COLUMN cost_unknown INTEGER NOT NULL DEFAULT 0 CHECK (cost_unknown IN (0, 1));
+`
+
+/**
+ * Build the pricing migration for the version the allocator handed out.
+ * @param version - the allocated version.
+ * @throws {TypeError} when the version is not a positive integer.
+ */
+export function createModelRequestPricingMigration(version: number): Migration {
+  if (!Number.isSafeInteger(version) || version < 1) {
+    throw new TypeError(`dsh-mywork: the model-request-pricing migration needs a positive allocated version, received ${String(version)}`)
+  }
+  return Object.freeze({
+    version,
+    name: MODEL_REQUEST_PRICING_SCHEMA_NAME,
+    up(context: MigrationContext): void {
+      context.exec(MODEL_REQUEST_PRICING_DDL)
+    },
+  })
+}
+
 /** One step DSH proposes or settles, as its events name it. */
 export interface ModelRequestStep {
   /** Session that makes the request. */
@@ -175,6 +260,12 @@ export interface ModelRequestStep {
    * only the first report of a step is applied.
    */
   readonly seq?: number
+  /**
+   * The route the step runs on, when the host knows it before the call: it
+   * prices the reservation. A settlement may carry the route its
+   * `request/context` event reported, which is the one the request actually ran on.
+   */
+  readonly route?: ModelRoute
 }
 
 /** What the guard answers for one proposed step. */
@@ -201,6 +292,24 @@ export interface ModelRequestLedgerDeps {
   readonly limits: (workspaceId: string, reader: SqlReader) => BudgetLimits | undefined
   /** Time source of the rows and of the day window. */
   readonly clock?: ClockPort
+  /**
+   * Price of every route, from the deployment's validated `modelRates` table
+   * (T05-C tails). Absent means this deployment prices no route: every request
+   * then has an unknown cost rather than a free one.
+   */
+  readonly rates?: ModelRateTable
+  /**
+   * Provider calls one step may retry beyond the first, from the validated
+   * `providerRetryEnvelope` (T05-C tails). A non-negative integer; absent means
+   * the historical one-call step (`0`).
+   */
+  readonly retryEnvelope?: number
+  /**
+   * Whether the platform token meter is available right now. The doctor reports
+   * this fact instead of assuming a meter exists; absent means the composition
+   * did not probe it, and the doctor says so instead of reporting either answer.
+   */
+  readonly meterAvailable?: () => boolean
 }
 
 /**
@@ -235,6 +344,15 @@ export interface ModelRequestLedger {
   settle(step: ModelRequestStep, usage: unknown): ModelUsageSettlement
   /** Count one provider call of a step that committed no message. */
   retried(step: ModelRequestStep): ModelUsageSettlement
+  /**
+   * Read-only doctor of this book and its meter (T05-C tails).
+   *
+   * It takes no lock and writes nothing: a closed or unreadable book is reported
+   * as unknown rather than as zero rows, so "the doctor could not see" is never
+   * read as "nothing happened". The canonical `DiagnosticReport` shape is the one
+   * the task-graph doctor uses.
+   */
+  diagnostics(): readonly DiagnosticReport[]
 }
 
 /** The request key of one step. */
@@ -246,7 +364,8 @@ export function modelRequestKey(step: ModelRequestStep): string {
 const DAY_MS = 86_400_000
 
 /** The columns every charge is computed from. */
-const CHARGE_COLUMNS = 'request_key, attempt_id, state, reserved_tokens, retried_calls, input_tokens, output_tokens, usage_unknown'
+const CHARGE_COLUMNS = 'request_key, attempt_id, state, reserved_tokens, retried_calls, input_tokens, output_tokens,'
+  + ' usage_unknown, retry_envelope, reserved_cost, cost, cost_unknown, route'
 
 /** A non-negative integer column, or `undefined` for `NULL` or garbage. */
 function countOf(value: unknown): number | undefined {
@@ -254,28 +373,165 @@ function countOf(value: unknown): number | undefined {
 }
 
 /**
- * What one row charges: its reported usage once settled with one, else its
- * reservation; plus its reservation once more for every retried call. An
- * estimate nobody took is unknown wherever it is needed.
+ * A non-negative finite number column, or `undefined` for `NULL` or garbage.
+ *
+ * Costs are not integers: a per-token rate multiplies a token count into an
+ * amount that has to keep its fractional part, or a ceiling would be compared
+ * against a rounded-down spend.
  */
-function chargeOf(row: SqlRow): BudgetAmount {
-  if (row['usage_unknown'] === 1) {
-    return unknownAmount(`request "${String(row['request_key'])}" reported a usage without both token counts`)
+function numberOf(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+/** Whether a column holds an integer flag (SQLite `INTEGER` flag columns are 0/1). */
+function flagOf(value: unknown): boolean {
+  return value === 1
+}
+
+/**
+ * Tokens one row charges.
+ *
+ * A settled row with a reported usage charges that usage; every retried call
+ * adds one per-call estimate, because the failed call may have been billed and
+ * reported nothing. A row still in flight charges the whole reservation the
+ * admission made — which is the retry envelope, not one call, when a deployment
+ * declared one — so a crash cannot release room the provider may have used.
+ * An estimate nobody took is unknown wherever it is needed.
+ */
+function tokenChargeOf(row: SqlRow): BudgetAmount {
+  const key = String(row['request_key'])
+  if (flagOf(row['usage_unknown'])) {
+    return unknownAmount(`request "${key}" reported a usage without both token counts`)
   }
   const reserved = countOf(row['reserved_tokens'])
   const retries = countOf(row['retried_calls']) ?? 0
-  const reservation = (times: number): BudgetAmount => {
+  const envelope = countOf(row['retry_envelope']) ?? 0
+  const perCall = (times: number): BudgetAmount => {
     if (times === 0) return knownAmount(0)
     return reserved === undefined
-      ? unknownAmount(`request "${String(row['request_key'])}" was reserved without a token estimate`)
+      ? unknownAmount(`request "${key}" was reserved without a token estimate`)
       : knownAmount(reserved * times)
   }
   const input = countOf(row['input_tokens'])
   const output = countOf(row['output_tokens'])
   if (row['state'] === 'settled' && input !== undefined && output !== undefined) {
-    return addAmounts(knownAmount(input + output), reservation(retries))
+    return addAmounts(knownAmount(input + output), perCall(retries))
   }
-  return reservation(1 + retries)
+  return perCall(Math.max(1 + envelope, 1 + retries))
+}
+
+/**
+ * Why a settled request has no price: its route was never recorded, or the
+ * deployment's rate table does not price the route it ran on.
+ */
+function unpricedReasonOf(row: SqlRow): string {
+  const key = String(row['request_key'])
+  const route = typeof row['route'] === 'string' ? row['route'] : undefined
+  return route === undefined || route === ''
+    ? `request "${key}" has no recorded route, so it cannot be priced`
+    : `no rate is configured for route "${route}"`
+}
+
+/**
+ * Cost one row charges.
+ *
+ * A settled and priced row contributes the price recorded on it — never a price
+ * recomputed from a later rate table. A settled row that could not be priced
+ * stays unknown for good, with the reason. A row still in flight contributes the
+ * per-call upper bound reserved at admission for the whole retry envelope, and
+ * every retried call contributes one such per-call reservation, because a call
+ * that reported no usage cannot be priced exactly.
+ */
+function costChargeOf(row: SqlRow): BudgetAmount {
+  const key = String(row['request_key'])
+  if (flagOf(row['usage_unknown'])) {
+    return unknownAmount(`request "${key}" reported a usage without both token counts, so it cannot be priced`)
+  }
+  const retries = countOf(row['retried_calls']) ?? 0
+  const envelope = countOf(row['retry_envelope']) ?? 0
+  const reservedCost = numberOf(row['reserved_cost'])
+  const perCall = (times: number): BudgetAmount => {
+    if (times === 0) return knownAmount(0)
+    return reservedCost === undefined
+      ? unknownAmount(`request "${key}" was reserved without a cost, so each retried call cannot be priced`)
+      : knownAmount(reservedCost * times)
+  }
+  if (row['state'] === 'settled') {
+    const cost = numberOf(row['cost'])
+    if (!flagOf(row['cost_unknown']) && cost !== undefined) return addAmounts(knownAmount(cost), perCall(retries))
+    return unknownAmount(unpricedReasonOf(row))
+  }
+  return perCall(Math.max(1 + envelope, 1 + retries))
+}
+
+/** One route a persisted row names, or `undefined` when it names none. */
+function routeOfKey(key: unknown): ModelRoute | undefined {
+  if (typeof key !== 'string' || key === '') return undefined
+  const slash = key.indexOf('/')
+  if (slash <= 0 || slash === key.length - 1) return undefined
+  return Object.freeze({ provider: key.slice(0, slash), model: key.slice(slash + 1) })
+}
+
+/**
+ * A `{ provider, model }` record, when it names exactly one route.
+ *
+ * One parser for every surface that may hand a route in — a declared rate
+ * entry, an `agent/options`, a `request/context` event — so the shape is decided
+ * in exactly one place and the config helper can reuse it.
+ * @param value - candidate route record.
+ * @returns the frozen route, or `undefined` when the value is not one.
+ */
+export function routeOf(value: unknown): ModelRoute | undefined {
+  const record = value as { readonly provider?: unknown; readonly model?: unknown } | null | undefined
+  if (record === null || typeof record !== 'object') return undefined
+  return typeof record.provider === 'string' && record.provider !== ''
+    && typeof record.model === 'string' && record.model !== ''
+    ? Object.freeze({ provider: record.provider, model: record.model })
+    : undefined
+}
+
+/** The rate of one route, or `undefined` when this deployment prices no such route. */
+function rateOf(rates: ModelRateTable | undefined, route: ModelRoute | undefined): ModelRate | undefined {
+  if (rates === undefined || route === undefined) return undefined
+  return modelRateOf(rates, route)
+}
+
+/**
+ * The conservative per-call cost bound of a step estimate.
+ *
+ * The estimate is a single total with no input/output split, and the two rates of
+ * a route usually differ, so the bound is the estimate priced at the **higher**
+ * of the two rates. It is an upper bound of a published price, never a price
+ * invented for the admission: the real split arrives with the usage report and
+ * replaces it at settle.
+ */
+function costBoundOf(tokens: number, route: ModelRoute | undefined, rates: ModelRateTable | undefined): BudgetAmount {
+  if (route === undefined) {
+    return unknownAmount('the route of the step is unknown, so its cost cannot be bounded')
+  }
+  const rate = rateOf(rates, route)
+  if (rate === undefined) return unknownAmount(`no rate is configured for route "${route.provider}/${route.model}"`)
+  return knownAmount(tokens * Math.max(rate.inputPerToken, rate.outputPerToken))
+}
+
+/**
+ * Price one reported usage from the route's current rate.
+ *
+ * This is exactly the §30 cost of one call: the stored input and output token
+ * counts priced through the route's `ModelRate`. It is called once, when the
+ * usage is recorded, and the number it returns is persisted, so the price never
+ * moves again.
+ */
+function priceTokens(
+  input: number,
+  output: number,
+  route: ModelRoute | undefined,
+  rates: ModelRateTable | undefined,
+): BudgetAmount {
+  if (route === undefined) return unknownAmount('the request has no recorded route, so it cannot be priced')
+  const rate = rateOf(rates, route)
+  if (rate === undefined) return unknownAmount(`no rate is configured for route "${route.provider}/${route.model}"`)
+  return modelCallCost(route, rate, { input: knownAmount(input), output: knownAmount(output) })
 }
 
 /**
@@ -287,15 +543,71 @@ function chargeOf(row: SqlRow): BudgetAmount {
  */
 function ledgerOf(scope: BudgetLedger['scope'], rows: readonly SqlRow[], attemptId: string): BudgetLedger {
   let tokens: BudgetAmount = knownAmount(0)
+  let cost: BudgetAmount = knownAmount(0)
   let steps = 0
   for (const row of rows) {
-    tokens = addAmounts(tokens, chargeOf(row))
+    tokens = addAmounts(tokens, tokenChargeOf(row))
+    cost = addAmounts(cost, costChargeOf(row))
     if (row['attempt_id'] === attemptId) steps += 1
   }
   return Object.freeze({
     scope,
-    consumption: Object.freeze({ ...EMPTY_BUDGET_CONSUMPTION, tokens, steps }),
+    consumption: Object.freeze({ ...EMPTY_BUDGET_CONSUMPTION, tokens, cost, steps }),
   })
+}
+
+/** The consumption the workspace-day projection records: today's rows, derived. */
+function projectionConsumptionOf(rows: readonly SqlRow[]): BudgetConsumption {
+  let tokens: BudgetAmount = knownAmount(0)
+  let cost: BudgetAmount = knownAmount(0)
+  for (const row of rows) {
+    tokens = addAmounts(tokens, tokenChargeOf(row))
+    cost = addAmounts(cost, costChargeOf(row))
+  }
+  return Object.freeze({ ...EMPTY_BUDGET_CONSUMPTION, tokens, cost })
+}
+
+/**
+ * Recompute one workspace's current UTC day from the request rows and write it
+ * into `team_workspace.ledgers`, in the transaction that changed those rows.
+ *
+ * The projection is a **derivation**, not a counter: it is recomputed from the
+ * authoritative rows on every settle or retry, so a restart can neither double it
+ * nor lose it, and it never touches the declaration revision. Only the
+ * `workspace-day` scope is projected — task scope stays with the guard, and a
+ * task-scope projection would be a second counter (out of this slice).
+ *
+ * A workspace row this module cannot read is left exactly as it is: rewriting a
+ * document it cannot parse would destroy the evidence the doctor needs. A
+ * composition without the team-state schema has nowhere to project, so nothing
+ * happens — the request book never depends on the team tables.
+ */
+function projectWorkspaceDay(tx: MyWorkTransaction, workspaceId: string, now: number): void {
+  if (tx.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", TEAM_WORKSPACE_TABLE) === undefined) return
+  const row = tx.get(
+    `SELECT ${TEAM_WORKSPACE_FIELDS.join(', ')} FROM ${TEAM_WORKSPACE_TABLE} WHERE workspace_id = ?`, workspaceId,
+  )
+  if (row === undefined) return
+  let ledgers: readonly BudgetLedger[]
+  try {
+    ledgers = workspaceFromRow(row).ledgers
+  } catch {
+    return
+  }
+  const dayStart = now - (now % DAY_MS)
+  const rows = tx.all(
+    `SELECT ${CHARGE_COLUMNS} FROM ${MODEL_REQUEST_TABLE} WHERE workspace_id = ? AND reserved_at >= ?`,
+    workspaceId, dayStart,
+  )
+  const projection: BudgetLedger = Object.freeze({
+    scope: 'workspace-day',
+    consumption: projectionConsumptionOf(rows),
+  })
+  const kept = ledgers.filter(ledger => ledger.scope !== 'workspace-day')
+  tx.run(
+    `UPDATE ${TEAM_WORKSPACE_TABLE} SET ledgers = ? WHERE workspace_id = ?`,
+    JSON.stringify([...kept, projection]), workspaceId,
+  )
 }
 
 /** A step coordinate DSH could have produced. */
@@ -326,12 +638,148 @@ function reject(reason: string, decision?: BudgetDecision): ModelRequestVerdict 
 
 const PASS: ModelRequestVerdict = Object.freeze({ kind: 'pass' })
 
+/** The fields a `ModelRate` entry declares; anything else is a typo, not a rate. */
+const MODEL_RATE_FIELDS: readonly string[] = Object.freeze(['provider', 'model', 'inputPerToken', 'outputPerToken'])
+
+/**
+ * Validate one declared rate table: one rate per well-formed route, keyed
+ * `provider/model`.
+ *
+ * The table is deployment configuration, so a typo must fail the mount rather
+ * than silently leave a route unpriced: "$0.003" as a string, a negative rate, a
+ * key that disagrees with the entry, or an unknown field are all refused here.
+ * Exported because the controller row validates the same declaration before it
+ * composes the ledger, and one validator is what keeps the two doors agreeing.
+ * @param table - the declared table.
+ * @returns the validated table, frozen.
+ * @throws {TypeError} when any entry is malformed.
+ */
+export function readModelRates(table: ModelRateTable): ModelRateTable {
+  if (table === null || typeof table !== 'object' || Array.isArray(table)) {
+    throw new TypeError('dsh-mywork: modelRates must be an object keyed by "provider/model"')
+  }
+  const rates: Record<string, ModelRate> = {}
+  for (const [key, rate] of Object.entries(table)) {
+    if (rate === null || typeof rate !== 'object' || Array.isArray(rate)) {
+      throw new TypeError(`dsh-mywork: modelRates["${key}"] must be a rate object`)
+    }
+    for (const field of Object.keys(rate)) {
+      if (!MODEL_RATE_FIELDS.includes(field)) {
+        throw new TypeError(`dsh-mywork: modelRates["${key}"] declares no rate field "${field}"`)
+      }
+    }
+    const route = routeOf(rate)
+    if (route === undefined) throw new TypeError(`dsh-mywork: modelRates["${key}"] must name both its provider and its model`)
+    if (key !== `${route.provider}/${route.model}`) {
+      throw new TypeError(`dsh-mywork: modelRates["${key}"] describes the route "${route.provider}/${route.model}"`)
+    }
+    for (const [name, value] of [
+      ['inputPerToken', rate.inputPerToken],
+      ['outputPerToken', rate.outputPerToken],
+    ] as const) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+        throw new TypeError(`dsh-mywork: modelRates["${key}"].${name} must be a non-negative finite number, received ${JSON.stringify(value)}`)
+      }
+    }
+    rates[key] = Object.freeze({
+      provider: route.provider,
+      model: route.model,
+      inputPerToken: rate.inputPerToken,
+      outputPerToken: rate.outputPerToken,
+    })
+  }
+  return Object.freeze(rates)
+}
+
+/**
+ * Validate the declared provider-retry envelope: an integer of at least zero,
+ * absent meaning the historical one-call step.
+ * @param value - the declared value, or `undefined` when the deployment declared none.
+ * @returns the envelope in calls beyond the first.
+ * @throws {TypeError} when the value is malformed — a typo must not silently read as "no retries".
+ */
+function requireRetryEnvelope(value: number | undefined): number {
+  if (value === undefined) return 0
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new TypeError(`dsh-mywork: providerRetryEnvelope must be a non-negative integer, received ${JSON.stringify(value)}`)
+  }
+  return value
+}
+
+/** One `DiagnosticReport`, frozen. */
+function report(check: string, severity: DiagnosticReport['severity'], detail: string): DiagnosticReport {
+  return Object.freeze({ check, severity, detail })
+}
+
+/** What one reading of the book counts. */
+interface BookCounts {
+  /** Rows in the book. */
+  readonly total: number
+  /** Rows whose usage was reported. */
+  readonly settled: number
+  /** Rows whose usage has not arrived. */
+  readonly reserved: number
+  /** Rows a usage report left without both token counts. */
+  readonly usageUnknown: number
+  /** Provider calls recorded as retried. */
+  readonly retriedCalls: number
+  /** Sessions the book tracks. */
+  readonly sessions: number
+  /** Rows on a recorded route the rate table does not price. */
+  readonly unpricedRequests: number
+  /** Rows with no recorded route at all. */
+  readonly unrecordedRouteRequests: number
+  /** Routes the deployment's rate table prices. */
+  readonly configuredRates: number
+}
+
+/** Read every count the doctor reports in one read-only pass. */
+function readBookCounts(reader: SqlReader, rates: ModelRateTable | undefined): BookCounts {
+  let settled = 0
+  let reserved = 0
+  for (const row of reader.all(`SELECT state, COUNT(*) AS requests FROM ${MODEL_REQUEST_TABLE} GROUP BY state`)) {
+    const count = countOf(row['requests']) ?? 0
+    if (row['state'] === 'settled') settled += count
+    else if (row['state'] === 'reserved') reserved += count
+  }
+  const usageUnknown = countOf(
+    reader.get(`SELECT COUNT(*) AS requests FROM ${MODEL_REQUEST_TABLE} WHERE usage_unknown = 1`)?.requests,
+  ) ?? 0
+  const retriedCalls = countOf(
+    reader.get(`SELECT COALESCE(SUM(retried_calls), 0) AS retries FROM ${MODEL_REQUEST_TABLE}`)?.retries,
+  ) ?? 0
+  const sessions = countOf(
+    reader.get(`SELECT COUNT(*) AS sessions FROM ${MODEL_SESSION_TABLE}`)?.sessions,
+  ) ?? 0
+  let unpricedRequests = 0
+  let unrecordedRouteRequests = 0
+  for (const row of reader.all(`SELECT route, COUNT(*) AS requests FROM ${MODEL_REQUEST_TABLE} GROUP BY route`)) {
+    const count = countOf(row['requests']) ?? 0
+    const route = routeOfKey(row['route'])
+    if (route === undefined) unrecordedRouteRequests += count
+    else if (rateOf(rates, route) === undefined) unpricedRequests += count
+  }
+  return {
+    total: settled + reserved,
+    settled,
+    reserved,
+    usageUnknown,
+    retriedCalls,
+    sessions,
+    unpricedRequests,
+    unrecordedRouteRequests,
+    configuredRates: rates === undefined ? 0 : Object.keys(rates).length,
+  }
+}
+
 /**
  * Build the guard over the controller store.
- * @param deps - store, declared limits, clock.
+ * @param deps - store, declared limits, clock, pricing, retry envelope, meter probe.
  */
 export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelRequestLedger {
   const clock = deps.clock ?? systemClock
+  const rates = deps.rates === undefined ? undefined : readModelRates(deps.rates)
+  const retryEnvelope = requireRetryEnvelope(deps.retryEnvelope)
   /**
    * Sessions this process registered. A session in it is MyWork's even while
    * the store is closed or unreadable, so such a store rejects its steps
@@ -387,7 +835,9 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
     const seq = countOf(step.seq) ?? null
     return store.transaction(tx => {
       const row = tx.get(
-        `SELECT state, last_event_seq, input_tokens, output_tokens FROM ${MODEL_REQUEST_TABLE} WHERE request_key = ?`, key,
+        `SELECT state, last_event_seq, input_tokens, output_tokens, reserved_tokens, retried_calls, usage_unknown,`
+          + ' retry_envelope, reserved_cost, cost, cost_unknown, route, workspace_id'
+          + ` FROM ${MODEL_REQUEST_TABLE} WHERE request_key = ?`, key,
       )
       if (row === undefined) return 'not-guarded'
       const last = countOf(row['last_event_seq'])
@@ -482,6 +932,20 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
       const key = modelRequestKey(step)
       const now = clock.now()
       const dayStart = now - (now % DAY_MS)
+      // T05-C tails: the step route prices the reservation; the declared retry
+      // envelope is reserved before the first provider call. With no envelope the
+      // historical one-call valuation is kept unchanged.
+      const route = routeOf(step.route)
+      const perCallTokens = amount.kind === 'known' ? Math.ceil(amount.value) : undefined
+      const admittedTokens = perCallTokens === undefined || retryEnvelope === 0
+        ? amount
+        : knownAmount(perCallTokens * (1 + retryEnvelope))
+      const perCallCost = perCallTokens === undefined
+        ? unknownAmount(`the step estimate of "${key}" is unknown, so its cost cannot be bounded`)
+        : costBoundOf(perCallTokens, route, rates)
+      const requestedCost = perCallCost.kind === 'known' && retryEnvelope > 0
+        ? knownAmount(perCallCost.value * (1 + retryEnvelope))
+        : perCallCost
       try {
         return store.transaction(tx => {
           // A settled attempt has no more work to pay for: a session that outlived
@@ -516,7 +980,7 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
           const decision = decideBudgetAdmission({
             limits,
             ledgers: [ledgerOf('task', task, attemptId), ledgerOf('workspace-day', day, attemptId)],
-            request: { kind: 'step', tokens: amount },
+            request: { kind: 'step', tokens: admittedTokens, cost: requestedCost },
           })
           if (decision.kind === 'refused') {
             const refusal = decision.refusal
@@ -524,9 +988,13 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
           }
           tx.run(
             `INSERT INTO ${MODEL_REQUEST_TABLE} (request_key, session_id, owner_session_id, attempt_id, task_id, workspace_id,`
-              + ' turn, step, state, reserved_tokens, reserved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+              + ' turn, step, state, reserved_tokens, reserved_at, route, retry_envelope, reserved_cost)'
+              + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             key, step.sessionId, ownerSessionId, attemptId, taskId, workspaceId, step.turn, step.step, 'reserved',
-            amount.kind === 'known' ? Math.ceil(amount.value) : null, now,
+            perCallTokens ?? null, now,
+            route === undefined ? null : `${route.provider}/${route.model}`,
+            retryEnvelope,
+            perCallCost.kind === 'known' ? perCallCost.value : null,
           )
           // A subagent is bound to the attempt the first time it is seen, so its
           // own subagents stay guarded after it leaves the host's session table.
@@ -545,6 +1013,7 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
     },
 
     settle(step: ModelRequestStep, usage: unknown): ModelUsageSettlement {
+      const route = routeOf(step.route)
       return onRow(step, (tx, row, key, seq) => {
         // Without an event position only the first report is known to be new.
         if (seq === null && row['state'] === 'settled') return 'duplicate'
@@ -560,35 +1029,138 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
         // A report that leaves either count unknown makes the row's charge
         // unknown for good: the known half is not the whole call.
         const incomplete = input === null || output === null ? 1 : 0
+        const totalInput = add(row['input_tokens'], input)
+        const totalOutput = add(row['output_tokens'], output)
+        // T05-C tails (review fix F1): each report's **own** split is priced once,
+        // at the route and rate in force when it arrives, and the price is
+        // accumulated — never recomputed from the row's cumulative tokens. A later
+        // report (a second call of the step, or a replay after a restart) therefore
+        // cannot reprice tokens already priced: a rate-table change or a different
+        // route affects only the tokens that report carries.
+        const settledRoute = route ?? routeOfKey(row['route'])
+        const priced = incomplete === 1 ? undefined : priceTokens(input ?? 0, output ?? 0, settledRoute, rates)
+        // A row that already recorded tokens but no price was settled before this
+        // book priced anything. Its earlier tokens cannot be priced without
+        // inventing a rate, so the row's cost becomes unknown for good instead of
+        // letting a newly priced delta make the unpriced part look absent.
+        const unpricedBefore = numberOf(row['cost']) === undefined && !flagOf(row['cost_unknown'])
+          && (countOf(row['input_tokens']) ?? 0) + (countOf(row['output_tokens']) ?? 0) > 0
+        const costUnknown = incomplete === 1 || unpricedBefore || priced?.kind === 'unknown' ? 1 : 0
+        const cost = priced?.kind === 'known'
+          ? (numberOf(row['cost']) ?? 0) + priced.value
+          : numberOf(row['cost']) ?? null
         tx.run(
           `UPDATE ${MODEL_REQUEST_TABLE} SET state = 'settled', input_tokens = ?, output_tokens = ?,`
             + ' cache_read_tokens = COALESCE(cache_read_tokens, 0) + ?, cache_write_tokens = COALESCE(cache_write_tokens, 0) + ?,'
-            + ' usage_unknown = MAX(usage_unknown, ?), last_event_seq = COALESCE(?, last_event_seq), settled_at = ?'
+            + ' usage_unknown = MAX(usage_unknown, ?), last_event_seq = COALESCE(?, last_event_seq), settled_at = ?,'
+            + ' route = COALESCE(?, route), cost = ?, cost_unknown = MAX(cost_unknown, ?)'
             + ' WHERE request_key = ?',
-          add(row['input_tokens'], input),
-          add(row['output_tokens'], output),
+          totalInput,
+          totalOutput,
           countOf(record.cacheReadTokens) ?? 0,
           countOf(record.cacheWriteTokens) ?? 0,
           incomplete,
           seq,
           clock.now(),
+          // The row names the route the latest priced report used (review fix F5):
+          // an observed settle route wins over the advisory admission route.
+          settledRoute === undefined ? null : `${settledRoute.provider}/${settledRoute.model}`,
+          cost,
+          costUnknown,
           key,
         )
+        // §30 projection (T05-C tails): in the same transaction, the workspace's
+        // current day is re-derived from the rows so the scheduler's existing
+        // `budgetVerdict` sees the spend without a second counter.
+        try {
+          projectWorkspaceDay(tx, String(row['workspace_id']), clock.now())
+        } catch {
+          // A projection that cannot be written must not lose the usage that was
+          // just recorded: the rows stay the source of truth and the next settle
+          // derives the day again.
+        }
         return 'settled'
       })
     },
 
     retried(step: ModelRequestStep): ModelUsageSettlement {
-      return onRow(step, (tx, _row, key, seq) => {
+      return onRow(step, (tx, row, key, seq) => {
         tx.run(
           `UPDATE ${MODEL_REQUEST_TABLE} SET retried_calls = retried_calls + 1, last_event_seq = COALESCE(?, last_event_seq)`
             + ' WHERE request_key = ?',
           seq, key,
         )
+        // A retried call raises the charge of its step by one estimate, so the
+        // projected workspace day moves with it.
+        try {
+          projectWorkspaceDay(tx, String(row['workspace_id']), clock.now())
+        } catch {
+          // Same rule as a settle: the retry is recorded even if the projection fails.
+        }
         return 'retry-counted'
       })
     },
+
+    diagnostics(): readonly DiagnosticReport[] {
+      const store = deps.store()
+      if (store === undefined) {
+        return Object.freeze([
+          report('model-request.book', 'warning', 'unknown: the model-request book is closed'),
+          meterReport(),
+        ])
+      }
+      let counts: BookCounts
+      try {
+        counts = store.read(reader => readBookCounts(reader, rates))
+      } catch (error) {
+        return Object.freeze([
+          report('model-request.book', 'error', `unknown: the model-request book could not be read: ${describe(error)}`),
+          meterReport(),
+        ])
+      }
+      const reports: DiagnosticReport[] = [
+        report('model-request.book', 'ok', `open; requests: ${counts.total} (settled: ${counts.settled}, reserved: ${counts.reserved})`),
+        meterReport(),
+        counts.usageUnknown === 0
+          ? report('model-request.usage', 'ok', 'no request left a token count unknown')
+          : report('model-request.usage', 'warning', `requests with an unknown token count: ${counts.usageUnknown}`),
+        counts.retriedCalls === 0
+          ? report('model-request.retries', 'ok', 'no provider call was retried')
+          : report('model-request.retries', 'warning', `retried provider calls charged at the step estimate: ${counts.retriedCalls}`),
+        report('model-request.sessions', 'ok', `tracked sessions: ${counts.sessions}`),
+        counts.unpricedRequests === 0 && counts.unrecordedRouteRequests === 0
+          ? report('model-request.rates', 'ok', `rates configured: ${counts.configuredRates}; every recorded route is priced`)
+          : report(
+              'model-request.rates',
+              'warning',
+              `rates configured: ${counts.configuredRates}; requests on an unpriced route: ${counts.unpricedRequests};`
+                + ` requests without a recorded route: ${counts.unrecordedRouteRequests}`,
+            ),
+      ]
+      return Object.freeze(reports)
+    },
   })
+
+  /** Whether the host currently provides a token meter, as the deployment's probe says. */
+  function meterReport(): DiagnosticReport {
+    const probe = deps.meterAvailable
+    if (probe === undefined) {
+      return report('model-request.meter', 'warning', 'unknown: this composition does not probe the token meter')
+    }
+    let available = false
+    try {
+      available = probe() === true
+    } catch {
+      available = false
+    }
+    return available
+      ? report('model-request.meter', 'ok', 'the token meter is available')
+      : report(
+          'model-request.meter',
+          'warning',
+          'the token meter is unavailable: a step cannot be measured, and a declared token limit refuses as unverifiable',
+        )
+  }
 }
 
 /** The decision a pre-step listener returns, as far as this guard reads it. */
@@ -623,6 +1195,36 @@ interface SessionHeaderView {
 function headerOf(session: unknown): SessionHeaderView | undefined {
   const header = (session as { readonly header?: unknown } | null | undefined)?.header
   return header !== null && typeof header === 'object' ? header as SessionHeaderView : undefined
+}
+
+/**
+ * The route the platform says an agent's requests use, when its options name one.
+ *
+ * This is the best the pre-step hook offers: the frozen call configuration is
+ * resolved later (`agent/request`), which this module deliberately does not
+ * hook — a refusal is only possible before the call. The route is therefore
+ * advisory for the reservation; the price written at settle uses the route the
+ * durable `request/context` event reports.
+ */
+function routeOfAgent(agent: unknown): ModelRoute | undefined {
+  return routeOf((agent as { readonly options?: unknown } | null | undefined)?.options)
+}
+
+/** How many sessions' current routes a mounted guard keeps at most. */
+const ROUTE_MEMORY_LIMIT = 1_024
+
+/**
+ * Remember one session's current route, bounded so a long-lived host cannot grow
+ * this map forever. The map holds only the route of the latest `request/context`
+ * event: it is a hint for pricing a settlement, never a counter.
+ */
+function rememberRoute(routes: Map<string, ModelRoute>, sessionId: string, route: ModelRoute): void {
+  routes.delete(sessionId)
+  routes.set(sessionId, route)
+  if (routes.size > ROUTE_MEMORY_LIMIT) {
+    const oldest = routes.keys().next().value
+    if (oldest !== undefined) routes.delete(oldest)
+  }
 }
 
 /** The subagent ancestors of a session, nearest first; bounded and cycle-safe. */
@@ -680,13 +1282,25 @@ export function mountModelRequestGuard(host: ModelRequestHost, ledger: ModelRequ
   const warn = (message: string): void => {
     try { deps.warn?.(message) } catch { /* the refusal itself still stands */ }
   }
+  /**
+   * Route of each session, from its latest durable `request/context` event. A
+   * settlement is priced with the route the request actually ran on; the map is a
+   * bounded hint, and a settlement whose session has no hint falls back to the
+   * route the reservation recorded.
+   */
+  const routes = new Map<string, ModelRoute>()
   host.on('agent/pre-step', async (payload, next) => {
     // The rest of the waterfall's own failures are its own: they propagate.
     const decision = await next()
     if (decision?.kind !== 'enter') return decision
-    const record = payload as { readonly agent?: { readonly session?: unknown }; readonly turn?: unknown; readonly step?: unknown } | null
+    const record = payload as {
+      readonly agent?: { readonly session?: unknown; readonly options?: unknown }
+      readonly turn?: unknown
+      readonly step?: unknown
+    } | null
     const session = record?.agent?.session
     const header = headerOf(session)
+    const route = routeOfAgent(record?.agent)
     let verdict: ModelRequestVerdict
     try {
       verdict = await ledger.preStep(
@@ -695,6 +1309,7 @@ export function mountModelRequestGuard(host: ModelRequestHost, ledger: ModelRequ
           turn: record?.turn as number,
           step: record?.step as number,
           lineage: lineageOf(header, deps.sessionById),
+          ...(route === undefined ? {} : { route }),
         },
         () => deps.estimate(session),
       )
@@ -709,13 +1324,24 @@ export function mountModelRequestGuard(host: ModelRequestHost, ledger: ModelRequ
   })
   host.on('session/event', (session, event) => {
     try {
+      const header = headerOf(session)
+      const sessionId = typeof header?.id === 'string' ? header.id : undefined
+      // The durable route of the request: `request/context` is logged before the
+      // request dispatches, so the settlement that follows is priced on it. Only
+      // that event type is read — another event carrying provider/model fields is
+      // not a route statement.
+      const record = event as { readonly type?: unknown; readonly data?: unknown } | null | undefined
+      const context = record?.type === 'request/context' ? routeOf(record.data) : undefined
+      if (context !== undefined && sessionId !== undefined) rememberRoute(routes, sessionId, context)
       const position = positionOf(event)
       if (position === undefined || (position.type !== 'assistant/message' && position.type !== 'assistant/attempt')) return
+      const route = sessionId === undefined ? undefined : routes.get(sessionId)
       const step = {
-        sessionId: headerOf(session)?.id as SessionId,
+        sessionId: sessionId as SessionId,
         turn: position.turn,
         step: position.step,
         ...(position.seq === undefined ? {} : { seq: position.seq }),
+        ...(route === undefined ? {} : { route }),
       }
       try {
         if (position.type === 'assistant/message') ledger.settle(step, position.usage)

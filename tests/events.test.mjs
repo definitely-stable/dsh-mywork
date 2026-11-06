@@ -190,6 +190,9 @@ test('the error vocabulary is exactly the one the architecture lists', () => {
   // follow it: admission-only edges, an ambiguous target, and a missing reason.
   // `INVARIANT_VIOLATED` (MW-074) is the code of MyWork's own runtime checks;
   // the four `GATE_*`/`OPERATION_ID_REUSED` codes are the human decision's (ADR-034).
+  // `FINISH_CRITERIA_UNMET` closes the list because ADR028's completion gate owns it
+  // (T09): a work type that cannot show its required evidence is refused `done`
+  // with this code, and it is additive — no earlier code changes meaning.
   // Keeping them in one pinned list is what makes an accidental removal or
   // rename fail loudly.
   assert.deepEqual([...contracts.MYWORK_ERROR_CODES], [
@@ -222,5 +225,6 @@ test('the error vocabulary is exactly the one the architecture lists', () => {
     'GATE_CANCELLED',
     'GATE_ALREADY_ANSWERED',
     'OPERATION_ID_REUSED',
+    'FINISH_CRITERIA_UNMET',
   ])
 })

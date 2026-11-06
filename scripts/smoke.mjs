@@ -181,12 +181,12 @@ await step('the state database carries the canonical schema', async () => {
   const versions = migrations.map(migration => migration.version)
   assert.equal(
     migrations.length,
-    controller.MYWORK_DATABASE_MIGRATIONS.length + 22,
-    'the root carries the canonical base plus background, retention, review, team-state, instance-binding, attempt-worktree, integration-operation, board-projection, human-decision, memory-records, the two waiting-human migrations, team-declaration, config-layer, the two model-request migrations, review-run, the review-run escalation acknowledgement, the wait record, the stop intent, the integration-cancelled rebuild and the decision-delivery table',
+    controller.MYWORK_DATABASE_MIGRATIONS.length + 23,
+    'the root carries the canonical base plus background, retention, review, team-state, instance-binding, attempt-worktree, integration-operation, board-projection, human-decision, memory-records, the two waiting-human migrations, team-declaration, config-layer, the two model-request migrations, review-run, the review-run escalation acknowledgement, the wait record, the stop intent, the integration-cancelled rebuild, the decision-delivery table and the model-request pricing table',
   )
   assert.deepEqual(
-    migrations.slice(-22).map(migration => migration.name),
-    ['background-job', 'artifact-retention', 'review-claim', 'team-state', 'instance-binding', 'attempt-worktree', 'integration-operation', 'board-projection', 'human-decision', 'memory-records', 'attempt-waiting-human', 'runtime-binding-waiting-human', 'team-declaration', 'config-layer', 'model-request', 'model-request-events', 'review-run', 'review-run-escalation', 'attempt-wait-record', 'task-stop-intent', 'integration-cancelled', 'decision-delivery'],
+    migrations.slice(-23).map(migration => migration.name),
+    ['background-job', 'artifact-retention', 'review-claim', 'team-state', 'instance-binding', 'attempt-worktree', 'integration-operation', 'board-projection', 'human-decision', 'memory-records', 'attempt-waiting-human', 'runtime-binding-waiting-human', 'team-declaration', 'config-layer', 'model-request', 'model-request-events', 'review-run', 'review-run-escalation', 'attempt-wait-record', 'task-stop-intent', 'integration-cancelled', 'decision-delivery', 'model-request-pricing'],
   )
 
   const store = await storage.openStore({ path: stateDatabase, migrations })

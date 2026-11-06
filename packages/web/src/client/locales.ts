@@ -13,6 +13,8 @@ import type {
   AttentionAction,
   AttentionEvidence,
   AttentionRefusalReason,
+  BoardFactProvenance,
+  EvidenceDisplayKind,
   NeedsAttentionReason,
   RezoneTarget,
   TaskState,
@@ -57,7 +59,10 @@ export interface Dictionary {
   readonly 'card.finished': string
   readonly 'details.state': string
   readonly 'details.holder': string
-  readonly 'details.attempt': string
+  /** T10 review fix F7: distinct labels for the three attempt rows. */
+  readonly 'details.activeAttempt': string
+  readonly 'details.attemptId': string
+  readonly 'details.attemptStatus': string
   readonly 'details.epic': string
   readonly 'card.expand': string
   readonly 'card.collapse': string
@@ -139,6 +144,47 @@ export interface Dictionary {
   readonly 'attention.decision.recorded': string
   readonly 'attention.decision.none': string
   readonly 'attention.decision.unavailable': string
+  // Card details and live session links (T10). The fact-state words, the
+  // evidence display classes and the provenance names are typed records below,
+  // so a new state or source is a compile error until it has words.
+  readonly 'card.session': string
+  readonly 'session.open': string
+  readonly 'session.active': string
+  readonly 'session.inactive': string
+  readonly 'session.state.available': string
+  readonly 'session.state.loading': string
+  readonly 'session.state.archived': string
+  readonly 'session.state.unavailable': string
+  readonly 'session.state.unverified': string
+  readonly 'session.reason.live': string
+  readonly 'session.reason.attempt-settled': string
+  readonly 'session.reason.session-gone': string
+  readonly 'session.reason.liveness-unknown': string
+  readonly 'session.reason.inactive': string
+  readonly 'details.attemptCount': string
+  readonly 'details.attemptState': string
+  readonly 'details.live': string
+  readonly 'details.settled': string
+  readonly 'details.review': string
+  readonly 'details.reviewState': string
+  readonly 'details.decision': string
+  readonly 'details.decisionState': string
+  readonly 'details.decisionChoice': string
+  readonly 'details.integration': string
+  readonly 'details.integrationState': string
+  readonly 'details.integrationHead': string
+  readonly 'details.provenance': string
+  readonly 'details.provenance.attempt': string
+  readonly 'details.provenance.review': string
+  readonly 'details.provenance.decision': string
+  readonly 'details.provenance.integration': string
+  readonly 'details.provenance.evidence': string
+  readonly 'details.provenance.sessions': string
+  readonly 'evidence.title': string
+  readonly 'evidence.load': string
+  readonly 'evidence.loading': string
+  readonly 'evidence.refused': string
+  readonly 'evidence.unavailable': string
 }
 
 /** Refusal codes the panel words (see `KNOWN_REFUSALS`), plus the catch-all. */
@@ -171,6 +217,35 @@ type DropWords = Readonly<Record<`drop.${DropRefusal}`, string>>
 type RefusalWords = Readonly<Record<`refusal.${RefusalCode}`, string>>
 type ReasonHints = Readonly<Record<`move.reason.${RezoneTarget}`, string>>
 
+/** The attempt lifecycle's words (T10): one per §18.2 state. */
+type AttemptStateWords = Readonly<Record<
+  | 'attemptState.created' | 'attemptState.leased' | 'attemptState.starting' | 'attemptState.running'
+  | 'attemptState.waiting-human' | 'attemptState.settling' | 'attemptState.completed' | 'attemptState.failed'
+  | 'attemptState.timed-out' | 'attemptState.cancelled' | 'attemptState.revoked' | 'attemptState.stale',
+  string
+>>
+/** The review lifecycle's words (T10): one per §18.3 state. */
+type ReviewStateWords = Readonly<Record<
+  | 'reviewState.queued' | 'reviewState.claimed' | 'reviewState.reviewing' | 'reviewState.approved'
+  | 'reviewState.rejected' | 'reviewState.needs-evidence' | 'reviewState.escalated' | 'reviewState.cancelled',
+  string
+>>
+/** The decision lifecycle's words (T10): one per decision state. */
+type DecisionStateWords = Readonly<Record<
+  'decisionState.pending' | 'decisionState.answered' | 'decisionState.expired' | 'decisionState.cancelled',
+  string
+>>
+/** The integration ledger's words (T10): one per ledger state, shown as-is. */
+type IntegrationStateWords = Readonly<Record<
+  | 'integrationState.landing' | 'integrationState.landed' | 'integrationState.gated'
+  | 'integrationState.cancelled' | 'integrationState.done' | 'integrationState.needs-attention',
+  string
+>>
+/** The evidence display classes (T10): one word per class. */
+type EvidenceKindWords = Readonly<Record<`evidence.kind.${EvidenceDisplayKind}`, string>>
+/** The fact provenance names (T10): one word per owning source. */
+type ProvenanceWords = Readonly<Record<`provenance.${BoardFactProvenance}`, string>>
+
 /** The full word set of one language. */
 export type Words = Dictionary
   & LaneWords
@@ -183,6 +258,12 @@ export type Words = Dictionary
   & DropWords
   & RefusalWords
   & ReasonHints
+  & AttemptStateWords
+  & ReviewStateWords
+  & DecisionStateWords
+  & IntegrationStateWords
+  & EvidenceKindWords
+  & ProvenanceWords
 
 /** Any key of {@link Words}. */
 export type WordKey = keyof Words
@@ -220,7 +301,9 @@ const en: Words = {
   'card.finished': 'Finished {t}',
   'details.state': 'State',
   'details.holder': 'Held by',
-  'details.attempt': 'Attempt',
+  'details.activeAttempt': 'Active attempt',
+  'details.attemptId': 'Attempt id',
+  'details.attemptStatus': 'Attempt status',
   'details.epic': 'Epic',
   'card.expand': 'Show details',
   'card.collapse': 'Hide details',
@@ -385,6 +468,96 @@ const en: Words = {
   'attention.review-failed': 'The reviewer could not judge the change; a person must decide',
   'attention.review-escalated': 'The reviewer asked a person to decide',
   'attention.decision-delivery-unknown': 'A decision answer could not be delivered to its attempt',
+  // Card details and live session links (T10).
+  'card.session': 'Session',
+  'session.open': 'Open session',
+  'session.active': 'live now',
+  'session.inactive': 'not live',
+  'session.state.available': 'open the session',
+  'session.state.loading': 'the session list is still loading',
+  'session.state.archived': 'the session is archived',
+  'session.state.unavailable': 'the Host does not list this session',
+  'session.state.unverified': 'session navigation is unavailable on this page',
+  'session.reason.live': 'the session is live for an unsettled attempt',
+  'session.reason.attempt-settled': 'the attempt already settled',
+  'session.reason.session-gone': 'the Host no longer reports the session live',
+  'session.reason.liveness-unknown': 'this deployment cannot verify session liveness',
+  'session.reason.inactive': 'not the live link',
+  'details.attemptCount': 'Attempts',
+  'details.attemptState': 'Attempt state',
+  'details.live': 'live',
+  'details.settled': 'settled',
+  'details.review': 'Latest review',
+  'details.reviewState': 'Review state',
+  'details.decision': 'Latest decision',
+  'details.decisionState': 'Decision state',
+  'details.decisionChoice': 'Decision choice',
+  'details.integration': 'Integration',
+  'details.integrationState': 'Integration state',
+  'details.integrationHead': 'Integrated head',
+  'details.provenance': 'Where these facts came from',
+  'details.provenance.attempt': 'Attempt',
+  'details.provenance.review': 'Review',
+  'details.provenance.decision': 'Decision',
+  'details.provenance.integration': 'Integration',
+  'details.provenance.evidence': 'Evidence',
+  'details.provenance.sessions': 'Sessions',
+  'evidence.title': 'Evidence',
+  'evidence.load': 'Load body',
+  'evidence.loading': 'Loading…',
+  'evidence.refused': 'The server refused this body.',
+  'evidence.unavailable': 'Not retrievable',
+  'attemptState.created': 'created',
+  'attemptState.leased': 'leased',
+  'attemptState.starting': 'starting',
+  'attemptState.running': 'running',
+  'attemptState.waiting-human': 'waiting for a person',
+  'attemptState.settling': 'settling',
+  'attemptState.completed': 'completed',
+  'attemptState.failed': 'failed',
+  'attemptState.timed-out': 'timed out',
+  'attemptState.cancelled': 'cancelled',
+  'attemptState.revoked': 'revoked',
+  'attemptState.stale': 'stale',
+  'reviewState.queued': 'queued',
+  'reviewState.claimed': 'claimed',
+  'reviewState.reviewing': 'reviewing',
+  'reviewState.approved': 'approved',
+  'reviewState.rejected': 'rejected',
+  'reviewState.needs-evidence': 'needs evidence',
+  'reviewState.escalated': 'escalated',
+  'reviewState.cancelled': 'cancelled',
+  'decisionState.pending': 'pending',
+  'decisionState.answered': 'answered',
+  'decisionState.expired': 'expired',
+  'decisionState.cancelled': 'cancelled',
+  'integrationState.landing': 'landing',
+  'integrationState.landed': 'landed',
+  'integrationState.gated': 'gated',
+  'integrationState.cancelled': 'cancelled',
+  'integrationState.done': 'done',
+  'integrationState.needs-attention': 'needs attention',
+  'evidence.kind.diff': 'diff',
+  'evidence.kind.test': 'test',
+  'evidence.kind.log': 'log',
+  'evidence.kind.review': 'review',
+  'evidence.kind.build': 'build',
+  'evidence.kind.document': 'document',
+  'evidence.kind.receipt': 'receipt',
+  'evidence.kind.citation': 'citation',
+  'evidence.kind.image': 'image',
+  'evidence.kind.plan': 'plan',
+  'evidence.kind.gate': 'gate',
+  'evidence.kind.vcs': 'commit',
+  'evidence.kind.benchmark': 'benchmark',
+  'evidence.kind.checkpoint': 'checkpoint',
+  'evidence.kind.other': 'other',
+  'provenance.review-queue': 'review queue',
+  'provenance.human-decisions': 'owner decisions',
+  'provenance.integration-ledger': 'integration ledger',
+  'provenance.instance-bindings': 'session bindings',
+  'provenance.liveness-unknown': 'session bindings (liveness unavailable)',
+  'provenance.unavailable': 'unavailable',
 }
 
 const ru: Words = {
@@ -420,7 +593,9 @@ const ru: Words = {
   'card.finished': 'Завершена {t}',
   'details.state': 'Состояние',
   'details.holder': 'Исполнитель',
-  'details.attempt': 'Попытка',
+  'details.activeAttempt': 'Активная попытка',
+  'details.attemptId': 'Идентификатор попытки',
+  'details.attemptStatus': 'Статус попытки',
   'details.epic': 'Эпик',
   'card.expand': 'Подробнее',
   'card.collapse': 'Свернуть',
@@ -585,6 +760,96 @@ const ru: Words = {
   'attention.review-failed': 'Ревьюер не смог оценить изменение; решает человек',
   'attention.review-escalated': 'Ревьюер попросил человека принять решение',
   'attention.decision-delivery-unknown': 'Ответ человека не удалось доставить в попытку',
+  // Детали карточки и живые ссылки на сессии (T10).
+  'card.session': 'Сессия',
+  'session.open': 'Открыть сессию',
+  'session.active': 'идёт сейчас',
+  'session.inactive': 'не активна',
+  'session.state.available': 'открыть сессию',
+  'session.state.loading': 'список сессий ещё загружается',
+  'session.state.archived': 'сессия в архиве',
+  'session.state.unavailable': 'хост не знает эту сессию',
+  'session.state.unverified': 'навигация по сессиям недоступна на этой странице',
+  'session.reason.live': 'сессия жива, попытка не завершена',
+  'session.reason.attempt-settled': 'попытка уже завершена',
+  'session.reason.session-gone': 'хост больше не считает сессию живой',
+  'session.reason.liveness-unknown': 'эта поставка не может проверить живость сессии',
+  'session.reason.inactive': 'не живая ссылка',
+  'details.attemptCount': 'Попыток',
+  'details.attemptState': 'Состояние попытки',
+  'details.live': 'идёт',
+  'details.settled': 'завершена',
+  'details.review': 'Последнее ревью',
+  'details.reviewState': 'Состояние ревью',
+  'details.decision': 'Последнее решение',
+  'details.decisionState': 'Состояние решения',
+  'details.decisionChoice': 'Выбор решения',
+  'details.integration': 'Интеграция',
+  'details.integrationState': 'Состояние интеграции',
+  'details.integrationHead': 'Влитый head',
+  'details.provenance': 'Откуда взяты сведения',
+  'details.provenance.attempt': 'Попытка',
+  'details.provenance.review': 'Ревью',
+  'details.provenance.decision': 'Решение',
+  'details.provenance.integration': 'Интеграция',
+  'details.provenance.evidence': 'Evidence',
+  'details.provenance.sessions': 'Сессии',
+  'evidence.title': 'Evidence',
+  'evidence.load': 'Загрузить тело',
+  'evidence.loading': 'Загрузка…',
+  'evidence.refused': 'Сервер отказал в этом теле.',
+  'evidence.unavailable': 'Недоступно',
+  'attemptState.created': 'создана',
+  'attemptState.leased': 'арендована',
+  'attemptState.starting': 'запускается',
+  'attemptState.running': 'выполняется',
+  'attemptState.waiting-human': 'ждёт человека',
+  'attemptState.settling': 'завершается',
+  'attemptState.completed': 'завершена',
+  'attemptState.failed': 'упала',
+  'attemptState.timed-out': 'просрочена',
+  'attemptState.cancelled': 'отменена',
+  'attemptState.revoked': 'отозвана',
+  'attemptState.stale': 'устарела',
+  'reviewState.queued': 'в очереди',
+  'reviewState.claimed': 'взята ревьюером',
+  'reviewState.reviewing': 'на проверке',
+  'reviewState.approved': 'одобрена',
+  'reviewState.rejected': 'отклонена',
+  'reviewState.needs-evidence': 'нужны доказательства',
+  'reviewState.escalated': 'эскалирована',
+  'reviewState.cancelled': 'отменена',
+  'decisionState.pending': 'ждёт ответа',
+  'decisionState.answered': 'отвечено',
+  'decisionState.expired': 'просрочено',
+  'decisionState.cancelled': 'отменено',
+  'integrationState.landing': 'вливается',
+  'integrationState.landed': 'влито',
+  'integrationState.gated': 'на гейтах',
+  'integrationState.cancelled': 'отменена',
+  'integrationState.done': 'завершена',
+  'integrationState.needs-attention': 'нужно внимание',
+  'evidence.kind.diff': 'diff',
+  'evidence.kind.test': 'тест',
+  'evidence.kind.log': 'лог',
+  'evidence.kind.review': 'ревью',
+  'evidence.kind.build': 'сборка',
+  'evidence.kind.document': 'документ',
+  'evidence.kind.receipt': 'квитанция',
+  'evidence.kind.citation': 'ссылка',
+  'evidence.kind.image': 'изображение',
+  'evidence.kind.plan': 'план',
+  'evidence.kind.gate': 'гейт',
+  'evidence.kind.vcs': 'коммит',
+  'evidence.kind.benchmark': 'бенчмарк',
+  'evidence.kind.checkpoint': 'чекпойнт',
+  'evidence.kind.other': 'другое',
+  'provenance.review-queue': 'очередь ревью',
+  'provenance.human-decisions': 'решения владельца',
+  'provenance.integration-ledger': 'журнал интеграций',
+  'provenance.instance-bindings': 'привязки сессий',
+  'provenance.liveness-unknown': 'привязки сессий (живость недоступна)',
+  'provenance.unavailable': 'недоступно',
 }
 
 /** Dictionaries by language id, as the locale service registers them. */

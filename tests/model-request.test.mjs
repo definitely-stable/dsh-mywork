@@ -25,7 +25,14 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 
-import { adapterTesting, evidence, execution, lease, planner, repoRoot, storage } from './lib/fixtures.mjs'
+import { adapterTesting, core, evidence, execution, lease, planner, repoRoot, storage } from './lib/fixtures.mjs'
+import { assertScratchHome, scratchDshHome } from './lib/tmp-home.mjs'
+
+// The controller opens its state under `$DSH_HOME`; pin it before the bundle
+// loads, because one test mounts the whole row to read the doctor from the
+// published service. The scratch guard fails before any real profile is reached.
+scratchDshHome('model-request')
+assertScratchHome()
 
 const controllerEntry = join(repoRoot, 'packages', 'controller', 'lib', 'index.js')
 if (!existsSync(controllerEntry)) throw new Error('model-request tests: missing controller build; run "pnpm run build" first')
@@ -48,12 +55,16 @@ async function openBook(name) {
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
   const registry = await storage.openStore({ path: join(dir, 'registry.sqlite'), migrations: baseMigrations })
+  let teamStateVersion
   let version
   let eventsVersion
+  let pricingVersion
   try {
     const allocator = controller.createMigrationAllocator(registry)
+    teamStateVersion = allocator.allocate({ key: controller.TEAM_STATE_ALLOCATION_KEY })
     version = allocator.allocate({ key: controller.MODEL_REQUEST_ALLOCATION_KEY })
     eventsVersion = allocator.allocate({ key: controller.MODEL_REQUEST_EVENTS_ALLOCATION_KEY })
+    pricingVersion = allocator.allocate({ key: controller.MODEL_REQUEST_PRICING_ALLOCATION_KEY })
   } finally {
     registry.close()
   }
@@ -61,7 +72,12 @@ async function openBook(name) {
     path: join(dir, 'controller.sqlite'),
     migrations: storage.canonicalMigrations([
       baseMigrations,
-      [controller.createModelRequestMigration(version), controller.createModelRequestEventsMigration(eventsVersion)],
+      [
+        controller.createTeamStateMigration(teamStateVersion),
+        controller.createModelRequestMigration(version),
+        controller.createModelRequestEventsMigration(eventsVersion),
+        controller.createModelRequestPricingMigration(pricingVersion),
+      ],
     ]),
   })
 }
@@ -83,9 +99,40 @@ function ledgerOver(store, limits, clock = new adapterTesting.FakeClock(1_000)) 
   return controller.createModelRequestLedger({ store: () => store, limits: () => limits, clock })
 }
 
+/** A ledger with the T05-C tails configuration: rate table, retry envelope, meter probe. */
+function pricedLedgerOver(store, limits, extra = {}, clock = new adapterTesting.FakeClock(1_000)) {
+  return controller.createModelRequestLedger({ store: () => store, limits: () => limits, clock, ...extra })
+}
+
 const rows = store => store.read(reader => reader.all(
   'SELECT request_key, state, reserved_tokens, retried_calls, input_tokens, output_tokens, owner_session_id FROM model_request ORDER BY request_key',
 ))
+
+/** Rows of the request book including the pricing columns T05-C tails added. */
+const chargeRows = store => store.read(reader => reader.all(
+  'SELECT request_key, state, reserved_tokens, retry_envelope, reserved_cost, cost, cost_unknown, route, input_tokens, output_tokens'
+  + ' FROM model_request ORDER BY request_key',
+))
+
+/** One declared workspace row, as the scheduler projection and the ledger projection read it. */
+function insertWorkspace(store, workspaceId = 'W-1', budget = {}, ledgers = '[]') {
+  store.transaction(tx => tx.run(
+    `INSERT INTO team_workspace (workspace_id, enabled, agent_ids, root, harness_policy, pools, roles, limits, scheduling, budget, ledgers)
+     VALUES (?, 1, NULL, '/w', 'workspace-write', '{}', '{}', NULL, NULL, ?, ?)`,
+    workspaceId, JSON.stringify(budget), ledgers,
+  ))
+}
+
+/** The ledgers document the workspace row holds right now. */
+const storedLedgers = (store, workspaceId = 'W-1') => store.read(reader => {
+  const row = reader.get('SELECT ledgers FROM team_workspace WHERE workspace_id = ?', workspaceId)
+  return row === undefined ? undefined : JSON.parse(String(row.ledgers))
+})
+
+/** One priced route and its published rate, used by the monetary suites. */
+const ROUTE = Object.freeze({ provider: 'opencode-go', model: 'deepseek-v4.1-flash' })
+const RATE = Object.freeze({ provider: ROUTE.provider, model: ROUTE.model, inputPerToken: 2, outputPerToken: 3 })
+const RATES = Object.freeze({ 'opencode-go/deepseek-v4.1-flash': RATE })
 
 test('the request book is an allocated migration, and the application lists it before the later T05/T08 books', () => {
   assert.throws(() => controller.createModelRequestMigration(0), TypeError)
@@ -93,11 +140,12 @@ test('the request book is an allocated migration, and the application lists it b
   assert.equal(migration.name, controller.MODEL_REQUEST_SCHEMA_NAME)
   let next = controller.MYWORK_DATABASE_MIGRATIONS.at(-1).version
   const schema = controller.myworkDatabaseMigrations({ allocate: () => (next += 1) })
-  assert.deepEqual(schema.slice(-8).map(migration => migration.name), [
+  assert.deepEqual(schema.slice(-9).map(migration => migration.name), [
     'model-request', 'model-request-events', 'review-run', 'review-run-escalation',
-    'attempt-wait-record', 'task-stop-intent', 'integration-cancelled', 'decision-delivery',
+    'attempt-wait-record', 'task-stop-intent', 'integration-cancelled', 'decision-delivery', 'model-request-pricing',
   ])
   assert.throws(() => controller.createModelRequestEventsMigration(-1), TypeError)
+  assert.throws(() => controller.createModelRequestPricingMigration(-1), TypeError)
 })
 
 test('a session is registered to one attempt, and only to an attempt that exists', async () => {
@@ -342,6 +390,56 @@ test('the host mount charges only a step the waterfall enters and answers DSH\'s
   }
 })
 
+test('the mount prices a settlement on its request/context route, and only that event sets the route', async () => {
+  const store = await openBook('mount-routes')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const routes = {
+      'a/one': { provider: 'a', model: 'one', inputPerToken: 2, outputPerToken: 3 },
+      'b/two': { provider: 'b', model: 'two', inputPerToken: 10, outputPerToken: 10 },
+      'x/y': { provider: 'x', model: 'y', inputPerToken: 100, outputPerToken: 100 },
+    }
+    const ledger = pricedLedgerOver(store, {}, { rates: routes })
+    ledger.register('s-1', 'attempt-1')
+    const host = recordingHost()
+    controller.mountModelRequestGuard(host, ledger, {
+      estimate: () => known(60),
+      sessionById: id => ({ header: { id } }),
+    })
+    const preStep = host.listeners.get('agent/pre-step')
+    const sessionEvent = host.listeners.get('session/event')
+    const session = { header: { id: 's-1' } }
+    const entered = { kind: 'enter', messages: [] }
+    const payload = (turn, step) => ({
+      agent: { session, options: { provider: 'a', model: 'one' } },
+      turn,
+      step,
+      messages: [],
+      signal: new AbortController().signal,
+    })
+
+    assert.equal(await preStep(payload(1, 0), async () => entered), entered)
+    // The durable route of the request, then an unrelated event that happens to carry
+    // provider/model fields — the second must not be read as a route statement.
+    sessionEvent(session, { type: 'request/context', data: { provider: 'b', model: 'two' } })
+    sessionEvent(session, { type: 'tool/call', data: { turn: 1, step: 0, provider: 'x', model: 'y' } })
+    sessionEvent(session, { type: 'assistant/message', data: { turn: 1, step: 0, usage: { inputTokens: 100, outputTokens: 50 } } })
+    let charged = chargeRows(store)
+    assert.equal(charged[0].route, 'b/two', 'the row names the request/context route, not the foreign event')
+    assert.equal(charged[0].cost, 1_500, '100 × 10 + 50 × 10 on b/two; the foreign route would make it 15 000')
+
+    // A later step of the same session settles on the tracked route too: the foreign
+    // event did not overwrite what `request/context` said.
+    assert.equal(await preStep(payload(1, 1), async () => entered), entered)
+    sessionEvent(session, { type: 'assistant/message', data: { turn: 1, step: 1, usage: { inputTokens: 10, outputTokens: 10 } } })
+    charged = chargeRows(store)
+    assert.equal(charged[1].route, 'b/two')
+    assert.equal(charged[1].cost, 200, '10 × 10 + 10 × 10 on b/two; x/y would make it 2 000')
+  } finally {
+    store.close()
+  }
+})
+
 const meta = () => ({ operationId: 'op-model-request', correlationId: 'model-request' })
 
 function runRequest(attemptId) {
@@ -572,4 +670,638 @@ test('a resumed run is bound to its attempt before adoption, and one that cannot
   const unbound = await controller.createAttemptRunPort({ runtime, clock, checkpoints, sessions }).resume(request, meta())
   assert.equal(contracts.isAttemptRunStateUnknown(unbound.value), true)
   assert.match(unbound.value.reason, /could not be bound/)
+})
+
+// ---------------------------------------------------------------------------
+// T05-C tails: monetary accounting, retry envelope, doctor, scoped projection
+// ---------------------------------------------------------------------------
+
+test('the row config validates modelRates and providerRetryEnvelope, refusing malformed values', () => {
+  assert.equal(controller.modelRatesOf(undefined), undefined)
+  const table = controller.modelRatesOf({ modelRates: RATES })
+  assert.deepEqual(table, RATES)
+  assert.ok(Object.isFrozen(table))
+  for (const bad of [
+    { modelRates: null },
+    { modelRates: [] },
+    { modelRates: { 'opencode-go/other': RATE } },
+    { modelRates: { 'opencode-go/deepseek-v4.1-flash': { ...RATE, inputPerToken: -1 } } },
+    { modelRates: { 'opencode-go/deepseek-v4.1-flash': { ...RATE, currency: 'USD' } } },
+    { modelRates: { 'opencode-go/deepseek-v4.1-flash': { ...RATE, provider: '' } } },
+  ]) {
+    assert.throws(() => controller.modelRatesOf(bad), TypeError, JSON.stringify(bad))
+  }
+  assert.equal(controller.providerRetryEnvelopeOf(undefined), 0)
+  assert.equal(controller.providerRetryEnvelopeOf({}), 0)
+  assert.equal(controller.providerRetryEnvelopeOf({ providerRetryEnvelope: 0 }), 0)
+  assert.equal(controller.providerRetryEnvelopeOf({ providerRetryEnvelope: 2 }), 2)
+  for (const bad of [
+    { providerRetryEnvelope: -1 },
+    { providerRetryEnvelope: 1.5 },
+    { providerRetryEnvelope: '2' },
+    { providerRetryEnvelope: null },
+  ]) {
+    assert.throws(() => controller.providerRetryEnvelopeOf(bad), TypeError, JSON.stringify(bad))
+  }
+})
+
+test('a priced route reserves an upper-bound cost, and the reported split replaces it at settle', async () => {
+  const store = await openBook('priced')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const ledger = pricedLedgerOver(store, { maxCostPerTask: 1_000 }, { rates: RATES })
+    ledger.register('s-1', 'attempt-1')
+
+    // The step estimate carries no input/output split, so its cost is reserved at
+    // the higher of the route's two published rates: 100 × 3 = 300. The price is
+    // not invented — it is the conservative bound, replaced by the real split.
+    assert.deepEqual(
+      await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(100)),
+      { kind: 'enter', repeated: false },
+    )
+    let [row] = chargeRows(store)
+    assert.equal(row.reserved_cost, 300)
+    assert.equal(row.route, 'opencode-go/deepseek-v4.1-flash')
+
+    assert.equal(
+      ledger.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 100, outputTokens: 50 }),
+      'settled',
+    )
+    ;[row] = chargeRows(store)
+    assert.equal(row.cost, 350, '100 × 2 + 50 × 3 from the reported split, not from the estimate')
+    assert.equal(row.cost_unknown, 0)
+
+    // The next step is decided on the recorded price: 350 used + 300 requested.
+    assert.deepEqual(
+      await ledger.preStep({ sessionId: 's-1', turn: 1, step: 1, route: ROUTE }, () => known(100)),
+      { kind: 'enter', repeated: false },
+    )
+    const over = await ledger.preStep({ sessionId: 's-1', turn: 1, step: 2, route: ROUTE }, () => known(300))
+    assert.equal(over.kind, 'reject')
+    assert.equal(over.decision.refusal.limit, 'maxCostPerTask')
+    assert.equal(over.decision.refusal.reason, 'limit-exceeded')
+    assert.deepEqual(over.decision.refusal.used, known(650))
+  } finally {
+    store.close()
+  }
+})
+
+test('a route without a rate is unknown cost, and a declared money limit refuses it as unverifiable', async () => {
+  const store = await openBook('unpriced')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const unpriced = pricedLedgerOver(store, { maxCostPerTask: 100 })
+    unpriced.register('s-1', 'attempt-1')
+    const refused = await unpriced.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(10))
+    assert.equal(refused.kind, 'reject')
+    assert.equal(refused.decision.refusal.reason, 'limit-unverifiable')
+    assert.equal(refused.decision.refusal.requested.kind, 'unknown', 'an unpriced step does not charge a made-up 0')
+    assert.equal(rows(store).length, 0)
+
+    // Without a limit the step runs; its settlement is cost-unknown and stays so.
+    const open = pricedLedgerOver(store, {})
+    assert.equal((await open.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(10))).kind, 'enter')
+    assert.equal(
+      open.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 5, outputTokens: 5 }),
+      'settled',
+    )
+    const [row] = chargeRows(store)
+    assert.equal(row.cost, null)
+    assert.equal(row.cost_unknown, 1)
+
+    // The unknown price poisons the cost total: even a priced next step is unverifiable.
+    const priced = pricedLedgerOver(store, { maxCostPerTask: 1_000 }, { rates: RATES })
+    const after = await priced.preStep({ sessionId: 's-1', turn: 1, step: 1, route: ROUTE }, () => known(1))
+    assert.equal(after.decision.refusal.reason, 'limit-unverifiable')
+    assert.equal(after.decision.refusal.used.kind, 'unknown')
+    assert.match(
+      after.decision.refusal.used.reason,
+      /no rate is configured for route "opencode-go\/deepseek-v4.1-flash"/,
+    )
+  } finally {
+    store.close()
+  }
+
+  // A declared table that simply does not price this step's route is the same
+  // unknown — not a zero, and not "no rate table at all".
+  const tableStore = await openBook('unpriced-table')
+  try {
+    insertAttempt(tableStore, 'attempt-1')
+    const table = { 'a/one': { provider: 'a', model: 'one', inputPerToken: 1, outputPerToken: 1 } }
+    const limited = pricedLedgerOver(tableStore, { maxCostPerTask: 100 }, { rates: table })
+    limited.register('s-1', 'attempt-1')
+    const refused = await limited.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(10))
+    assert.equal(refused.kind, 'reject')
+    assert.equal(refused.decision.refusal.reason, 'limit-unverifiable')
+    assert.equal(refused.decision.refusal.requested.kind, 'unknown', 'a route the table does not price charges no invented 0')
+    assert.equal(rows(tableStore).length, 0)
+    const open = pricedLedgerOver(tableStore, {}, { rates: table })
+    assert.equal((await open.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(10))).kind, 'enter')
+    assert.equal(
+      open.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 5, outputTokens: 5 }),
+      'settled',
+    )
+    const [row] = chargeRows(tableStore)
+    assert.equal(row.cost, null, 'the row carries no price for a route the table does not cover')
+    assert.equal(row.cost_unknown, 1)
+  } finally {
+    tableStore.close()
+  }
+})
+
+test('a replayed usage report prices the row once, and a later call of the step adds to the priced total', async () => {
+  const store = await openBook('repricing')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const ledger = pricedLedgerOver(store, {}, { rates: RATES })
+    ledger.register('s-1', 'attempt-1')
+    const at = seq => ({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq })
+    await ledger.preStep(at(undefined), () => known(100))
+    assert.equal(ledger.settle(at(10), { inputTokens: 100, outputTokens: 50 }), 'settled')
+    assert.equal(ledger.settle(at(10), { inputTokens: 100, outputTokens: 50 }), 'duplicate')
+    let [row] = chargeRows(store)
+    assert.equal(row.cost, 350, 'a replayed report is not priced twice')
+    assert.equal(row.input_tokens, 100)
+    assert.equal(ledger.settle(at(11), { inputTokens: 10, outputTokens: 0 }), 'settled')
+    ;[row] = chargeRows(store)
+    assert.equal(row.input_tokens, 110)
+    assert.equal(row.cost, 370, '110 × 2 + 50 × 3: the priced total follows the stored totals')
+  } finally {
+    store.close()
+  }
+})
+
+test('a later report is priced as its own delta: a rate change cannot reprice tokens already priced', async () => {
+  const store = await openBook('reprice-delta')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const first = pricedLedgerOver(store, {}, { rates: RATES })
+    first.register('s-1', 'attempt-1')
+    await first.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(100))
+    assert.equal(
+      first.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 10 }, { inputTokens: 100, outputTokens: 50 }),
+      'settled',
+    )
+    assert.equal(chargeRows(store)[0].cost, 350)
+
+    // The deployment changes its price for the same route before a second call of
+    // the step reports. Only the second call's tokens may take the new rate.
+    const dearer = { 'opencode-go/deepseek-v4.1-flash': { ...RATE, inputPerToken: 10, outputPerToken: 10 } }
+    const second = pricedLedgerOver(store, {}, { rates: dearer })
+    assert.equal(
+      second.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 11 }, { inputTokens: 10, outputTokens: 0 }),
+      'settled',
+    )
+    const [row] = chargeRows(store)
+    assert.equal(
+      row.cost,
+      450,
+      'the recorded 350 plus 10 new input tokens × 10 = 450; a cumulative reprice would make it 1 600',
+    )
+  } finally {
+    store.close()
+  }
+})
+
+test('a settle route different from the admission route is priced on its own report and named on the row', async () => {
+  const store = await openBook('reprice-route')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const routes = {
+      'a/one': { provider: 'a', model: 'one', inputPerToken: 2, outputPerToken: 3 },
+      'b/two': { provider: 'b', model: 'two', inputPerToken: 10, outputPerToken: 10 },
+    }
+    const admissionRoute = { provider: 'a', model: 'one' }
+    const actualRoute = { provider: 'b', model: 'two' }
+    const ledger = pricedLedgerOver(store, {}, { rates: routes })
+    ledger.register('s-1', 'attempt-1')
+    // The agent's options (the admission route) name a/one; the request actually ran
+    // on b/two, as its durable `request/context` says.
+    await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0, route: admissionRoute }, () => known(100))
+    assert.equal(
+      ledger.settle({ sessionId: 's-1', turn: 1, step: 0, route: actualRoute, seq: 10 }, { inputTokens: 100, outputTokens: 50 }),
+      'settled',
+    )
+    let [row] = chargeRows(store)
+    assert.equal(row.cost, 1_500, 'the reported split is priced on the route the request ran on')
+    assert.equal(row.route, 'b/two', 'and the row names the route its price used, not the admission route')
+
+    // A later report after a restart must not reprice the recorded 1 500 on a/one.
+    const restarted = pricedLedgerOver(store, {}, { rates: routes })
+    assert.equal(
+      restarted.settle({ sessionId: 's-1', turn: 1, step: 0, route: admissionRoute, seq: 11 }, { inputTokens: 5, outputTokens: 5 }),
+      'settled',
+    )
+    ;[row] = chargeRows(store)
+    assert.equal(row.cost, 1_525, '1 500 + 5×2 + 5×3 = 1 525; a cumulative reprice would drop it to 375')
+    assert.equal(row.route, 'a/one', 'the row names the route the latest priced report used')
+  } finally {
+    store.close()
+  }
+})
+
+test('an unpriced settlement stays unknown when a later report could be priced: cost_unknown is sticky', async () => {
+  const store = await openBook('cost-sticky')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const unpriced = pricedLedgerOver(store, {})
+    unpriced.register('s-1', 'attempt-1')
+    await unpriced.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(10))
+    assert.equal(
+      unpriced.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 10 }, { inputTokens: 5, outputTokens: 5 }),
+      'settled',
+    )
+    let [row] = chargeRows(store)
+    assert.equal(row.cost, null)
+    assert.equal(row.cost_unknown, 1)
+
+    // The rate table now prices the route, and a later report carries new tokens: the
+    // delta could be priced, but the row's earlier tokens cannot be — the flag is sticky.
+    const priced = pricedLedgerOver(store, { maxCostPerTask: 1_000 }, { rates: RATES })
+    assert.equal(
+      priced.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 11 }, { inputTokens: 5, outputTokens: 5 }),
+      'settled',
+    )
+    ;[row] = chargeRows(store)
+    assert.equal(row.cost_unknown, 1, 'a later priced report never heals an unpriced settlement')
+    const refused = await priced.preStep({ sessionId: 's-1', turn: 1, step: 1, route: ROUTE }, () => known(1))
+    assert.equal(refused.decision.refusal.reason, 'limit-unverifiable')
+    assert.equal(refused.decision.refusal.used.kind, 'unknown')
+  } finally {
+    store.close()
+  }
+})
+
+test('a row settled before this book priced anything stays unknown when a later report is priced', async () => {
+  const store = await openBook('legacy-row')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const first = pricedLedgerOver(store, {})
+    first.register('s-1', 'attempt-1')
+    await first.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(10))
+    // The shape a row has when an earlier build settled it before the pricing
+    // migration existed: tokens recorded, never a price, and the flag not yet set.
+    store.transaction(tx => tx.run(
+      `UPDATE model_request SET state = 'settled', input_tokens = 100, output_tokens = 50, reserved_tokens = 10,
+         route = NULL, reserved_cost = NULL, retry_envelope = 0, cost = NULL, cost_unknown = 0, settled_at = 1
+       WHERE request_key = 's-1:1:0'`,
+    ))
+    const priced = pricedLedgerOver(store, { maxCostPerTask: 1_000 }, { rates: RATES })
+    assert.equal(
+      priced.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 11 }, { inputTokens: 5, outputTokens: 5 }),
+      'settled',
+    )
+    const [row] = chargeRows(store)
+    assert.equal(row.cost_unknown, 1, 'the unpriced legacy tokens can never be priced after the fact')
+    const refused = await priced.preStep({ sessionId: 's-1', turn: 1, step: 1, route: ROUTE }, () => known(1))
+    assert.equal(refused.decision.refusal.reason, 'limit-unverifiable')
+    assert.equal(refused.decision.refusal.used.kind, 'unknown')
+  } finally {
+    store.close()
+  }
+})
+
+test('a settle without an in-memory route falls back to the route recorded on the row', async () => {
+  const store = await openBook('route-fallback')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const first = pricedLedgerOver(store, {}, { rates: RATES })
+    first.register('s-1', 'attempt-1')
+    await first.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(100))
+    assert.equal(
+      first.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 10 }, { inputTokens: 100, outputTokens: 50 }),
+      'settled',
+    )
+    assert.equal(chargeRows(store)[0].cost, 350)
+
+    // A restarted process has no `request/context` hint in memory; the route the
+    // reservation recorded on the row is the fallback, so the delta is still priced.
+    const restarted = pricedLedgerOver(store, {}, { rates: RATES })
+    assert.equal(
+      restarted.settle({ sessionId: 's-1', turn: 1, step: 0, seq: 11 }, { inputTokens: 10, outputTokens: 0 }),
+      'settled',
+    )
+    const [row] = chargeRows(store)
+    assert.equal(row.cost, 370, '350 + 10 × 2 on the recorded route')
+    assert.equal(row.cost_unknown, 0, 'a missing in-memory hint is not an unknown price')
+    assert.equal(row.route, 'opencode-go/deepseek-v4.1-flash')
+  } finally {
+    store.close()
+  }
+})
+
+test('a declared provider retry envelope reserves every call before the first provider call, and settle releases the rest', async () => {
+  const store = await openBook('envelope')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const ledger = pricedLedgerOver(store, { maxTokensPerTask: 350 }, { retryEnvelope: 2 })
+    ledger.register('s-1', 'attempt-1')
+    assert.equal((await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0 }, () => known(100))).kind, 'enter')
+    const [row] = chargeRows(store)
+    assert.equal(row.reserved_tokens, 100, 'the per-call estimate is kept')
+    assert.equal(row.retry_envelope, 2, 'the row remembers the envelope it was admitted against')
+
+    // While nothing is settled the whole envelope is charged: (1 + 2) × 100 = 300.
+    const blocked = await ledger.preStep({ sessionId: 's-1', turn: 1, step: 1 }, () => known(20))
+    assert.deepEqual(blocked.decision.refusal.used, known(300))
+
+    // The usage replaces the envelope; the one failed call stays charged at the estimate.
+    assert.equal(
+      ledger.settle({ sessionId: 's-1', turn: 1, step: 0 }, { inputTokens: 30, outputTokens: 20 }),
+      'settled',
+    )
+    assert.equal(ledger.retried({ sessionId: 's-1', turn: 1, step: 0 }), 'retry-counted')
+    assert.equal(
+      (await ledger.preStep({ sessionId: 's-1', turn: 1, step: 1 }, () => known(20))).kind,
+      'enter',
+      'the unused envelope was released at settle',
+    )
+    assert.equal(
+      (await ledger.preStep({ sessionId: 's-1', turn: 1, step: 2 }, () => known(46))).kind,
+      'enter',
+      '50 reported + 100 retried + 60 (step 1 envelope) + 138 (step 2 envelope) = 348',
+    )
+    const past = await ledger.preStep({ sessionId: 's-1', turn: 1, step: 3 }, () => known(1))
+    assert.equal(past.kind, 'reject')
+    assert.deepEqual(past.decision.refusal.used, known(348))
+  } finally {
+    store.close()
+  }
+
+  // A restart keeps the admitted envelope: the row, not this process, holds it.
+  const restartedStore = await openBook('envelope-restart')
+  try {
+    insertAttempt(restartedStore, 'attempt-1')
+    const first = pricedLedgerOver(restartedStore, { maxTokensPerTask: 350 }, { retryEnvelope: 2 })
+    first.register('s-1', 'attempt-1')
+    assert.equal((await first.preStep({ sessionId: 's-1', turn: 1, step: 0 }, () => known(100))).kind, 'enter')
+    const restarted = pricedLedgerOver(restartedStore, { maxTokensPerTask: 350 }, { retryEnvelope: 2 })
+    const refused = await restarted.preStep({ sessionId: 's-1', turn: 2, step: 0 }, () => known(60))
+    assert.equal(refused.kind, 'reject')
+    assert.deepEqual(refused.decision.refusal.used, known(300), 'the envelope is re-read from the book')
+  } finally {
+    restartedStore.close()
+  }
+})
+
+test('the doctor reports the book, meter, usage, retries, sessions and rate coverage without writing', async () => {
+  const store = await openBook('doctor')
+  try {
+    insertAttempt(store, 'attempt-1', 'task-1')
+    insertAttempt(store, 'attempt-2', 'task-2')
+    insertAttempt(store, 'attempt-3', 'task-3')
+    const priced = pricedLedgerOver(store, {}, { rates: RATES, meterAvailable: () => true })
+    priced.register('s-1', 'attempt-1')
+    priced.register('s-2', 'attempt-2')
+    await priced.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(10))
+    priced.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 5 })
+    priced.retried({ sessionId: 's-1', turn: 1, step: 0 })
+    await priced.preStep({ sessionId: 's-2', turn: 1, step: 0 }, () => known(10))
+    const unrated = pricedLedgerOver(store, {}, {})
+    unrated.register('s-3', 'attempt-3')
+    await unrated.preStep({ sessionId: 's-3', turn: 1, step: 0, route: ROUTE }, () => known(10))
+
+    const reports = priced.diagnostics()
+    assert.deepEqual(reports.map(report => report.check), [
+      'model-request.book', 'model-request.meter', 'model-request.usage',
+      'model-request.retries', 'model-request.sessions', 'model-request.rates',
+    ])
+    for (const report of reports) {
+      assert.equal(typeof report.check, 'string')
+      assert.ok(['ok', 'warning', 'error'].includes(report.severity), report.check)
+      assert.equal(typeof report.detail, 'string')
+    }
+    const by = () => new Map(priced.diagnostics().map(report => [report.check, report]))
+    assert.equal(by().get('model-request.book').severity, 'ok')
+    assert.match(by().get('model-request.book').detail, /requests: 3 \(settled: 1, reserved: 2\)/)
+    assert.equal(by().get('model-request.meter').severity, 'ok')
+    assert.match(by().get('model-request.meter').detail, /available/)
+    assert.equal(by().get('model-request.usage').severity, 'warning')
+    assert.match(by().get('model-request.usage').detail, /requests with an unknown token count: 1/)
+    assert.equal(by().get('model-request.retries').severity, 'warning')
+    assert.match(by().get('model-request.retries').detail, /retried provider calls charged at the step estimate: 1/)
+    assert.equal(by().get('model-request.sessions').severity, 'ok')
+    assert.match(by().get('model-request.sessions').detail, /tracked sessions: 3/)
+    assert.equal(by().get('model-request.rates').severity, 'warning')
+    assert.match(by().get('model-request.rates').detail, /rates configured: 1/)
+    assert.match(by().get('model-request.rates').detail, /requests without a recorded route: 1/)
+
+    // The same book, read without a rate table: the recorded route is not priced.
+    const unratedReports = new Map(unrated.diagnostics().map(report => [report.check, report]))
+    assert.equal(unratedReports.get('model-request.rates').severity, 'warning')
+    assert.match(unratedReports.get('model-request.rates').detail, /rates configured: 0/)
+    assert.match(unratedReports.get('model-request.rates').detail, /requests on an unpriced route: 2/)
+    assert.equal(unratedReports.get('model-request.meter').severity, 'warning', 'an absent meter is reported, not assumed')
+
+    // A doctor that wrote would be a second counter: the book is exactly as it was.
+    assert.equal(rows(store).length, 3)
+  } finally {
+    store.close()
+  }
+})
+
+test('the doctor reports an unavailable book as unknown, never as zero', async () => {
+  const closedBook = controller.createModelRequestLedger({ store: () => undefined, limits: () => ({}), meterAvailable: () => false })
+  const closedReports = new Map(closedBook.diagnostics().map(report => [report.check, report]))
+  assert.equal(closedReports.get('model-request.book').severity, 'warning')
+  assert.match(closedReports.get('model-request.book').detail, /unknown: the model-request book is closed/)
+  assert.doesNotMatch(closedReports.get('model-request.book').detail, /\b0 request/)
+  assert.equal(closedReports.get('model-request.meter').severity, 'warning')
+
+  const store = await openBook('doctor-unreadable')
+  store.close()
+  const unreadable = controller.createModelRequestLedger({ store: () => store, limits: () => ({}), meterAvailable: () => true })
+  const unreadableReports = new Map(unreadable.diagnostics().map(report => [report.check, report]))
+  assert.equal(unreadableReports.get('model-request.book').severity, 'error')
+  assert.match(unreadableReports.get('model-request.book').detail, /unknown: the model-request book could not be read/)
+  assert.equal(unreadableReports.has('model-request.usage'), false, 'counts that could not be read are omitted, not reported as 0')
+})
+
+test('the doctor is reachable from the published controller service, not only from inside apply()', async () => {
+  const { Context } = await import('@deepseek-ai/cordis')
+  const context = new Context()
+  let service
+  const fiber = context.plugin({
+    name: 'model-request-doctor-harness',
+    apply(ctx) {
+      service = new controller.MyWorkControllerService(ctx, { diagnostics: false }, new adapterTesting.FakeClock(1_000))
+    },
+  })
+  await fiber.await()
+  try {
+    const store = await openBook('doctor-service')
+    try {
+      insertAttempt(store, 'attempt-1')
+      const ledger = pricedLedgerOver(store, {}, { rates: RATES, meterAvailable: () => true })
+      ledger.register('s-1', 'attempt-1')
+      await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(10))
+      service.attachModelRequestDiagnostics(() => ledger.diagnostics())
+      assert.deepEqual(service.modelRequestDiagnostics(), ledger.diagnostics())
+      assert.match(
+        service.modelRequestDiagnostics().find(report => report.check === 'model-request.book').detail,
+        /requests: 1/,
+      )
+      assert.equal(service.info().status, 'mounted', 'the lifecycle snapshot keeps working alongside the doctor')
+    } finally {
+      store.close()
+    }
+  } finally {
+    await fiber.dispose()
+  }
+})
+
+test('the mounted row attaches its own doctor to the published service, with an honest meter probe', async () => {
+  assertScratchHome()
+  const { Context } = await import('@deepseek-ai/cordis')
+  const context = new Context()
+  const fiber = context.plugin(controller, { diagnostics: false })
+  await fiber.await()
+  try {
+    const service = context.get('myworkController')
+    const reports = service.modelRequestDiagnostics()
+    const by = () => new Map(service.modelRequestDiagnostics().map(report => [report.check, report]))
+    assert.ok(reports.length > 0, 'apply attached the model-request book to the published controller service')
+    assert.equal(by().get('model-request.book').severity, 'ok')
+    assert.match(by().get('model-request.book').detail, /requests: 0/, 'an empty book is a measured zero, not an unknown')
+    assert.equal(by().get('model-request.meter').severity, 'warning', 'a bare context provides no tokenMeter')
+    assert.match(by().get('model-request.meter').detail, /token meter is unavailable/)
+    // The platform may provide the meter after the row mounted: the doctor reads the
+    // service on every request, so its fact follows the platform instead of mount time.
+    await context.plugin({
+      name: 'late-token-meter',
+      apply(ctx) {
+        ctx.provide('tokenMeter', { measure: () => ({ totalTokens: 0 }) })
+      },
+    })
+    assert.equal(by().get('model-request.meter').severity, 'ok', 'the probe resolves the service on every reading')
+    assert.match(by().get('model-request.meter').detail, /token meter is available/)
+  } finally {
+    await fiber.dispose()
+  }
+})
+
+test('a settle projects the workspace-day ledger into the declared workspace, where budgetVerdict reads it', async () => {
+  const store = await openBook('projection')
+  try {
+    insertAttempt(store, 'attempt-1')
+    insertWorkspace(store, 'W-1', { workspaceDailyBudget: 1_000 })
+    const ledger = pricedLedgerOver(store, {}, { rates: RATES })
+    ledger.register('s-1', 'attempt-1')
+    await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(100))
+    assert.deepEqual(storedLedgers(store), [], 'a reservation alone is not projected: the plan projects after settle')
+
+    ledger.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 100, outputTokens: 50 })
+    let [entry] = storedLedgers(store)
+    assert.equal(storedLedgers(store).length, 1)
+    assert.equal(entry.scope, 'workspace-day')
+    assert.deepEqual(entry.consumption.tokens, known(150))
+    assert.deepEqual(entry.consumption.cost, known(350))
+
+    // The existing gate reads the projected ledger exactly as the scheduler source
+    // does: with a measured cost charge the declared money ceiling is decided on
+    // the projected spend.
+    const [workspace] = controller.createTeamStateStore(store).workspaces()
+    assert.deepEqual(workspace.ledgers, storedLedgers(store))
+    const admitted = core.decideBudgetAdmission({
+      limits: workspace.budget,
+      ledgers: workspace.ledgers,
+      request: { kind: 'model-call', cost: core.knownAmount(649) },
+    })
+    assert.equal(admitted.kind, 'admitted', '350 used + 649 requested stays under the declared 1 000')
+    const refused = core.decideBudgetAdmission({
+      limits: workspace.budget,
+      ledgers: workspace.ledgers,
+      request: { kind: 'model-call', cost: core.knownAmount(651) },
+    })
+    assert.equal(refused.kind, 'refused')
+    assert.equal(refused.refusal.reason, 'limit-exceeded')
+    assert.deepEqual(refused.refusal.used, known(350))
+
+    // The *real* scheduler shape, by contrast, carries no measured cost charge
+    // (`budgetVerdict` sends `attempt`/`review-loop` requests): a declared money
+    // limit therefore still refuses `limit-unverifiable`. The projection makes the
+    // spend visible to the gate; it does not let candidate work through on its own.
+    const schedulerShape = core.decideBudgetAdmission({
+      limits: workspace.budget,
+      ledgers: workspace.ledgers,
+      request: { kind: 'attempt' },
+    })
+    assert.equal(schedulerShape.kind, 'refused')
+    assert.equal(schedulerShape.refusal.reason, 'limit-unverifiable')
+    assert.deepEqual(schedulerShape.refusal.used, known(350), 'the spend is read, then the unmeasured charge refuses')
+
+    // A retried call adds its estimate to the projection, derived again from the rows.
+    ledger.retried({ sessionId: 's-1', turn: 1, step: 0 })
+    ;[entry] = storedLedgers(store)
+    assert.deepEqual(entry.consumption.tokens, known(250))
+    assert.deepEqual(entry.consumption.cost, known(650))
+  } finally {
+    store.close()
+  }
+})
+
+test('the projection is a pure derivation: a restart recomputes it from the rows instead of doubling it', async () => {
+  const store = await openBook('projection-restart')
+  try {
+    insertAttempt(store, 'attempt-1')
+    insertWorkspace(store, 'W-1')
+    const first = pricedLedgerOver(store, {}, { rates: RATES })
+    first.register('s-1', 'attempt-1')
+    await first.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(100))
+    first.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 100, outputTokens: 50 })
+
+    // A new process reads the same rows; nothing of the first process is in memory.
+    const restarted = pricedLedgerOver(store, {}, { rates: RATES })
+    await restarted.preStep({ sessionId: 's-1', turn: 1, step: 1, route: ROUTE }, () => known(50))
+    restarted.settle({ sessionId: 's-1', turn: 1, step: 1, route: ROUTE }, { inputTokens: 10, outputTokens: 10 })
+    const [entry] = storedLedgers(store)
+    assert.deepEqual(entry.consumption.tokens, known(170), '150 from the first row + 20 from the second, never the old projection')
+    assert.deepEqual(entry.consumption.cost, known(400), '350 + 50')
+  } finally {
+    store.close()
+  }
+})
+
+test('the projection replaces only its own workspace-day scope and never rewrites a row it cannot read', async () => {
+  const store = await openBook('projection-merge')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const foreign = {
+      scope: 'optimizer-day',
+      consumption: { tokens: known(0), cost: known(2), attempts: 0, reviewLoops: 0, plannerCalls: 0, steps: 0 },
+    }
+    const stale = {
+      scope: 'workspace-day',
+      consumption: { tokens: known(9_999), cost: known(9_999), attempts: 0, reviewLoops: 0, plannerCalls: 0, steps: 0 },
+    }
+    insertWorkspace(store, 'W-1', {}, JSON.stringify([foreign, stale]))
+    const ledger = pricedLedgerOver(store, {}, { rates: RATES })
+    ledger.register('s-1', 'attempt-1')
+    await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(100))
+    ledger.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 100, outputTokens: 50 })
+    const ledgers = storedLedgers(store)
+    assert.deepEqual(ledgers.map(entry => entry.scope).sort(), ['optimizer-day', 'workspace-day'])
+    assert.deepEqual(ledgers.find(entry => entry.scope === 'optimizer-day'), foreign, 'another scope is not lost')
+    assert.deepEqual(ledgers.find(entry => entry.scope === 'workspace-day').consumption.cost, known(350))
+  } finally {
+    store.close()
+  }
+
+  const unreadableStore = await openBook('projection-unreadable')
+  try {
+    insertAttempt(unreadableStore, 'attempt-1')
+    insertWorkspace(unreadableStore, 'W-1', {}, 'not json at all')
+    const ledger = pricedLedgerOver(unreadableStore, {}, { rates: RATES })
+    ledger.register('s-1', 'attempt-1')
+    await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(10))
+    assert.equal(
+      ledger.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 1, outputTokens: 1 }),
+      'settled',
+    )
+    const row = unreadableStore.read(reader => reader.get('SELECT ledgers FROM team_workspace WHERE workspace_id = ?', 'W-1'))
+    assert.equal(row.ledgers, 'not json at all', 'the projection never rewrites a row it cannot read')
+    assert.equal(chargeRows(unreadableStore)[0].state, 'settled', 'and the usage it could not project is still recorded')
+  } finally {
+    unreadableStore.close()
+  }
 })

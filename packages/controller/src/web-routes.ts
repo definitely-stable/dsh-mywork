@@ -33,6 +33,11 @@
  * - `GET /api/mywork/v1/decisions/pending?workspaceId=...&taskId=...` reads the
  *   owner's scoped inbox; `POST …/decisions/answer` takes `{operationId, command}`.
  *   A competing answer names the already committed winner in `error.details`.
+ * - `GET /api/mywork/v1/board/evidence?workspaceId=...&taskId=...&artifactId=...`
+ *   (T10) reads one artifact body on demand, after the same fence: the artifact
+ *   must belong to the named task **and workspace**, its kind must be on the
+ *   reader's text allowlist and its size under the served byte bound. Bodies never
+ *   travel in the snapshot.
  * @module
  */
 
@@ -50,6 +55,7 @@ import {
 import { defineOperationMeta } from '@dsh-mywork/core'
 import { parseDropIntent, type BoardMoveOutcome } from './board-commands.ts'
 import type { BoardTimers } from './board-read.ts'
+import { BOARD_EVIDENCE_ID_MAX_LENGTH, type BoardEvidenceReads } from './board-facts.ts'
 import type { AttentionCommands } from './attention-commands.ts'
 import { createAttentionRoutes } from './attention-routes.ts'
 import { createDecisionDeliveryRoutes } from './decision-delivery-routes.ts'
@@ -64,6 +70,8 @@ export const BOARD_EVENTS_PATH = '/api/mywork/v1/events'
 
 /** Path of the move route (B-19). */
 export const BOARD_MOVES_PATH = '/api/mywork/v1/board/moves'
+/** Path of the on-demand evidence body read (T10). */
+export const BOARD_EVIDENCE_PATH = '/api/mywork/v1/board/evidence'
 /** Owner inbox and answer routes (T07-C). */
 export const HUMAN_DECISIONS_PENDING_PATH = '/api/mywork/v1/decisions/pending'
 export const HUMAN_DECISIONS_ANSWER_PATH = '/api/mywork/v1/decisions/answer'
@@ -146,6 +154,11 @@ export interface BoardRoutesOptions {
    * the route unmounted, like the two surfaces above.
    */
   readonly delivery?: DecisionDeliveryReads
+  /**
+   * The on-demand evidence body read (T10); absent leaves the evidence route
+   * unmounted, so a deployment with no artifact store serves no evidence body.
+   */
+  readonly evidence?: BoardEvidenceReads
 }
 
 /** Default cap on simultaneously open event streams. */
@@ -164,6 +177,8 @@ type BoardRouteErrorCode =
   | 'invalid-request'
   | 'idempotency-key-required'
   | 'operation-id-mismatch'
+  | 'not-found'
+  | 'evidence-kind-not-allowed'
 
 /**
  * Room a batch member's key suffix (`:<index>`) takes, for the largest index a
@@ -184,6 +199,8 @@ const MESSAGES: Readonly<Record<BoardRouteErrorCode, string>> = Object.freeze({
   'invalid-request': 'the request is malformed',
   'idempotency-key-required': 'the command needs an operationId',
   'operation-id-mismatch': 'an intent names a different operationId than its request',
+  'not-found': 'no such evidence',
+  'evidence-kind-not-allowed': 'this evidence kind is not readable',
 })
 
 /** The platform timers; the interval is unref'd so an open stream never pins the process. */
@@ -610,6 +627,80 @@ export function createBoardRouteSet(options: BoardRoutesOptions): BoardRouteSet 
     },
   })
 
+  // The on-demand evidence body read (T10). One artifact per request, scoped to
+  // the task the caller names, limited to a text-kind allowlist and to a byte
+  // bound inside the reader; the fence runs before the store is touched, exactly
+  // as on every other route. Unmounted when the deployment composed no reader, so
+  // a deployment with no artifact store keeps the envelope it had.
+  const evidenceRoutes: readonly BoardWebRoute[] = options.evidence === undefined
+    ? []
+    : [Object.freeze({
+        kind: 'exact' as const,
+        path: BOARD_EVIDENCE_PATH,
+        async handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+          if (req.method !== 'GET') {
+            sendFailure(res, 405, 'method-not-allowed', { allow: 'GET' })
+            return
+          }
+          if (!passesFence(connection, req, res, false)) return
+          const evidence = options.evidence
+          if (evidence === undefined) {
+            sendFailure(res, 503, 'unavailable')
+            return
+          }
+          let params: URLSearchParams
+          try {
+            params = new URL(req.url ?? '/', 'http://localhost').searchParams
+          } catch {
+            sendFailure(res, 400, 'invalid-request')
+            return
+          }
+          // Exactly one value per parameter: a duplicated parameter is ambiguous,
+          // and an id past the stored-id bound cannot name an artifact. The
+          // workspace is required too (T10, review fix F5): the evidence store is
+          // shared per DSH home, so a task id alone is not a sufficient scope.
+          if (
+            params.getAll('artifactId').length !== 1
+            || params.getAll('taskId').length !== 1
+            || params.getAll('workspaceId').length !== 1
+          ) {
+            sendFailure(res, 400, 'invalid-request')
+            return
+          }
+          const artifactId = params.get('artifactId') ?? ''
+          const taskId = params.get('taskId') ?? ''
+          const workspaceId = params.get('workspaceId') ?? ''
+          if (
+            artifactId === '' || taskId === '' || workspaceId === ''
+            || artifactId.length > BOARD_EVIDENCE_ID_MAX_LENGTH
+            || taskId.length > BOARD_EVIDENCE_ID_MAX_LENGTH
+            || workspaceId.length > BOARD_EVIDENCE_ID_MAX_LENGTH
+          ) {
+            sendFailure(res, 400, 'invalid-request')
+            return
+          }
+          let outcome: ReturnType<BoardEvidenceReads['read']>
+          try {
+            outcome = evidence.read({ taskId, workspaceId, artifactId })
+          } catch {
+            sendFailure(res, 500, 'internal')
+            return
+          }
+          if (outcome.ok) {
+            sendJson(res, 200, { ok: true, value: outcome.value })
+            return
+          }
+          switch (outcome.code) {
+            case 'not-found': sendFailure(res, 404, 'not-found'); return
+            case 'forbidden': sendFailure(res, 403, 'forbidden'); return
+            case 'kind-not-allowed': sendFailure(res, 403, 'evidence-kind-not-allowed'); return
+            case 'payload-too-large': sendFailure(res, 413, 'payload-too-large'); return
+            case 'not-text': sendFailure(res, 415, 'unsupported-media-type'); return
+            case 'unavailable': sendFailure(res, 503, 'unavailable'); return
+          }
+        },
+      })]
+
   const decisionRoutes: BoardWebRoute[] = []
   const decisions = options.decisions
   if (decisions !== undefined) {
@@ -687,7 +778,7 @@ export function createBoardRouteSet(options: BoardRoutesOptions): BoardRouteSet 
     : createDecisionDeliveryRoutes({ connection, deliveries: options.delivery })
 
   return Object.freeze({
-    routes: Object.freeze([snapshot, events, moves, ...decisionRoutes, ...attentionRoutes, ...deliveryRoutes]),
+    routes: Object.freeze([snapshot, events, moves, ...evidenceRoutes, ...decisionRoutes, ...attentionRoutes, ...deliveryRoutes]),
     closeAll(): void {
       for (const end of [...open]) end()
     },

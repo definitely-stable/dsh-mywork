@@ -153,11 +153,16 @@ export interface BoardReadOptions {
    */
   readonly resolveGraph: () => TaskGraphPort | undefined
   /**
-   * Attempts MyWork recorded for a task. Optional: without it, cards carry no
-   * `attemptCount`. A throwing or non-numeric answer leaves that one card
-   * without a count instead of failing the board.
+   * MyWork-side facts per task (T10), read once per board read through the one
+   * batched seam. The production reader joins every fact family — attempt and
+   * its count, latest review, pending decision, open integration, evidence refs
+   * and session links — over the stores that own them, bounded like the attention
+   * batch. Optional: without it no card carries a MyWork-side fact. A throwing
+   * answer leaves every card without facts instead of failing the board (the
+   * per-family isolation is the reader's job; this seam only guarantees a throw
+   * costs facts, never the snapshot).
    */
-  readonly attemptsOf?: (taskId: TaskId) => Promise<number> | number
+  readonly factsOf?: (tasks: readonly Task[]) => ReadonlyMap<TaskId, BoardTaskFacts> | Promise<ReadonlyMap<TaskId, BoardTaskFacts>>
   /** Time source for `generatedAt` and `snapshotAt`. */
   readonly clock: ClockPort
   /** Interval between background reads while subscribed; default {@link BOARD_POLL_INTERVAL_MS}. */
@@ -196,13 +201,6 @@ export interface BoardReadOptions {
    * board. Called on every read; the snapshot carries the answer (B-35).
    */
   readonly moves?: () => BoardMoves | undefined
-  /**
-   * MyWork-side attention facts per task (T08-A2), called once per read with only
-   * the `needs-attention` cards. Optional: without it no card carries a trigger
-   * or a capability. A throwing answer leaves those cards without facts instead
-   * of failing the board (the `attemptsOf` rule).
-   */
-  readonly attentionOf?: (tasks: readonly Task[]) => ReadonlyMap<TaskId, BoardTaskFacts>
   /**
    * The operator commands this deployment accepts (T08-A2, D-07), or `undefined`
    * when it publishes no command surface. Called on every read, like {@link moves};
@@ -432,38 +430,24 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
       ...(snapshot.degraded === undefined ? {} : { degraded: snapshot.degraded }),
     })
 
-  /** Per-card attempt counts; a failure for one task leaves that card without a count. */
+  /**
+   * The MyWork-side facts of this read, through the one batched seam (T10).
+   *
+   * One call for the whole read, never one call per card: the seam's reader
+   * bounds the batch and isolates its families, so a failing source costs its
+   * own fields only. A throw from the seam itself costs every card's facts, not
+   * the snapshot — a board that cannot read MyWork's records still shows the
+   * graph's cards, exactly as it does without a seam at all.
+   */
   const factsOf = async (tasks: readonly Task[]): Promise<ReadonlyMap<TaskId, BoardTaskFacts>> => {
-    const facts = new Map<TaskId, BoardTaskFacts>()
-    const attemptsOf = options.attemptsOf
-    if (attemptsOf !== undefined) {
-      await Promise.all(
-        tasks.map(async task => {
-          try {
-            const count = await attemptsOf(task.id)
-            if (Number.isInteger(count) && count >= 0) facts.set(task.id, { attemptCount: count })
-          } catch {
-            // Unreadable MyWork records: the card simply shows no count.
-          }
-        }),
-      )
-    }
-    // Attention facts are merged after the count so a card can carry both. The
-    // board passes only the cards that can carry one, and the reader bounds the
-    // batch; a failure here costs the trigger, never the snapshot.
-    const attentionOf = options.attentionOf
-    if (attentionOf === undefined) return facts
-    const attentionTasks = tasks.filter(task => task.state === 'needs-attention')
-    if (attentionTasks.length === 0) return facts
+    const seam = options.factsOf
+    if (seam === undefined) return new Map()
     try {
-      for (const [taskId, attention] of attentionOf(attentionTasks)) {
-        const before = facts.get(taskId)
-        facts.set(taskId, before === undefined ? attention : { ...before, ...attention })
-      }
+      return await seam(tasks)
     } catch {
-      // Unreadable attention facts: those cards show their lane and state only.
+      // Unreadable MyWork records: the cards show their lane and state only.
+      return new Map()
     }
-    return facts
   }
 
   /**

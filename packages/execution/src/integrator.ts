@@ -56,6 +56,7 @@ import {
   type ClockPort,
   type ControllerEpoch,
   type EpochMs,
+  type FinishCriteriaPort,
   type GateResult,
   type GateRunResult,
   type GitCallOptions,
@@ -75,7 +76,7 @@ import {
   type TaskId,
   type WorkspaceId,
 } from '@dsh-mywork/contracts'
-import { assertRevision, fail, isReviewApprovalCurrent, MyWorkError, ok } from '@dsh-mywork/core'
+import { assertRevision, evaluateFinishCriteria, fail, isReviewApprovalCurrent, MyWorkError, ok, runnableWorkTypeRefusal } from '@dsh-mywork/core'
 import type { MyWorkStore, SqlExecutor } from '@dsh-mywork/storage'
 
 import { ExecutionError } from './errors.ts'
@@ -635,6 +636,17 @@ export interface IntegratorDeps {
    * wired instead of landing Git work nobody approved.
    */
   readonly approval: IntegrationApprovalPort
+  /**
+   * Where the completion path reads the finish-criteria facts of a task (T09,
+   * ADR028; plan 26 §B4).
+   *
+   * Required, not optional, for the same reason {@link approval} is: no work type
+   * may reach `done` without verified criteria, so a composition that forgot the
+   * port must fail where it is wired instead of finishing on the eight checks
+   * alone. The production application composes the evidence-backed
+   * implementation; a test composes a fake that states the facts it wants.
+   */
+  readonly finishCriteria: FinishCriteriaPort
   /** Time source; a fake clock keeps the integrator deterministic in tests. */
   readonly clock: ClockPort
   /**
@@ -784,6 +796,29 @@ function assertApprovalPort(port: unknown): asserts port is IntegrationApprovalP
 }
 
 /**
+ * Assert that the finish-criteria port can answer the one question it exists for.
+ *
+ * Structural rather than `instanceof`, for the same bundling reason as the rest
+ * of this module: a composition's port object is not an instance of a class this
+ * bundle would export.
+ * @param port - value the composition supplied as `IntegratorDeps.finishCriteria`.
+ * @throws {ExecutionError} `invalid-input` when the port cannot answer `factsFor`.
+ */
+function assertFinishCriteriaPort(port: unknown): asserts port is FinishCriteriaPort {
+  const usable =
+    typeof port === 'object'
+    && port !== null
+    && typeof (port as { readonly factsFor?: unknown }).factsFor === 'function'
+  if (!usable) {
+    throw new ExecutionError(
+      'invalid-input',
+      'dsh-mywork: an integrator needs a finish-criteria port with factsFor()',
+      { details: { port: port === null ? 'null' : typeof port } },
+    )
+  }
+}
+
+/**
  * Build the integrator over one store, one repository, and one task graph.
  * @param deps - store, ports, clock, and the allocated schema version.
  * @throws {ExecutionError} `schema-missing` when the store lacks a schema this layer writes through.
@@ -791,10 +826,11 @@ function assertApprovalPort(port: unknown): asserts port is IntegrationApprovalP
  */
 export function createIntegrator(deps: IntegratorDeps): Integrator {
   assertApprovalPort(deps.approval)
+  assertFinishCriteriaPort(deps.finishCriteria)
   if (typeof deps.controllerEpoch !== 'function') {
     throw new ExecutionError('invalid-input', 'dsh-mywork: an integrator needs controllerEpoch()')
   }
-  const { store, git, graph, records, gates, escalation, approval } = deps
+  const { store, git, graph, records, gates, escalation, approval, finishCriteria } = deps
   store.transaction(tx =>
     assertClaimSchema(tx, [
       { version: CLAIM_SAGA_SCHEMA_VERSION, name: CLAIM_SAGA_SCHEMA_NAME },
@@ -954,6 +990,32 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     if (!review.ok) return fail(review.error, meta)
     const task = await readTask(subject.value.taskId, meta)
     if (!task.ok) return fail(task.error, meta)
+
+    // T09 (plan 26 §B5): the work type chooses the integration plan **before**
+    // anything is read from Git or written into the ledger. This build has one
+    // runnable path (`code`); every other declared type answers with the typed
+    // capability refusal here instead of silently landing a Git commit for work
+    // whose path does not exist yet. Absent means `code` (documented back-compat).
+    // A task whose work-type marker is unreadable (T09 review F2) is refused the
+    // same way, and never falls back to `code`.
+    if (task.value.workTypeProblem !== undefined) {
+      return fail(
+        new MyWorkError(
+          'CAPABILITY_UNSUPPORTED',
+          `dsh-mywork: task "${task.value.id}" carries an unreadable work type, so no integration is admitted for it: ${task.value.workTypeProblem}`,
+          {
+            details: {
+              taskId: task.value.id,
+              workTypeProblem: task.value.workTypeProblem,
+              reason: 'work-type-unreadable',
+            },
+          },
+        ),
+        meta,
+      )
+    }
+    const notRunnable = runnableWorkTypeRefusal(task.value.workType)
+    if (notRunnable !== undefined) return fail(notRunnable, meta)
 
     if (task.value.state !== 'approved') {
       return refuse(
@@ -1624,6 +1686,42 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
         reviews: [...open.value],
       }, meta)
     }
+
+    // T09 (ADR028; plan 26 §B4): the last gate. Everything above answers "may this
+    // approved artifact land and close"; this answers "does this *work type*
+    // finish on the evidence the deployment holds". The work type is the task
+    // graph's own (absent means `code`, the documented back-compat), a declared but
+    // non-runnable type is refused with its own capability refusal, and the
+    // criteria are evaluated by the pure core function over the facts the port
+    // proves — present artifact kinds and the human-acceptance state. The refusal
+    // happens **before** the transition: it moves no task, bumps no revision, and
+    // writes no ledger row, so the task stays `integrating` for a retry or a human.
+    const finishTask = await readTask(record.taskId, meta)
+    if (!finishTask.ok) return fail(finishTask.error, meta)
+    // An unreadable work-type marker (T09 review F2) is the same typed refusal as
+    // an unreadable metadata key on the admission path, never a `code` fallback.
+    if (finishTask.value.workTypeProblem !== undefined) {
+      return fail(
+        new MyWorkError(
+          'CAPABILITY_UNSUPPORTED',
+          `dsh-mywork: task "${finishTask.value.id}" carries an unreadable work type, so it cannot finish: ${finishTask.value.workTypeProblem}`,
+          {
+            details: {
+              taskId: finishTask.value.id,
+              workTypeProblem: finishTask.value.workTypeProblem,
+              reason: 'work-type-unreadable',
+            },
+          },
+        ),
+        meta,
+      )
+    }
+    const notRunnable = runnableWorkTypeRefusal(finishTask.value.workType)
+    if (notRunnable !== undefined) return fail(notRunnable, meta)
+    const finishFacts = await finishCriteria.factsFor(record.taskId, record.attemptId, meta)
+    if (!finishFacts.ok) return fail(finishFacts.error, meta)
+    const finishVerdict = evaluateFinishCriteria(finishTask.value.workType, finishFacts.value, meta)
+    if (!finishVerdict.ok) return fail(finishVerdict.error, meta)
 
     const moved = await transition(record.taskId, 'done', expectedRevision, meta)
     if (!moved.ok) {

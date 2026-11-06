@@ -7,6 +7,7 @@
  */
 
 import type { AttemptId, EpochMs, Revision, RoleId, TaskId, WorkspaceId } from './ids.ts'
+import type { WorkType } from './worktype.ts'
 /** Task states (architecture §18.1). */
 export type TaskState =
   /** Captured but not planned yet. */
@@ -100,6 +101,22 @@ export interface Task {
   readonly assignee?: string
   /** Priority, higher first (authority: Task Graph). */
   readonly priority?: number
+  /**
+   * Work type of the task (ADR028, T09). The authority is the Task Graph's own
+   * per-task metadata (Beads reserved key); absent means `code`, the pre-T09
+   * behaviour, and {@link resolveFinishCriteria} resolves it. Additive: a
+   * projection that never writes the key keeps every accepted slice unchanged.
+   */
+  readonly workType?: WorkType
+  /**
+   * Why the projection could not read the task's work type, when it could not
+   * (T09 review F2). Present only when the backend's reserved metadata key carries
+   * a value outside the closed six: the task then carries **no** `workType` — so
+   * it is never silently read as `code` — and every admission/consumption path
+   * refuses it with a typed refusal. It is a per-card marker, never a thrown
+   * adapter error, so one malformed row cannot make the whole workspace unreadable.
+   */
+  readonly workTypeProblem?: string
   /** Attempt currently bound to the task; present only in `assigned`/`executing`. */
   readonly activeAttemptId?: AttemptId
   /** Clock reading of the transition into `done`. */

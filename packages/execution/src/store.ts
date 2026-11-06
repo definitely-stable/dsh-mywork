@@ -411,6 +411,50 @@ export function listLiveAttempts(executor: ClaimExecutor, workspaceId?: Workspac
 }
 
 /**
+ * Read every attempt of the given tasks in **one statement** (T10).
+ *
+ * The board reads the attempt facts of up to 200 cards per snapshot (its own
+ * bound); calling {@link readAttempt} per task would cost one statement per
+ * attempt plus one per task. This is the batched form: one `task_id IN (…)`
+ * statement over the existing `attempt` table, grouped in memory. The order is
+ * the per-task "oldest first" order {@link readAttempt} callers rely on
+ * (`fence`, then `created_at`, then id — fence is the causal attempt sequence, a
+ * timestamp can tie).
+ *
+ * **Boundary (review fix N3): the `attempt` table has no task index.** Its only
+ * index is the partial unique `attempt_task_live_lease` (`task_id WHERE settled_at
+ * IS NULL`), which a `task_id IN (…)` read over settled attempts does not use, so
+ * this statement scans `attempt` and orders through a temp B-tree. That is
+ * deliberate for the board's bounded batch (200 ids, once per snapshot); adding a
+ * general `attempt(task_id, …)` index is a schema/allocator decision owned by T11
+ * (and the migration allocator), not by this read. No id is interpolated into SQL;
+ * the caller bounds the list.
+ * @param executor - transaction to read through.
+ * @param taskIds - tasks whose attempts are wanted; duplicates are collapsed.
+ * @returns every task id mapped to its attempts, oldest first (empty when none).
+ */
+export function attemptsForTasks(
+  executor: ClaimExecutor,
+  taskIds: readonly TaskId[],
+): ReadonlyMap<TaskId, readonly AttemptRecord[]> {
+  const ids = [...new Set(taskIds)]
+  const grouped = new Map<TaskId, AttemptRecord[]>()
+  for (const id of ids) grouped.set(id, [])
+  if (ids.length === 0) return grouped
+  const placeholders = ids.map(() => '?').join(', ')
+  const rows = executor.all(
+    `SELECT * FROM attempt WHERE task_id IN (${placeholders})
+      ORDER BY task_id, fence, created_at, attempt_id`,
+    ...ids,
+  )
+  for (const row of rows) {
+    const attempt = toAttempt(row as unknown as AttemptRow)
+    grouped.get(attempt.taskId)?.push(attempt)
+  }
+  return grouped
+}
+
+/**
  * Move an attempt to a terminal state, but only from the state the caller read.
  *
  * `settled_at` is what frees the task's lease slot, so it is written in the same

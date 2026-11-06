@@ -23,6 +23,7 @@ import {
   type AdapterCapabilityManifest,
 } from '@dsh-mywork/adapter-sdk'
 import { MyWorkError, requiresActiveAttempt } from '@dsh-mywork/core'
+import { isWorkType } from '@dsh-mywork/contracts'
 import {
   ADR023_STATUSES,
   ADR023_STATUS_CUSTOM,
@@ -53,6 +54,7 @@ import {
   type TaskId,
   type TaskRef,
   type TaskTransitionCommand,
+  type WorkType,
 } from '@dsh-mywork/contracts'
 import { BEADS_INSTALL_HINT, BeadsLaunchRefusal } from './launch.ts'
 import {
@@ -126,6 +128,19 @@ export const BEADS_ADAPTER_MANIFEST: AdapterCapabilityManifest = defineAdapterMa
  * writer and the reader.
  */
 const BINDING_METADATA_KEY = 'mw.active_attempt'
+
+/**
+ * The metadata key this adapter reserves for a task's work type (ADR028, T09).
+ *
+ * The same pattern and the same reason as {@link BINDING_METADATA_KEY}: Beads has
+ * no field for "what kind of work is this", and metadata is the only per-issue
+ * store the CLI writes by key. The plan fixes the name (`mw.work_type`), and
+ * reading it here projects it onto the additive optional `Task.workType`: absent
+ * or empty means `code` (the documented pre-T09 behaviour), while a value the
+ * closed six do not declare becomes the per-card `Task.workTypeProblem` marker —
+ * a typed refusal at admission, never a throw from the row mapper (review F2).
+ */
+const WORK_TYPE_METADATA_KEY = 'mw.work_type'
 
 /** Options accepted by {@link createBeadsTaskGraphAdapter}. */
 export interface BeadsAdapterOptions {
@@ -347,6 +362,14 @@ export class BeadsTaskGraphAdapter implements TaskGraphPort {
     // binding is therefore reported exactly where the invariant requires it, and
     // nowhere else: `assigned` and `executing` are the states that run an attempt.
     const attemptId = requiresActiveAttempt(state) ? bindingOf(row) : undefined
+    // T09 (ADR028, plan 26 §B3; T09 review F2): the graph's own work type.
+    // Absent is reported as **absent**, not guessed here: `resolveFinishCriteria`
+    // makes absence mean `code`, the documented back-compatibility rule. A value
+    // the closed six do not declare is reported as a per-card `workTypeProblem`
+    // marker, never as a throw and never as `code`: `list()` maps every row, so a
+    // throw would deny the whole workspace, while `code` would silently start a
+    // code run for a card nobody declared runnable.
+    const projected = workTypeOf(row)
     return Object.freeze({
       id: row.id,
       // The workspace a task belongs to is MyWork's notion; the graph has no
@@ -360,6 +383,8 @@ export class BeadsTaskGraphAdapter implements TaskGraphPort {
       ...(attemptId === undefined ? {} : { activeAttemptId: attemptId }),
       ...(priority === undefined ? {} : { priority }),
       ...(assignee === undefined ? {} : { assignee }),
+      ...(projected.workType === undefined ? {} : { workType: projected.workType }),
+      ...(projected.workTypeProblem === undefined ? {} : { workTypeProblem: projected.workTypeProblem }),
     })
   }
 
@@ -1295,6 +1320,39 @@ export async function removeTempPlan(planPath: string): Promise<void> {
 function bindingOf(row: BeadsIssueRow): string | undefined {
   const stored = row.metadata?.[BINDING_METADATA_KEY]
   return typeof stored === 'string' && stored !== '' ? stored : undefined
+}
+
+/** The work-type fact a Beads row carries, or why it cannot be read (review F2). */
+interface WorkTypeProjection {
+  /** The declared work type, when the reserved key carries one of the closed six. */
+  readonly workType?: WorkType
+  /** Why the reserved key cannot be read as a work type, when it cannot. */
+  readonly workTypeProblem?: string
+}
+
+/**
+ * The work type a Beads row carries under the reserved key (ADR028, T09, review F2).
+ *
+ * Absent, `null`, and the empty string all mean "no work type": the pre-T09
+ * behaviour, which `resolveFinishCriteria` resolves to `code`. Any other value that
+ * is **not** one of the closed six is reported as a per-card
+ * {@link WorkTypeProjection.workTypeProblem} marker instead of a throw: `list()`
+ * maps every row, so a throw here would make one typo deny the board and the
+ * scheduler plan the whole workspace, and silently reading it as "no type" would
+ * route the card down the `code` path unannounced. The marker keeps the blast
+ * radius at one card and every admission path refuses it with a typed refusal.
+ * @param row - the row `bd show`/`bd list` answered with.
+ */
+function workTypeOf(row: BeadsIssueRow): WorkTypeProjection {
+  const stored = row.metadata?.[WORK_TYPE_METADATA_KEY]
+  if (stored === undefined || stored === null || stored === '') return {}
+  if (!isWorkType(stored)) {
+    return {
+      workTypeProblem:
+        `metadata "${WORK_TYPE_METADATA_KEY}" = ${JSON.stringify(stored)} is not one of the six ADR028 work types`,
+    }
+  }
+  return { workType: stored }
 }
 
 /**

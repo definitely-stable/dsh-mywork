@@ -14,6 +14,11 @@
  * nothing; any other frame triggers exactly one refetch, coalesced with a read
  * already in flight.
  *
+ * Evidence bodies are the one thing the snapshot does not carry (T10): a card
+ * names the artifacts its review package recorded, and this module reads one
+ * body at a time from the bounded, authenticated evidence route on demand. The
+ * read is per artifact, bounded in memory, and never retried in a loop.
+ *
  * URLs are document-relative on purpose: the page is served with
  * `<base href="./">`, so a leading slash would escape a subpath deployment.
  * @module
@@ -335,4 +340,151 @@ export function createBoardFeed(env: FeedEnvironment): BoardFeed {
     },
   }
   return feed
+}
+
+/** On-demand evidence body route, relative to the page base (T10). */
+export const EVIDENCE_URL = 'api/mywork/v1/board/evidence'
+
+/** How long one evidence body read may take before it is abandoned. */
+export const EVIDENCE_TIMEOUT_MS = 10_000
+
+/** Most evidence bodies one page keeps in memory; the oldest are dropped past it. */
+export const EVIDENCE_BODIES_MAX = 32
+
+/** One artifact body as the evidence route returns it. */
+export interface EvidenceBody {
+  /** Artifact the body belongs to. */
+  readonly artifactId: string
+  /** Task the body was read for. */
+  readonly taskId: string
+  /** Workspace the body was scoped to (T10, review fix F5). */
+  readonly workspaceId: string
+  /** The artifact's stored kind (a machine word). */
+  readonly kind: string
+  /** Stored media type. */
+  readonly contentType: string
+  /** Size of the stored bytes. */
+  readonly size: number
+  /** The body decoded as text by the server. */
+  readonly text: string
+}
+
+/** The state of one artifact's body read. */
+export type EvidenceBodyState =
+  /** The read is in flight. */
+  | { readonly phase: 'loading' }
+  /** The body was served. */
+  | { readonly phase: 'loaded'; readonly body: EvidenceBody }
+  /** The server refused the read with a stable code, or the read failed. */
+  | { readonly phase: 'refused'; readonly code: string }
+
+/** The on-demand evidence bodies the inspector reads. */
+export interface EvidenceBodies {
+  /** The current state of one artifact's body, or `undefined` before a read. */
+  stateOf(artifactId: string): EvidenceBodyState | undefined
+  /**
+   * Read one artifact's body for one card; a loaded body is never re-read.
+   * The workspace is part of the request because the evidence store is shared per
+   * DSH home (T10, review fix F5).
+   */
+  load(taskId: string, workspaceId: string, artifactId: string): void
+  /** Subscribe to body-state changes; returns the unsubscribe. */
+  subscribe(listener: () => void): () => void
+  /** A counter that moves on every change, so a component can read this store as an external snapshot. */
+  version(): number
+  /** Drop every body and listener. Idempotent. */
+  stop(): void
+}
+
+/**
+ * Create the on-demand evidence body store.
+ *
+ * One body per artifact, one read per artifact: a second request while the first
+ * is in flight is ignored, and a served body stays. A refusal is kept too, so the
+ * inspector can show the server's code instead of retrying a body that will not
+ * arrive. Memory is bounded by {@link EVIDENCE_BODIES_MAX}; bodies are text and
+ * the server already bounds each one.
+ * @param env - browser facilities.
+ */
+export function createEvidenceBodies(env: FeedEnvironment): EvidenceBodies {
+  const states = new Map<string, EvidenceBodyState>()
+  const inflight = new Set<string>()
+  const listeners = new Set<() => void>()
+  let stopped = false
+  let version = 0
+  const publish = (): void => {
+    version += 1
+    for (const listener of [...listeners]) {
+      try {
+        listener()
+      } catch {
+        // One broken subscriber must not starve the others.
+      }
+    }
+  }
+  /** Drop the oldest entries past the memory bound, never the body just read. */
+  const trim = (keep: string): void => {
+    if (states.size <= EVIDENCE_BODIES_MAX) return
+    for (const key of states.keys()) {
+      if (states.size <= EVIDENCE_BODIES_MAX) break
+      if (key !== keep) states.delete(key)
+    }
+  }
+  const load = (taskId: string, workspaceId: string, artifactId: string): void => {
+    if (stopped || inflight.has(artifactId) || states.get(artifactId)?.phase === 'loaded') return
+    inflight.add(artifactId)
+    states.set(artifactId, Object.freeze({ phase: 'loading' }))
+    publish()
+    const abort = new AbortController()
+    const timer = env.setTimeout(() => abort.abort(), EVIDENCE_TIMEOUT_MS)
+    // The workspace is part of the scope (review fix F5): the server refuses an
+    // artifact whose stored workspace is not the card's.
+    const url = `${EVIDENCE_URL}?workspaceId=${encodeURIComponent(workspaceId)}`
+      + `&taskId=${encodeURIComponent(taskId)}&artifactId=${encodeURIComponent(artifactId)}`
+    void (async () => {
+      let next: EvidenceBodyState
+      try {
+        const response = await env.fetch(url, { cache: 'no-store', signal: abort.signal })
+        const parsed: unknown = response.ok ? await response.json() : undefined
+        const envelope = parsed !== null && typeof parsed === 'object'
+          ? parsed as { readonly ok?: unknown; readonly value?: unknown; readonly error?: { readonly code?: unknown } }
+          : undefined
+        const value = envelope?.ok === true ? envelope.value : undefined
+        const body = value !== null && typeof value === 'object' ? value as Partial<EvidenceBody> : undefined
+        if (body !== undefined && typeof body.text === 'string' && typeof body.artifactId === 'string') {
+          next = Object.freeze({ phase: 'loaded', body: Object.freeze(body as EvidenceBody) })
+        } else {
+          const code = typeof envelope?.error?.code === 'string' ? envelope.error.code : `http-${response.status}`
+          next = Object.freeze({ phase: 'refused', code })
+        }
+      } catch {
+        next = Object.freeze({ phase: 'refused', code: 'offline' })
+      } finally {
+        env.clearTimeout(timer)
+      }
+      inflight.delete(artifactId)
+      if (stopped) return
+      states.set(artifactId, next)
+      trim(artifactId)
+      publish()
+    })()
+  }
+  return Object.freeze({
+    stateOf: (artifactId: string): EvidenceBodyState | undefined => states.get(artifactId),
+    load,
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    version: (): number => version,
+    stop(): void {
+      if (stopped) return
+      stopped = true
+      listeners.clear()
+      states.clear()
+      inflight.clear()
+    },
+  })
 }

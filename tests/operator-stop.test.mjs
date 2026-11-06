@@ -767,6 +767,13 @@ test('the real integrator finalizes a landed operation the stop asked about (non
       request: async (_operation, callMeta) => core.ok('D-1', callMeta),
       read: async (_operation, callMeta) => core.ok({ decisionId: 'D-1', state: 'approved' }, callMeta),
     },
+    // T09: the required finish-criteria port. This probe seeds a green gate run
+    // for `code`, so the completion gate is satisfied by the facts stated here.
+    finishCriteria: {
+      async factsFor(_taskId, _attemptId, callMeta) {
+        return core.ok(Object.freeze({ present: Object.freeze(['diff', 'test-report']), acceptance: 'none' }), callMeta)
+      },
+    },
     clock: h.clock,
     integrationSchemaVersion: schemaVersion,
   })

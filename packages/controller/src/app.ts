@@ -207,6 +207,7 @@ import {
   type ReviewRuleRequest,
 } from './review-launch.ts'
 import {
+  createEvidenceFinishCriteria,
   createIntegrationComposition,
   type IntegrationAttentionWriter,
   type IntegrationComposition,
@@ -245,9 +246,12 @@ import {
   MODEL_REQUEST_ALLOCATION_KEY,
   MODEL_REQUEST_EVENTS_ALLOCATION_KEY,
   MODEL_REQUEST_EVENTS_SCHEMA_NAME,
+  MODEL_REQUEST_PRICING_ALLOCATION_KEY,
+  MODEL_REQUEST_PRICING_SCHEMA_NAME,
   MODEL_REQUEST_SCHEMA_NAME,
   createModelRequestEventsMigration,
   createModelRequestMigration,
+  createModelRequestPricingMigration,
 } from './model-request.ts'
 import {
   REVIEW_RUN_ALLOCATION_KEY,
@@ -279,7 +283,8 @@ import {
 } from './decision-delivery.ts'
 import { createHumanWait, createWaitContinuation, type HumanWaitPass, type HumanWaitSurface } from './human-wait.ts'
 import { createAttentionCommands, type AttentionCommands } from './attention-commands.ts'
-import { attentionFactsOf, createAttentionReader } from './board-attention.ts'
+import { createAttentionReader } from './board-attention.ts'
+import { createBoardFactsReader } from './board-facts.ts'
 import { createHumanDecisionStore } from './human-decision-store.ts'
 import { INTEGRATION_CANCEL_SCHEMA_NAME, createIntegrationCancelledMigration } from './integration-cancel-schema.ts'
 import {
@@ -514,6 +519,14 @@ const ALLOCATED_MIGRATIONS: readonly {
     key: DECISION_DELIVERY_ALLOCATION_KEY,
     journalName: DECISION_DELIVERY_SCHEMA_NAME,
     create: (version: number) => createDecisionDeliveryMigration(version),
+  }),
+  // The price of a request and the retry envelope it was admitted against
+  // (T05-C tails). Newest, so it is allocated at the tail: every database this
+  // build already numbered keeps its versions and gains this one on open.
+  Object.freeze({
+    key: MODEL_REQUEST_PRICING_ALLOCATION_KEY,
+    journalName: MODEL_REQUEST_PRICING_SCHEMA_NAME,
+    create: (version: number) => createModelRequestPricingMigration(version),
   }),
 ])
 
@@ -1080,8 +1093,13 @@ export interface MyWorkApplication {
   readonly humanDecisions: HumanDecisionCommands
   /** Operator resolve-attention commands (T08-A1); `available()` is what the snapshot's `commands` publishes. */
   readonly attention: AttentionCommands
-  /** MyWork-side attention facts for the board projection (T08-A2): trigger + capability per attention card. */
-  readonly attentionFacts: (tasks: readonly Task[]) => ReadonlyMap<TaskId, BoardTaskFacts>
+  /**
+   * The board's batched authoritative facts (T10): the current attempt and its
+   * count, the latest review, the latest decision, the open integration, the
+   * evidence refs the review package names and the live session links — read in
+   * one bounded pass over the stores that own them.
+   */
+  readonly boardFacts: (tasks: readonly Task[]) => ReadonlyMap<TaskId, BoardTaskFacts>
   /** `task.stop-and-cancel`, the operator command over this task's work and admission (`T08-B`). */
   readonly operator: OperatorCommands
   /** The evidence-bound recovery of an integration from `needs-attention` (`T08-E`). */
@@ -1519,10 +1537,6 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     integration: () => integration,
     decisions: attentionDecisionStore,
   })
-  const attentionFactsFor = attentionFactsOf(
-    attentionReader,
-    () => runtime?.lifecycle.holdsLease() === true ? runtime.info().epoch : undefined,
-  )
   /** `task.resolve-attention`, the operator command over a `needs-attention` card (T08-A1). */
   const attention = createAttentionCommands({
     store: () => controller,
@@ -1540,6 +1554,20 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
    */
   let humanWait: HumanWaitSurface | undefined
   let instanceBindings: InstanceBindingStore | undefined
+  /**
+   * The board's batched authoritative facts (T10): one seam over the stores that
+   * own each family, resolved per call so a store that opens after this root is
+   * built is the one the next read sees. A store that closes reads as
+   * `unavailable` provenance, never as a card without facts.
+   */
+  const boardFactsReader = createBoardFactsReader({
+    queue: () => reviewQueue,
+    integration: () => integration,
+    decisions: attentionDecisionStore,
+    bindings: () => instanceBindings,
+    liveness: () => options.agentLiveness,
+    epoch: () => runtime?.lifecycle.holdsLease() === true ? runtime.info().epoch : undefined,
+  })
   let declarations: TeamDeclarationWriter | undefined
   let configLayers: ConfigLayerWriter | undefined
   let scheduler: Scheduler | undefined
@@ -2566,7 +2594,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     admissionRouting,
     humanDecisions,
     attention,
-    attentionFacts: attentionFactsFor,
+    boardFacts: tasks => boardFactsReader.readMany(tasks),
     /**
      * T08-B: the operator's stop command. A stable façade over the per-leadership
      * composition: after a stop it answers `available() === false` with the reason
@@ -3045,6 +3073,12 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                     gates: () => composedGates,
                     attention: integrationAttentionPort,
                     approval: integrationApprovalPort,
+                    // T09 (plan 26 §B4, ADR028): the completion gate is *always*
+                    // composed here, over the evidence store this deployment opens.
+                    // Omitting it would be a composition that can integrate but
+                    // never honestly finish, so it is passed unconditionally rather
+                    // than behind the optional seams above.
+                    finishCriteria: createEvidenceFinishCriteria({ store: () => controller }),
                     clock,
                     // The number the allocator handed this schema in this database,
                     // read back rather than typed: the migration list above is what

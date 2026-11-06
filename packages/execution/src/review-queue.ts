@@ -112,7 +112,7 @@ import type { Migration, MyWorkStore, MyWorkTransaction, SqlExecutor } from '@ds
 
 import { ExecutionError } from './errors.ts'
 import { assertGatesSatisfied, readGateResults, type GateAdmission } from './gates-admission.ts'
-import { allocateFence, assertClaimSchema, insertAttempt, readAttempt, readLiveAttempt } from './store.ts'
+import { allocateFence, assertClaimSchema, attemptsForTasks, insertAttempt, readAttempt, readLiveAttempt } from './store.ts'
 import { insertAttemptWorktree, readAttemptWorktree } from './worktree-store.ts'
 import { REVIEW_CLAIM_TABLE } from './review-schema.ts'
 
@@ -845,6 +845,46 @@ export interface ReviewQueue {
   scopeOf(reviewId: ReviewId): ReviewRunScope | undefined
   /** Every attempt of a task, oldest first. */
   attemptsOf(taskId: TaskId): readonly AttemptRecord[]
+  /**
+   * Every attempt of the given tasks, oldest first per task, in **one statement**
+   * (T10).
+   *
+   * The batched form of {@link attemptsOf}, for a reader that answers for a whole
+   * board: the board reads up to 200 cards per snapshot, and a per-task call
+   * costs one statement per attempt plus one per task. The caller bounds the id
+   * list; ids are bound parameters, never interpolated into SQL.
+   * @param taskIds - tasks whose attempts are wanted; duplicates are collapsed.
+   * @returns every task id mapped to its attempts (empty when it has none).
+   */
+  attemptsForTasks(taskIds: readonly TaskId[]): ReadonlyMap<TaskId, readonly AttemptRecord[]>
+  /**
+   * The latest claim of each given task, in **one statement** (T10).
+   *
+   * "Latest" is the row with the greatest `updated_at` — the same rule the
+   * board's review fact uses, and **not** "the last requested": an escalation
+   * writes on an older claim and moves its `updated_at`, so that claim becomes the
+   * latest even though a newer review was requested afterwards. The rule is "last
+   * touched", and the board's test pins a case where `updated_at` and
+   * `requested_at` disagree (review fix N5).
+   * @param taskIds - tasks whose latest claim is wanted.
+   */
+  latestClaimsForTasks(taskIds: readonly TaskId[]): ReadonlyMap<TaskId, ReviewClaim>
+  /**
+   * The frozen evidence packages of the given reviews, in **one statement**
+   * (T10).
+   *
+   * The batched form of {@link evidenceOf}: one `review_id IN (…)` statement over
+   * the claim table's evidence column. A package whose fingerprint no longer
+   * holds is refused exactly as {@link evidenceOf} refuses it — an unreadable
+   * package is not silently dropped.
+   * @param reviewIds - reviews whose packages are wanted.
+   */
+  evidenceForReviews(reviewIds: readonly ReviewId[]): ReadonlyMap<ReviewId, ReviewEvidencePackage>
+  /**
+   * The stored approval records of the given reviews, in **one statement** (T10).
+   * @param reviewIds - reviews whose approvals are wanted.
+   */
+  approvalsForReviews(reviewIds: readonly ReviewId[]): ReadonlyMap<ReviewId, ArtifactRef>
   /** The live attempt of a task, if it has one (E-19 (е)). */
   liveAttemptOf(taskId: TaskId): AttemptRecord | undefined
   /** The context port a new attempt discovers the previous review's findings through. */
@@ -949,6 +989,32 @@ function parseStored<T>(what: string, column: string, text: string): T {
       cause: error,
     })
   }
+}
+
+/** `?, ?, …` placeholders for an `IN (…)` list: ids are bound, never interpolated. */
+function placeholdersOf(ids: readonly string[]): string {
+  return ids.map(() => '?').join(', ')
+}
+
+/**
+ * Verify one stored evidence package against its own fingerprint.
+ *
+ * The fingerprint is over the canonical form without the fingerprint field, so a
+ * row edited after it was frozen is refused rather than served as evidence. Shared
+ * by the single-review read and the batched read (T10) so both refuse alike.
+ * @param reviewId - review the package belongs to, for the refusal.
+ * @param stored - the parsed package as stored.
+ */
+function verifiedEvidence(reviewId: ReviewId, stored: ReviewEvidencePackage): ReviewEvidencePackage {
+  const { fingerprint, ...rest } = stored
+  if (fingerprintOf(rest) !== fingerprint) {
+    throw new ExecutionError(
+      'conflict',
+      `dsh-mywork: the evidence package of review "${reviewId}" does not match its fingerprint`,
+      { details: { reviewId, fingerprint } },
+    )
+  }
+  return Object.freeze({ ...rest, fingerprint })
 }
 
 /**
@@ -1397,16 +1463,7 @@ export function createReviewQueue(deps: ReviewQueueDeps): ReviewQueue {
   /** The evidence package of a claim, refused when its fingerprint no longer holds. */
   function evidenceOfClaim(tx: MyWorkTransaction, claim: ReviewClaim): ReviewEvidencePackage | undefined {
     const stored = readDocument<ReviewEvidencePackage>(tx, claim.reviewId, 'evidence')
-    if (stored === undefined) return undefined
-    const { fingerprint, ...rest } = stored
-    if (fingerprintOf(rest) !== fingerprint) {
-      throw new ExecutionError(
-        'conflict',
-        `dsh-mywork: the evidence package of review "${claim.reviewId}" does not match its fingerprint`,
-        { details: { reviewId: claim.reviewId, fingerprint } },
-      )
-    }
-    return Object.freeze({ ...rest, fingerprint })
+    return stored === undefined ? undefined : verifiedEvidence(claim.reviewId, stored)
   }
 
   /**
@@ -2995,6 +3052,79 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
           attempts.push(attempt)
         }
         return Object.freeze(attempts)
+      })
+    },
+
+    attemptsForTasks(taskIds: readonly TaskId[]): ReadonlyMap<TaskId, readonly AttemptRecord[]> {
+      // One statement for the whole batch (T10): the board reads up to 200 cards
+      // per snapshot, so a per-task call here would be 200 transactions and, with
+      // `attemptsOf`'s row-by-row re-read, hundreds of statements per poll.
+      return store.transaction(tx => {
+        assertSchema(tx)
+        return attemptsForTasks(tx, taskIds)
+      })
+    },
+
+    latestClaimsForTasks(taskIds: readonly TaskId[]): ReadonlyMap<TaskId, ReviewClaim> {
+      const ids = [...new Set(taskIds)]
+      const latest = new Map<TaskId, ReviewClaim>()
+      if (ids.length === 0) return latest
+      return store.transaction(tx => {
+        assertSchema(tx)
+        const rows = tx.all(
+          `SELECT * FROM ${REVIEW_CLAIM_TABLE} WHERE task_id IN (${placeholdersOf(ids)})
+            ORDER BY requested_at, review_id`,
+          ...ids,
+        )
+        for (const row of rows) {
+          const claim = rowToClaim(row as unknown as ClaimRow)
+          const before = latest.get(claim.taskId)
+          // The same "last updated wins" rule the board's review fact uses.
+          if (before === undefined || claim.updatedAt >= before.updatedAt) latest.set(claim.taskId, claim)
+        }
+        return latest
+      })
+    },
+
+    evidenceForReviews(reviewIds: readonly ReviewId[]): ReadonlyMap<ReviewId, ReviewEvidencePackage> {
+      const ids = [...new Set(reviewIds)]
+      const packages = new Map<ReviewId, ReviewEvidencePackage>()
+      if (ids.length === 0) return packages
+      return store.transaction(tx => {
+        assertSchema(tx)
+        const rows = tx.all(
+          `SELECT review_id, evidence FROM ${REVIEW_CLAIM_TABLE} WHERE review_id IN (${placeholdersOf(ids)})`,
+          ...ids,
+        )
+        for (const row of rows) {
+          const text = row['evidence']
+          if (text === undefined || text === null) continue
+          const reviewId = String(row['review_id'])
+          packages.set(reviewId, verifiedEvidence(reviewId, parseStored<ReviewEvidencePackage>(`review "${reviewId}"`, 'evidence', String(text))))
+        }
+        return packages
+      })
+    },
+
+    approvalsForReviews(reviewIds: readonly ReviewId[]): ReadonlyMap<ReviewId, ArtifactRef> {
+      const ids = [...new Set(reviewIds)]
+      const approvals = new Map<ReviewId, ArtifactRef>()
+      if (ids.length === 0) return approvals
+      return store.transaction(tx => {
+        assertSchema(tx)
+        const rows = tx.all(
+          `SELECT review_id, approval FROM ${REVIEW_CLAIM_TABLE} WHERE review_id IN (${placeholdersOf(ids)})`,
+          ...ids,
+        )
+        for (const row of rows) {
+          const text = row['approval']
+          if (text === undefined || text === null) continue
+          const reviewId = String(row['review_id'])
+          const stored = parseStored<StoredApproval>(`review "${reviewId}"`, 'approval', String(text))
+          if (typeof stored.artifactId !== 'string' || stored.artifactId === '') continue
+          approvals.set(reviewId, Object.freeze({ artifactId: stored.artifactId, hash: String(stored.hash ?? '') }))
+        }
+        return approvals
       })
     },
 

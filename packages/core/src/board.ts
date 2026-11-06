@@ -25,21 +25,28 @@ import {
   TASK_STATES,
   ZONE_BY_STATE,
   type BoardAttention,
+  type BoardAttemptFact,
   type BoardCard,
+  type BoardDecisionFact,
+  type BoardIntegrationFact,
   type BoardMoves,
   type BoardPanelState,
   type BoardPlacement,
+  type BoardReviewFact,
   type BoardSnapshot,
   type BoardSnapshotZone,
+  type BoardTaskFactsProvenance,
   type BoardZone,
   type CardCapabilities,
   type CardCommand,
   type DegradedProjection,
   type EpochMs,
+  type EvidenceSummary,
   type OperationMeta,
   type Result,
   type Revision,
   type RezoneTarget,
+  type SessionLink,
   type Task,
   type TaskId,
   type TaskState,
@@ -559,6 +566,20 @@ export function panelStateFor(input: PanelStateInput): BoardPanelState {
 export interface BoardTaskFacts {
   /** Attempts recorded for the task so far. */
   readonly attemptCount?: number
+  /** The attempt the card currently shows (T10), when the owning queue was readable. */
+  readonly attempt?: BoardAttemptFact
+  /** The latest review of the card's work (T10), when one was requested. */
+  readonly review?: BoardReviewFact
+  /** The latest owner decision about the card (T10), when one was asked. */
+  readonly decision?: BoardDecisionFact
+  /** The card's latest integration operation (T10), when one was started. */
+  readonly integration?: BoardIntegrationFact
+  /** Evidence refs the latest review's package names (T10), bounded, in the package's order. */
+  readonly evidence?: readonly EvidenceSummary[]
+  /** Sessions the durable bindings link to the card (T10), bounded and newest first. */
+  readonly sessions?: readonly SessionLink[]
+  /** Where each fact family came from on this read (T10). */
+  readonly provenance?: BoardTaskFactsProvenance
   /** The concrete `needs-attention` trigger; ignored for any other state. */
   readonly attention?: BoardAttention
   /**
@@ -623,7 +644,7 @@ export interface BoardProjectionInput {
   readonly workspaceId?: WorkspaceId
   /** Every task the graph reported. Duplicated ids are refused. */
   readonly tasks: readonly Task[]
-  /** MyWork-side facts per task id. */
+  /** MyWork-side facts per task id. Any timestamp inside them is a stored clock reading; this projection reads no clock. */
   readonly facts?: ReadonlyMap<TaskId, BoardTaskFacts>
   /**
    * Stored placements per task id (B-12). A zone with none keeps the derived
@@ -813,12 +834,28 @@ export function projectBoardSnapshot(input: BoardProjectionInput): BoardProjecti
       exactState: task.state,
       ...(attention === undefined ? {} : { attention }),
       ...(capabilities === undefined ? {} : { capabilities }),
+      // T10 facts are display facts of the card in any state: a finished card
+      // still shows the attempt that produced it and the evidence its review
+      // named. Every timestamp among them is a stored clock reading supplied by
+      // the facts reader, never a reading of this projection's own clock — a
+      // projection that re-read a clock would move its revisions by itself.
+      ...(fact?.attempt === undefined ? {} : { attempt: fact.attempt }),
+      ...(fact?.review === undefined ? {} : { review: fact.review }),
+      ...(fact?.decision === undefined ? {} : { decision: fact.decision }),
+      ...(fact?.integration === undefined ? {} : { integration: fact.integration }),
+      ...(fact?.evidence === undefined ? {} : { evidence: fact.evidence }),
+      ...(fact?.sessions === undefined ? {} : { sessions: fact.sessions }),
+      ...(fact?.provenance === undefined ? {} : { provenance: fact.provenance }),
       order,
       // The pin is the person's, carried by the stored row; a card that lost it
       // here would also lose it on disk, because a move rewrites its zone's rows
       // from the cards.
       ...(stored?.pinned === true ? { pinned: true } : {}),
       title: task.title,
+      // T10: the workspace travels with the card so the on-demand evidence read
+      // can be scoped to task AND workspace (the evidence store is shared per DSH
+      // home). A stored fact, not a read clock, so the snapshot stays reproducible.
+      workspaceId: task.workspaceId,
       ...(task.priority === undefined ? {} : { priority: task.priority }),
       ...(task.roleRequirement === undefined ? {} : { roleId: task.roleRequirement }),
       ...(task.assignee === undefined ? {} : { assignee: task.assignee }),

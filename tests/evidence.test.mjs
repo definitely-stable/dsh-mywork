@@ -625,14 +625,19 @@ test('the evidence tables reject a value of the wrong type instead of coercing i
   store.close()
 })
 
-test('the artifact vocabulary carries gate-result, and the store refuses a kind it does not know', async () => {
-  // `gate-result` is the kind MW-023 stores a verification verdict under. The
-  // vocabulary stays closed: this pins the additive change and proves the store
-  // reads the very same list, so a kind that only looks similar is refused.
+test('the artifact vocabulary carries gate-result and T09\'s kinds, and the store refuses a kind it does not know', async () => {
+  // `gate-result` is the kind MW-023 stores a verification verdict under; T09
+  // (ADR028) appends `design-doc`, `manual-receipt`, `command-receipt`, and
+  // `web-citation`. The vocabulary stays closed: this pins both additive steps and
+  // proves the store reads the very same list, so a kind that only looks similar is
+  // refused.
   const kinds = [...contracts.ARTIFACT_KINDS]
   assert.ok(Object.isFrozen(contracts.ARTIFACT_KINDS), 'the artifact vocabulary is closed')
-  assert.equal(kinds.at(-1), 'gate-result', 'the new kind is appended last')
-  assert.equal(kinds.at(-2), 'gate-decision', 'appended after gate-decision, never reinterpreting it')
+  assert.equal(kinds.at(-5), 'gate-result', 'gate-result keeps its place; T09 appends after it')
+  assert.equal(kinds.at(-4), 'design-doc')
+  assert.equal(kinds.at(-3), 'manual-receipt')
+  assert.equal(kinds.at(-2), 'command-receipt')
+  assert.equal(kinds.at(-1), 'web-citation')
   assert.equal(new Set(kinds).size, kinds.length, 'no kind may appear twice')
 
   const dir = tempDir()
@@ -657,5 +662,18 @@ test('the artifact vocabulary carries gate-result, and the store refuses a kind 
     'invalid-input',
   )
   assert.equal(store.transaction(tx => Number(tx.get('SELECT COUNT(*) AS n FROM artifacts').n)), 1)
+
+  // And a T09 kind is accepted by the same store, not just by the contract list:
+  // the SQL column is TEXT, so the addition needs no migration.
+  for (const kind of ['design-doc', 'manual-receipt', 'command-receipt', 'web-citation']) {
+    const written = artifacts.put(artifactRequest({
+      artifactId: `ev-${kind}`,
+      kind,
+      bytes: new TextEncoder().encode(`evidence of ${kind}`),
+    }))
+    assert.equal(written.created, true, `${kind} must be storable additively`)
+    assert.equal(artifacts.get(written.ref).metadata.kind, kind)
+  }
+  assert.equal(store.transaction(tx => Number(tx.get('SELECT COUNT(*) AS n FROM artifacts').n)), 5)
   store.close()
 })

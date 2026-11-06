@@ -318,6 +318,18 @@ function approvalPort() {
   }
 }
 
+/**
+ * T09: the finish-criteria facts this suite's scenarios prove for `code` — the
+ * reviewed diff and the workspace gate run this build files as test evidence.
+ */
+function finishCriteriaPort() {
+  return Object.freeze({
+    async factsFor(_taskId, _attemptId, callMeta) {
+      return core.ok(Object.freeze({ present: Object.freeze(['diff', 'test-report']), acceptance: 'none' }), callMeta)
+    },
+  })
+}
+
 /** Operation identity for one call. */
 function meta(overrides = {}) {
   return core.defineOperationMeta({ operationId: 'op-1', correlationId: 'corr-1', ...overrides })
@@ -399,6 +411,7 @@ async function scenario(options = {}) {
     gates,
     escalation,
     approval,
+    finishCriteria: finishCriteriaPort(),
     clock,
     integrationSchemaVersion: version,
   })

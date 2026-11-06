@@ -320,20 +320,44 @@ test('losing and regaining the adapter walks unavailable then ready and continue
   assert.equal(zoneOf(back, 'ready').columnRevision, zoneOf(first, 'ready').columnRevision)
 })
 
-test('attempt counts come from attemptsOf, and a failing lookup only drops that card count', async () => {
+test('T10: the batched facts seam is called once with every card, and its facts reach the cards', async () => {
   const graph = listGraph([task('T-1', 'executing'), task('T-2', 'failed'), task('T-3', 'ready')])
+  const calls = []
   const { board } = service(graph, {
-    attemptsOf: async id => {
-      if (id === 'T-2') throw new Error('records unreadable')
-      if (id === 'T-3') return -4
-      return 3
+    factsOf: tasks => {
+      calls.push(tasks.map(entry => entry.id))
+      // One batched answer for the whole read; the seam itself bounds and
+      // isolates its families (covered by tests/board-facts.test.mjs).
+      return new Map([
+        ['T-1', { attemptCount: 3, attempt: { attemptId: 'A-1', state: 'running', live: true, startedAt: 100 } }],
+        ['T-2', { attemptCount: 1 }],
+        ['T-3', { attemptCount: 0 }],
+      ])
     },
   })
   const snapshot = await board.snapshot()
   assert.equal(snapshot.panelState, 'ready')
+  assert.deepEqual(calls, [['T-1', 'T-2', 'T-3']], 'one call for the whole read, never one per card')
   assert.equal(zoneOf(snapshot, 'in-progress').cards[0].attemptCount, 3)
-  assert.equal(Object.hasOwn(zoneOf(snapshot, 'error').cards[0], 'attemptCount'), false)
-  assert.equal(Object.hasOwn(zoneOf(snapshot, 'ready').cards[0], 'attemptCount'), false)
+  assert.equal(zoneOf(snapshot, 'in-progress').cards[0].attempt.attemptId, 'A-1')
+  assert.equal(zoneOf(snapshot, 'error').cards[0].attemptCount, 1)
+  assert.equal(zoneOf(snapshot, 'ready').cards[0].attemptCount, 0)
+  board.stop()
+})
+
+test('T10: a throwing facts seam leaves the board readable without facts, never a failed read', async () => {
+  const graph = listGraph([task('T-1', 'executing')])
+  const { board } = service(graph, {
+    factsOf: () => {
+      throw new Error('facts store exploded')
+    },
+  })
+  const snapshot = await board.snapshot()
+  assert.equal(snapshot.panelState, 'ready')
+  const card = zoneOf(snapshot, 'in-progress').cards[0]
+  assert.equal(Object.hasOwn(card, 'attemptCount'), false)
+  assert.equal(Object.hasOwn(card, 'provenance'), false)
+  board.stop()
 })
 
 test('the snapshot is JSON-serialisable and survives a round trip unchanged', async () => {
@@ -692,22 +716,26 @@ const ATTENTION_CAPABILITY = Object.freeze({
   missing: Object.freeze([]),
 })
 
-test('T08-A2: attention facts are merged after the attempt count, for the needs-attention cards only', async () => {
+test('T10: the one facts seam carries the attention trigger and capability with the attempt facts', async () => {
   const graph = listGraph([task('T-1', 'needs-attention'), task('T-2', 'ready')])
   const calls = []
   const { board } = service(graph, {
-    attemptsOf: () => 2,
-    attentionOf: tasks => {
+    factsOf: tasks => {
       calls.push(tasks.map(entry => entry.id))
-      return new Map([['T-1', Object.freeze({
-        attention: Object.freeze({ reason: 'attempt-stalled' }),
-        capabilities: Object.freeze({ resolveAttention: ATTENTION_CAPABILITY }),
-      })]])
+      return new Map([
+        ['T-1', Object.freeze({
+          attemptCount: 2,
+          attention: Object.freeze({ reason: 'attempt-stalled' }),
+          capabilities: Object.freeze({ resolveAttention: ATTENTION_CAPABILITY }),
+        })],
+        ['T-2', Object.freeze({ attemptCount: 2 })],
+      ])
     },
   })
   const snapshot = await board.snapshot()
-  // The seam is handed only the cards that can carry a fact.
-  assert.deepEqual(calls, [['T-1']])
+  // One seam, one call: the reader itself decides which family belongs to which
+  // card (T10 replaced the per-family seams, so this seam sees every card).
+  assert.deepEqual(calls, [['T-1', 'T-2']])
   const zone = contracts.ZONE_BY_STATE['needs-attention']
   const card = zoneOf(snapshot, zone).cards.find(entry => entry.taskId === 'T-1')
   assert.equal(card.attemptCount, 2)
@@ -720,11 +748,11 @@ test('T08-A2: attention facts are merged after the attempt count, for the needs-
   board.stop()
 })
 
-test('T08-A2: a throwing attention seam leaves the card without a fact, never the board read failed', async () => {
+test('T10: a throwing facts seam leaves the card without facts, never the board read failed', async () => {
   const graph = listGraph([task('T-1', 'needs-attention')])
   const { board } = service(graph, {
-    attentionOf: () => {
-      throw new Error('attention store exploded')
+    factsOf: () => {
+      throw new Error('facts store exploded')
     },
   })
   const snapshot = await board.snapshot()

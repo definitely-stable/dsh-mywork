@@ -340,18 +340,18 @@ test('an already-deployed database gains the table by migration instead of being
     )
 
     // The database as it exists before this slice: everything the deployment runs
-    // today, minus the migrations this build adds. Thirteen have been added since
+    // today, minus the migrations this build adds. Nineteen have been added since
     // the instance binding — the binding itself, the attempt-worktree schema that
     // step 6 allocated, the integration-operation schema step 7 allocated, the
     // board-projection schema of stage 5 (B-12), the human-decision schema (T07),
     // the durable memory schema (T06), the two waiting-human rebuilds (T07-B), the
     // declaration history and the configuration layers (T05-A), the two
-    // request-book migrations (T05-C), the review-run book (T05-D1), its
-    // escalation acknowledgement (T05-D2b review fix), the durable wait record
-    // (T08-C), the stop intent (T08-B), the integration-cancelled rebuild
-    // (T08-B) and the decision-delivery table (T08-D) — so all eighteen are
-    // withheld from the deployed set and all eighteen are expected to appear,
-    // by migration, in the upgrade below.
+    // request-book migrations (T05-C), the request pricing migration (T05-C tails),
+    // the review-run book (T05-D1), its escalation acknowledgement (T05-D2b review
+    // fix), the durable wait record (T08-C), the stop intent (T08-B), the
+    // integration-cancelled rebuild (T08-B) and the decision-delivery table (T08-D)
+    // — so all nineteen are withheld from the deployed set and all nineteen are
+    // expected to appear, by migration, in the upgrade below.
     const without = new Set([
       controller.INSTANCE_BINDING_SCHEMA_NAME,
       controller.ATTEMPT_WORKTREE_SCHEMA_NAME,
@@ -365,6 +365,7 @@ test('an already-deployed database gains the table by migration instead of being
       controller.CONFIG_LAYER_SCHEMA_NAME,
       controller.MODEL_REQUEST_SCHEMA_NAME,
       controller.MODEL_REQUEST_EVENTS_SCHEMA_NAME,
+      controller.MODEL_REQUEST_PRICING_SCHEMA_NAME,
       controller.REVIEW_RUN_SCHEMA_NAME,
       controller.REVIEW_RUN_ESCALATION_SCHEMA_NAME,
       controller.ATTEMPT_WAIT_RECORD_SCHEMA_NAME,
@@ -375,7 +376,7 @@ test('an already-deployed database gains the table by migration instead of being
     const deployed = storage.canonicalMigrations([
       full.filter(migration => !without.has(migration.name)),
     ])
-    assert.equal(deployed.length, full.length - 18)
+    assert.equal(deployed.length, full.length - 19)
     assert.deepEqual(
       deployed.slice(controller.MYWORK_DATABASE_MIGRATIONS.length).map(migration => migration.name),
       ['background-job', 'artifact-retention', 'review-claim', 'team-state'],

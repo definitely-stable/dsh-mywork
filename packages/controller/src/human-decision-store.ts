@@ -119,6 +119,17 @@ export interface HumanDecisionStore {
    */
   latestDecision(taskId: string): HumanDecision | undefined
   /**
+   * The latest decision of each given task, in **one statement** (T10).
+   *
+   * The batched form of {@link latestDecision}, for the board's facts read: the
+   * same precedence (pending first, then the newest created) is resolved in memory
+   * for the whole bounded batch, so a board read costs one statement over the
+   * `human_decision_task` index instead of one per card. A task with no decision
+   * has no entry.
+   * @param taskIds - tasks whose latest decision is wanted.
+   */
+  latestDecisionsForTasks(taskIds: readonly string[]): ReadonlyMap<string, HumanDecision>
+  /**
    * Pending decisions, oldest deadline first.
    * @param filter - workspace and task to keep.
    */
@@ -490,6 +501,34 @@ export function createHumanDecisionStore(options: HumanDecisionStoreOptions): Hu
           LIMIT 1`,
         taskId,
       )))
+    },
+
+    latestDecisionsForTasks(taskIds: readonly string[]): ReadonlyMap<string, HumanDecision> {
+      const ids = [...new Set(taskIds)]
+      const latest = new Map<string, HumanDecision>()
+      if (ids.length === 0) return latest
+      const placeholders = ids.map(() => '?').join(', ')
+      return store.read(reader => {
+        const rows = reader.all(
+          `SELECT * FROM ${HUMAN_DECISION_TABLE}
+            WHERE task_id IN (${placeholders})
+            ORDER BY task_id, (state = 'pending') DESC, created_at DESC, decision_id DESC`,
+          ...ids,
+        )
+        // The first row per task is the answer, readable or not (review fix N2):
+        // falling back to a lower-priority row after an unreadable one would
+        // publish a decision the single-task read refuses, i.e. claim "latest" for
+        // a row that is not. `seen` is recorded before the row is parsed.
+        const seen = new Set<string>()
+        for (const row of rows) {
+          const taskId = String(row['task_id'])
+          if (seen.has(taskId)) continue
+          seen.add(taskId)
+          const decision = decisionOf(row)
+          if (decision !== undefined) latest.set(taskId, decision)
+        }
+        return latest
+      })
     },
 
     pendingDecisions(filter: { readonly workspaceId?: string; readonly taskId?: string } = {}): readonly HumanDecision[] {

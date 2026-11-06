@@ -17,12 +17,19 @@
  */
 
 import { defineStore } from '@deepseek-ai/dsh-client-store'
-import { browserEnvironment, createBoardFeed, type BoardFeed } from './feed.ts'
+import { browserEnvironment, createBoardFeed, createEvidenceBodies, type BoardFeed, type EvidenceBodies } from './feed.ts'
 import { browserMovesEnvironment, createBoardMoves, type BoardMoves } from './moves.ts'
 import { browserAttentionEnvironment, createAttention, type AttentionHandle } from './attention.ts'
 import { DICTIONARIES, NS, staticTranslate, type Translate } from './locales.ts'
 import { BOARD_CSS, STYLE_TAG_ID } from './styles.ts'
-import { BoardGlyph, BoardPanel, MYWORK_PANEL_ID, type BoardViewState } from './view.ts'
+import {
+  BoardGlyph,
+  BoardPanel,
+  MYWORK_PANEL_ID,
+  type BoardViewState,
+  type SessionNavigation,
+  type SessionNavigationState,
+} from './view.ts'
 import type { BoardLane } from './board/lanes.ts'
 
 /** Cordis services the browser half waits for. */
@@ -44,6 +51,13 @@ export interface ClientContext {
     register(ns: string, dictionaries: Readonly<Record<string, unknown>>): () => void
     bind(ns: string): (key: string, params?: Readonly<Record<string, string | number>>) => string
   }
+  /**
+   * Optional service lookup (T10, C3). Never a hard dependency: the session chip
+   * reads `uiWorkspace`/`sessions`/`workspaces` through this when the page has
+   * them, and answers "unverified" when it does not. The plugin mounts without
+   * the UI workspace exactly as it mounted before the chip existed.
+   */
+  get?(name: string): unknown
   effect(callback: () => (() => void) | void, label?: string): () => void
 }
 
@@ -88,6 +102,108 @@ function translateFor(ctx: ClientContext): Translate {
     const text = bound(key, params)
     return text === key || text === `${NS}.${key}` ? fallback(key, params) : text
   }
+}
+
+/**
+ * The Host session list face this page reads, structurally (T10, C3).
+ *
+ * The page module table installs the platform's own client services; this
+ * plugin names the smallest face it uses instead of importing them, so it keeps
+ * mounting where they are absent.
+ */
+interface HostSessionsFace {
+  readonly list: { getSnapshot(): unknown }
+}
+
+/** The Host workspace list face: archive state and error state. */
+interface HostWorkspacesFace {
+  readonly list: { getSnapshot(): unknown }
+}
+
+/** The Host's supported session navigation. */
+interface HostUiWorkspaceFace {
+  openSession(target: string): void
+}
+
+/** The shape the page reads from `sessions.list.getSnapshot()`. */
+interface HostSessionListSnapshot {
+  readonly phase?: unknown
+  readonly ids?: unknown
+}
+
+/** The shape the page reads from `workspaces.list.getSnapshot()`. */
+interface HostWorkspaceListSnapshot {
+  readonly phase?: unknown
+  readonly state?: unknown
+  readonly archivedSessionIds?: unknown
+}
+
+/**
+ * Create the guarded session navigation (T10, C3).
+ *
+ * The chip may open a session only when the Host's **own list** proves it is a
+ * member and not archived — the same rule the platform's task UI follows
+ * (`sessionLinkState`). Every service is resolved through the optional
+ * `ctx.get`, per call, so a service mounted after this plugin is still found and
+ * a page without the UI workspace still mounts (the chip is then disabled as
+ * `unverified`). No session URL is ever built here: the only navigation is the
+ * supported `uiWorkspace.openSession`, and a Host that throws for an unknown
+ * session is caught and reported as "not opened".
+ * @param ctx - the client root context.
+ */
+export function createSessionNavigation(ctx: ClientContext): SessionNavigation {
+  const serviceOf = <T>(name: string): T | undefined => {
+    const get = ctx.get
+    if (typeof get !== 'function') return undefined
+    let value: unknown
+    try {
+      value = get.call(ctx, name)
+    } catch {
+      return undefined
+    }
+    return value === null || value === undefined ? undefined : value as T
+  }
+  const stateOf = (sessionId: string): SessionNavigationState => {
+    if (typeof sessionId !== 'string' || sessionId === '') return 'unavailable'
+    const sessions = serviceOf<HostSessionsFace>('sessions')
+    const workspaces = serviceOf<HostWorkspacesFace>('workspaces')
+    if (sessions === undefined || workspaces === undefined) return 'unverified'
+    let sessionList: HostSessionListSnapshot
+    let workspaceList: HostWorkspaceListSnapshot
+    try {
+      const sessionSnapshot: unknown = sessions.list.getSnapshot()
+      const workspaceSnapshot: unknown = workspaces.list.getSnapshot()
+      if (sessionSnapshot === null || typeof sessionSnapshot !== 'object') return 'unverified'
+      if (workspaceSnapshot === null || typeof workspaceSnapshot !== 'object') return 'unverified'
+      sessionList = sessionSnapshot as HostSessionListSnapshot
+      workspaceList = workspaceSnapshot as HostWorkspaceListSnapshot
+    } catch {
+      return 'unverified'
+    }
+    if (sessionList.phase === 'pending' || workspaceList.phase === 'pending') return 'loading'
+    // A workspace projection that failed cannot prove archive state; the platform's
+    // own task UI answers `unavailable` there, and this page does the same.
+    if (workspaceList.state === 'error') return 'unavailable'
+    const archived = Array.isArray(workspaceList.archivedSessionIds) ? workspaceList.archivedSessionIds : []
+    if (archived.includes(sessionId)) return 'archived'
+    const ids = Array.isArray(sessionList.ids) ? sessionList.ids : []
+    return ids.includes(sessionId) ? 'available' : 'unavailable'
+  }
+  return Object.freeze({
+    state: stateOf,
+    open(sessionId: string): boolean {
+      if (stateOf(sessionId) !== 'available') return false
+      const ui = serviceOf<HostUiWorkspaceFace>('uiWorkspace')
+      if (ui === undefined || typeof ui.openSession !== 'function') return false
+      try {
+        ui.openSession(sessionId)
+        return true
+      } catch {
+        // The Host refuses an unknown session; the chip already said so.
+        return false
+      }
+    },
+  })
 }
 
 /**
@@ -136,6 +252,8 @@ export function apply(ctx: ClientContext): void {
     feed,
     createBoardMoves(feed, browserMovesEnvironment()),
     createAttention(feed, browserAttentionEnvironment()),
+    createSessionNavigation(ctx),
+    createEvidenceBodies(browserEnvironment()),
   )
 }
 
@@ -147,12 +265,16 @@ export function apply(ctx: ClientContext): void {
  * @param feed - the data feed the page reads.
  * @param moves - the moves the page sends; default: over `feed`, with the browser's facilities.
  * @param attention - the resolve-attention commands; default: over `feed`, with the browser's facilities.
+ * @param sessions - the guarded session navigation; default: over this context's Host services.
+ * @param evidenceBodies - the on-demand evidence bodies; default: over the browser's facilities.
  */
 export function mountBoard(
   ctx: ClientContext,
   feed: BoardFeed,
   moves: BoardMoves = createBoardMoves(feed, browserMovesEnvironment()),
   attention: AttentionHandle = createAttention(feed, browserAttentionEnvironment()),
+  sessions: SessionNavigation = createSessionNavigation(ctx),
+  evidenceBodies: EvidenceBodies = createEvidenceBodies(browserEnvironment()),
 ): void {
   const viewStore = createBoardViewStore()
 
@@ -181,10 +303,11 @@ export function mountBoard(
     name: 'main',
     key: MYWORK_PANEL_ID,
     store: viewStore,
-    inject: () => ({ feed, moves, attention, t }),
+    inject: () => ({ feed, moves, attention, sessions, evidenceBodies, t }),
   }, BoardPanel)), 'mywork: board page')
 
   ctx.effect(() => () => {
+    evidenceBodies.stop()
     attention.stop()
     moves.stop()
     feed.stop()

@@ -16,8 +16,12 @@
  * @module
  */
 
+import type { ArtifactKind } from './artifact.ts'
+import type { AttemptState } from './attempt.ts'
 import type { CardCapabilities } from './attention.ts'
+import type { HumanDecisionState } from './human-decision.ts'
 import type { EpochMs, Revision, SessionId, TaskId, WorkspaceId } from './ids.ts'
+import type { ReviewState } from './review.ts'
 import type { TaskState } from './task.ts'
 
 /**
@@ -368,19 +372,139 @@ export interface DegradedProjection {
   readonly staleZones: readonly BoardZone[]
 }
 
+/**
+ * The display class the board groups one evidence item by.
+ *
+ * The five original classes keep their meaning; the rest were added additively
+ * for artifact kinds the board gained later. A display class is a grouping hint,
+ * **never** a restatement of the artifact's own kind: the card's label carries
+ * the stored kind verbatim, so a kind this build has no class for shows as
+ * `other` rather than being mislabelled as one of the known ones (T10).
+ */
+export type EvidenceDisplayKind =
+  /** A diff or a patch. */
+  | 'diff'
+  /** A test report. */
+  | 'test'
+  /** A log-like artifact: build log, worker report, context snapshot. */
+  | 'log'
+  /** A review verdict or gate decision. */
+  | 'review'
+  /** A build log produced by a build. */
+  | 'build'
+  /** A document artifact (T09 `design-doc`). */
+  | 'document'
+  /** A receipt artifact (T09 `manual-receipt`/`command-receipt`). */
+  | 'receipt'
+  /** A citation artifact (T09 `web-citation`). */
+  | 'citation'
+  /** An image artifact (a screenshot). */
+  | 'image'
+  /** A planner artifact (the dependency graph). */
+  | 'plan'
+  /** A verification gate's result. */
+  | 'gate'
+  /** A version-control artifact (a commit). */
+  | 'vcs'
+  /** A benchmark result. */
+  | 'benchmark'
+  /** A recovery checkpoint. */
+  | 'checkpoint'
+  /** A kind this build has no display class for. */
+  | 'other'
+
+/** Every display class, so a UI can prove its switch is exhaustive. */
+export const EVIDENCE_DISPLAY_KINDS: readonly EvidenceDisplayKind[] = Object.freeze([
+  'diff',
+  'test',
+  'log',
+  'review',
+  'build',
+  'document',
+  'receipt',
+  'citation',
+  'image',
+  'plan',
+  'gate',
+  'vcs',
+  'benchmark',
+  'checkpoint',
+  'other',
+])
+
+/**
+ * Map one stored artifact kind onto its display class.
+ *
+ * Total over every string: an artifact kind this build does not know (a newer
+ * store, or one of the additive T09 kinds read by an older board) maps to
+ * `other` instead of crashing the read or borrowing a known class. The additive
+ * T09 kinds are matched by name, so they display honestly as soon as they are
+ * stored, even before this package declares them.
+ * @param kind - the stored `ArtifactKind`.
+ */
+export function evidenceDisplayKindOf(kind: ArtifactKind | string): EvidenceDisplayKind {
+  switch (kind) {
+    case 'diff': return 'diff'
+    case 'commit': return 'vcs'
+    case 'build-log': return 'build'
+    case 'test-report': return 'test'
+    case 'screenshot': return 'image'
+    case 'benchmark': return 'benchmark'
+    case 'worker-report': return 'log'
+    case 'review-verdict': return 'review'
+    case 'planner-dag': return 'plan'
+    case 'context-snapshot': return 'log'
+    case 'checkpoint': return 'checkpoint'
+    case 'gate-decision': return 'review'
+    case 'gate-result': return 'gate'
+    // Additive T09 kinds, matched by name rather than by the type union: an older
+    // board must display them honestly when they arrive, and a kind it still does
+    // not know stays `other`.
+    case 'design-doc': return 'document'
+    case 'manual-receipt': return 'receipt'
+    case 'command-receipt': return 'receipt'
+    case 'web-citation': return 'citation'
+    default: return 'other'
+  }
+}
+
 /** One evidence item linked to a task, as the board shows it. */
 export interface EvidenceSummary {
   /** Artifact the item points at. */
   readonly artifactId: string
-  /** Kind of evidence, for grouping and icons. */
-  readonly kind: 'diff' | 'test' | 'log' | 'review' | 'build'
-  /** Short label for the card. */
+  /** Display class, for grouping and icons; see {@link EvidenceDisplayKind}. */
+  readonly kind: EvidenceDisplayKind
+  /**
+   * The role the durable review package records the artifact under, verbatim (a
+   * machine word, never localised server-side): the package names its refs by
+   * role, not by the stored kind, and the card must not invent a kind it cannot
+   * prove. The display class groups it; the label never claims more.
+   */
   readonly label: string
-  /** Clock reading the evidence was produced. */
+  /**
+   * Clock reading the evidence was produced, from the stored row (never a read
+   * clock: a snapshot that re-read a clock would move its revisions on its own).
+   */
   readonly at: EpochMs
-  /** True when the artifact is still retrievable. */
+  /**
+   * True when a durable record still names the artifact. The evidence store is
+   * append-only (§32/§34), so a reference a review package carries stays
+   * retrievable; the on-demand body read re-verifies the stored hash before it
+   * serves a byte, so this flag is a claim the body read can still refuse.
+   */
   readonly available: boolean
 }
+
+/** Why a session link is, or is not, the live link of its card (T10). */
+export type SessionLinkActiveReason =
+  /** Open binding, live session, unsettled attempt: the link is live. */
+  | 'live'
+  /** The binding is open and the session is live, but its attempt already settled. */
+  | 'attempt-settled'
+  /** The binding is open, but the Host does not list the session as live. */
+  | 'session-gone'
+  /** The binding is open, but this deployment cannot answer the liveness question. */
+  | 'liveness-unknown'
 
 /**
  * Link from a card to the DSH session that worked on it.
@@ -393,12 +517,132 @@ export interface SessionLink {
   readonly sessionId: SessionId
   /** Attempt the session belongs to, when the run was bound to one. */
   readonly attemptId?: string
-  /** Role the run acted as, for the chip on the card. */
+  /** Role the run acted as, for the chip on the card. Omitted when no store records it. */
   readonly roleId?: string
-  /** True while the session is still the live one for the card. */
+  /**
+   * True only when this deployment can prove all three facts of the truth table
+   * (`T10`): the runtime binding is open, the Host reports the session live, and
+   * the attempt is not settled. Any missing proof is `false` — the board never
+   * claims a session is live it cannot prove.
+   */
   readonly active: boolean
-  /** Clock reading the session was started. */
+  /**
+   * Why the link is (or is not) live, as the server could prove it. Additive:
+   * an older reader ignores it, and `active` remains the one claim that matters.
+   */
+  readonly activeReason?: SessionLinkActiveReason
+  /**
+   * Clock reading the runtime binding was opened — the **binding write clock**,
+   * not the session's own start (the platform does not expose that here). A
+   * stored clock reading, never a read clock, so a snapshot stays reproducible.
+   */
   readonly startedAt: EpochMs
+}
+
+/**
+ * The attempt a card currently shows (T10): the current attempt and its state.
+ *
+ * Read from the review queue, the store that owns attempts; the card carries a
+ * display fact, never an authority the board could write.
+ */
+export interface BoardAttemptFact {
+  /** The attempt's identity. */
+  readonly attemptId: string
+  /** Its current state, from the §18.2 machine's own dictionary. */
+  readonly state: AttemptState
+  /** True while the attempt is unsettled: the run may still change it. */
+  readonly live: boolean
+  /** Clock reading the attempt row was created (stored clock, never a read clock). */
+  readonly startedAt: EpochMs
+  /** Clock reading the attempt settled; absent while it is live. */
+  readonly settledAt?: EpochMs
+}
+
+/** The latest review of a card's work (T10), from the review queue. */
+export interface BoardReviewFact {
+  /** The review's identity. */
+  readonly reviewId: string
+  /** Its current state, from the §18.3 machine's own dictionary. */
+  readonly state: ReviewState
+  /** Aggregate revision of the review row. */
+  readonly revision: Revision
+  /** Clock reading the review was requested (stored clock). */
+  readonly requestedAt: EpochMs
+  /** Clock reading it reached a terminal state; absent while it is open. */
+  readonly settledAt?: EpochMs
+}
+
+/** The latest owner decision about a card (T10), from the decision store. */
+export interface BoardDecisionFact {
+  /** The decision's identity. */
+  readonly decisionId: string
+  /** Its state, from the decision lifecycle's own dictionary. */
+  readonly state: HumanDecisionState
+  /** Aggregate revision of the decision row. */
+  readonly revision: Revision
+  /** The choice a person made, when the decision is answered. */
+  readonly choice?: string
+  /** Clock reading the decision is due (stored clock). */
+  readonly deadlineAt: EpochMs
+}
+
+/** The card's latest integration operation (T10), from the integration ledger. */
+export interface BoardIntegrationFact {
+  /** Operation identity; the idempotency key of the whole integration. */
+  readonly operationId: string
+  /**
+   * The ledger's own state name, shown as a machine word. The contract does not
+   * restate the ledger's closed state union: the ledger owns that vocabulary.
+   */
+  readonly state: string
+  /** Head after the integrator's commit, when a landing recorded one. */
+  readonly landedHeadSha?: string
+  /** Commit the integrator created, when one was recorded. */
+  readonly commitSha?: string
+  /** `needs-attention` reason of a settled escalation, when one was raised. */
+  readonly attentionReason?: string
+}
+
+/**
+ * The owning source one fact family of a card was read from on this read.
+ *
+ * `unavailable` means the read could not reach the source (or the deployment
+ * composes none), so the family's fields are absent for an honest reason rather
+ * than because the card has no such fact. `liveness-unknown` is the one
+ * combination the session family needs: the bindings were read, but this
+ * deployment cannot answer whether the sessions are live.
+ */
+export type BoardFactProvenance =
+  /** Attempts, reviews and evidence: the durable review queue. */
+  | 'review-queue'
+  /** Owner decisions: the human-decision store. */
+  | 'human-decisions'
+  /** Integration operations: the integration ledger. */
+  | 'integration-ledger'
+  /** Session links: the durable instance bindings. */
+  | 'instance-bindings'
+  /** The bindings were read, but no liveness port is composed. */
+  | 'liveness-unknown'
+  /** The owning source could not be read this time. */
+  | 'unavailable'
+
+/**
+ * Where each fact family of one card came from (T10): the inspector shows it, so
+ * a person can tell "no attempt" from "the queue could not be read".
+ */
+export interface BoardTaskFactsProvenance {
+  /** The current attempt and its count. */
+  readonly attempt?: BoardFactProvenance
+  /** The latest review. */
+  readonly review?: BoardFactProvenance
+  /** The latest owner decision. */
+  readonly decision?: BoardFactProvenance
+  /** The latest integration operation. */
+  readonly integration?: BoardFactProvenance
+  /** The evidence refs the latest review's package names. */
+  readonly evidence?: BoardFactProvenance
+  /** The sessions the durable bindings link to the card. */
+  readonly sessions?: BoardFactProvenance
 }
 
 /**
@@ -471,6 +715,13 @@ export interface BoardAttention {
 export interface BoardCard extends BoardPlacement {
   /** Task title. */
   readonly title: string
+  /**
+   * Workspace the task belongs to, when the graph names one (T10). Carried so the
+   * on-demand evidence read can be scoped to the artifact's workspace as well as
+   * its task: the evidence store is shared per DSH home, and a task id alone is
+   * not a sufficient scope (review fix F5).
+   */
+  readonly workspaceId?: WorkspaceId
   /** `Task.priority` as the graph reports it — higher first — when the task has one. */
   readonly priority?: number
   /** Role the task requires, when it names one. */
@@ -502,6 +753,36 @@ export interface BoardCard extends BoardPlacement {
    * state or zone name (plan 24 §T08:406).
    */
   readonly capabilities?: CardCapabilities
+  /**
+   * The attempt this card currently shows (T10), when the owning queue was
+   * readable. Read through the batched facts seam, never from `board_placement`.
+   */
+  readonly attempt?: BoardAttemptFact
+  /** The latest review of the card's work, when one was requested (T10). */
+  readonly review?: BoardReviewFact
+  /** The latest owner decision about the card, when one was asked (T10). */
+  readonly decision?: BoardDecisionFact
+  /** The card's latest integration operation, when one was started (T10). */
+  readonly integration?: BoardIntegrationFact
+  /**
+   * Evidence the latest review's durable package names (T10), in the package's
+   * own order and bounded by {@link BOARD_CARD_EVIDENCE_MAX}. Bodies never travel
+   * in the snapshot: only the reference metadata is here, and a body is read on
+   * demand.
+   */
+  readonly evidence?: readonly EvidenceSummary[]
+  /**
+   * Sessions the durable bindings link to the card (T10), newest first and
+   * bounded by {@link BOARD_CARD_SESSIONS_MAX}. `active` is only ever true when
+   * the server can prove the session is live for an unsettled attempt.
+   */
+  readonly sessions?: readonly SessionLink[]
+  /**
+   * Where each fact family of this card came from on this read (T10). A family
+   * the read could not reach is named `unavailable`, so the inspector can say
+   * why a row is missing instead of implying the card has no such fact.
+   */
+  readonly provenance?: BoardTaskFactsProvenance
 }
 
 /** One zone of a snapshot, with its cards in board order (B-11). */
@@ -609,3 +890,20 @@ export interface TaskBoardPort {
 
 /** Capability flag of each {@link TaskBoardPort} method, as an adapter manifest declares it. */
 export const TASK_BOARD_CAPABILITIES: readonly (keyof TaskBoardPort)[] = Object.freeze(['snapshot', 'move'])
+
+/**
+ * Most cards one batched facts read answers for (T10).
+ *
+ * The same bound the attention facts have carried since T08-A2: a board larger
+ * than this keeps rendering every card, but only the first {@link
+ * BOARD_FACTS_MAX_TASKS} of them carry the MyWork-side facts. The rest keep
+ * their lane and state chip — the honest degradation, never a failed snapshot
+ * and never an unbounded per-card read.
+ */
+export const BOARD_FACTS_MAX_TASKS = 200
+
+/** Most evidence refs one card carries; a review package may name more, the card shows the newest few. */
+export const BOARD_CARD_EVIDENCE_MAX = 5
+
+/** Most session links one card carries; a task normally has one live binding. */
+export const BOARD_CARD_SESSIONS_MAX = 2

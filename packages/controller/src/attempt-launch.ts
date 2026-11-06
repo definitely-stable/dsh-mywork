@@ -14,10 +14,10 @@
  *
  * - **Ask before taking a lease.** {@link AttemptLaunch.precheck} runs before the
  *   §9 claim and refuses a decision this deployment cannot execute — an unknown
- *   session preset, a task the graph cannot read. Claiming first and refusing
- *   afterwards would hold the task's only lease slot until the §49 reaper lapsed
- *   it, and would escalate work that never started (`A4` of the design
- *   falsification).
+ *   session preset, a task the graph cannot read, and a task whose work type is
+ *   not runnable here or cannot be read (ADR028, T09: the refused decision mints
+ *   no attempt and cuts no worktree). Claiming first would hold the task's only
+ *   lease slot until the §49 reaper lapsed it, escalating work that never started.
  * - **The right to run is re-read, not inherited.** `admitting()` is called
  *   before the worker is resolved and before any port is touched, in both entry
  *   points: a controller that lost its lease between the claim and the launch must
@@ -89,7 +89,7 @@ import {
   type TaskGraphPort,
   type TaskId,
 } from '@dsh-mywork/contracts'
-import { defineOperationMeta, fail, isWithinRoot, MyWorkError, ok } from '@dsh-mywork/core'
+import { defineOperationMeta, fail, isWithinRoot, MyWorkError, ok, runnableWorkTypeRefusal } from '@dsh-mywork/core'
 import {
   ATTEMPT_END_UNKNOWN,
   buildAttemptPrompt,
@@ -829,13 +829,26 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         }
       }
 
+      let task: GraphTask
       try {
-        await graph.get(admission.taskId)
+        task = await graph.get(admission.taskId)
       } catch (error) {
         const code = 'TASK_NOT_FOUND'
         const reason = `the task could not be read, so no attempt is claimed for it: ${describe(error)}`
         record({ ...base, outcome: 'refused', code, reason })
         return { ok: false, code, reason }
+      }
+      // T09 (ADR028; plan 26 §B5; T09 review F1): the work type is decided
+      // **before** the routing's §9 claim. A decision this deployment cannot run —
+      // a declared non-code type, or a task whose reserved metadata key is
+      // unreadable (review F2) — is refused here, so no attempt row is inserted,
+      // no worktree or branch is cut, and the task is not moved to `assigned`.
+      // Refusing here is the fix for the composed-path defect: the worker's own
+      // refusal remains defense-in-depth, not the first line.
+      const workTypeRefusal = workTypeClaimRefusal(task)
+      if (workTypeRefusal !== undefined) {
+        record({ ...base, outcome: 'refused', code: workTypeRefusal.code, reason: workTypeRefusal.message })
+        return { ok: false, code: workTypeRefusal.code, reason: workTypeRefusal.message }
       }
       return { ok: true }
     },
@@ -947,7 +960,7 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         })
       }
 
-      let task
+      let task: GraphTask
       try {
         task = await graph.get(attempt.taskId)
       } catch (error) {
@@ -957,6 +970,14 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
           code: 'TASK_NOT_FOUND',
           reason: `the task could not be read: ${describe(error)}`,
         })
+      }
+      // T09 review F1/F2 (race): the reserved metadata may have moved between the
+      // precheck and the claim. The attempt the saga minted is left for the §49
+      // reaper rather than run under a work plan nobody declared; no session is
+      // composed and the worker is never asked.
+      const raced = workTypeClaimRefusal(task)
+      if (raced !== undefined) {
+        return abandon({ ...base, outcome: 'refused', code: raced.code, reason: raced.message })
       }
       const identity = await identityOf(request.admission)
       const preset = presetOf(identity)
@@ -984,6 +1005,11 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         scope: Object.freeze({ agentPreset: preset }),
         frozen: frozenRevisionsOf(identity),
         instructions: buildAttemptInstructions(task.title, task.description),
+        // T09 (ADR028; plan 26 §B3): the graph's own per-task work type travels on
+        // the admission so the worker chooses the plan *before* the claim and
+        // before any worktree exists. Absent keeps `code` — the documented
+        // back-compatibility of every pre-T09 task.
+        ...(task.workType === undefined ? {} : { workType: task.workType }),
         meta,
       })
 
@@ -1113,7 +1139,7 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         })
       }
 
-      let task
+      let task: GraphTask
       try {
         task = await graph.get(attempt.taskId)
       } catch (error) {
@@ -1123,6 +1149,14 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
           code: 'TASK_NOT_FOUND',
           reason: `the task could not be read: ${describe(error)}`,
         })
+      }
+      // T09 review F1/F2 (race): the same second-line refusal as `launch`, for a
+      // continuation whose task metadata moved after its admission. The registered
+      // attempt is not settled here (the worker owns settlement); it stays for the
+      // §49 reaper, and no session is composed.
+      const raced = workTypeClaimRefusal(task)
+      if (raced !== undefined) {
+        return abandon({ ...base, outcome: 'refused', code: raced.code, reason: raced.message })
       }
       // The identity is resolved by the attempt's own agent and by nothing else
       // (`§2.8`): the decision that noticed the task names an identity of its own,
@@ -1173,6 +1207,11 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         scope: Object.freeze({ agentPreset: preset }),
         frozen: frozenRevisionsOf(identity),
         instructions: buildAttemptInstructions(task.title, task.description),
+        // T09 (ADR028; plan 26 §B3): the continuation carries the task's own work
+        // type exactly like the ordinary launch, so a resumed attempt of a
+        // non-runnable type is refused by the worker's capability check before it
+        // claims anything. Absent keeps `code`.
+        ...(task.workType === undefined ? {} : { workType: task.workType }),
         meta,
       })
 
@@ -1386,6 +1425,44 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
       })
     },
   }
+}
+
+/** One task as the graph reports it, for the pre-launch work-type decision. */
+type GraphTask = Awaited<ReturnType<TaskGraphPort['get']>>
+
+/**
+ * The typed refusal a task's work-type facts earn before an attempt is claimed or
+ * launched (T09 review F1/F2; ADR028; plan 26 §B5).
+ *
+ * Three facts, one answer: the reserved metadata key could not be read
+ * ({@link GraphTask.workTypeProblem}, the per-card marker the Beads projection
+ * writes instead of throwing), or the declared type is not runnable in this
+ * deployment ({@link runnableWorkTypeRefusal}), or the task is `code`/absent and
+ * the plan is the accepted one. `precheck` calls it before the §9 claim, so a
+ * refused decision leaves no attempt row, no worktree and no graph transition;
+ * `launch`/`resume` call it again for the narrow race where the backend metadata
+ * moves between the precheck's read and the claim, and refuse the run rather than
+ * execute a plan the task does not declare. The worker's own admission check
+ * stays as the last line.
+ * @param task - the task as the graph currently reports it.
+ * @returns the typed refusal, or `undefined` when this deployment can plan the run.
+ */
+function workTypeClaimRefusal(task: GraphTask):
+  | ReturnType<typeof runnableWorkTypeRefusal>
+  | { readonly code: string; readonly message: string; readonly details: Readonly<Record<string, unknown>> }
+  | undefined {
+  if (task.workTypeProblem !== undefined) {
+    return Object.freeze({
+      code: 'CAPABILITY_UNSUPPORTED',
+      message: `dsh-mywork: task "${task.id}" carries an unreadable work type, so no attempt is run for it: ${task.workTypeProblem}`,
+      details: Object.freeze({
+        taskId: task.id,
+        workTypeProblem: task.workTypeProblem,
+        reason: 'work-type-unreadable',
+      }),
+    })
+  }
+  return runnableWorkTypeRefusal(task.workType)
 }
 
 /** One-line description of a thrown value, for the record. */

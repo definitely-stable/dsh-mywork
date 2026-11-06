@@ -255,14 +255,16 @@ function page(state, options = {}) {
   const exports = loadClientBundle().factory(require)
   const context = fakeClientContext(options)
   const feed = fakeFeed(state)
-  exports.mountBoard(context, feed)
+  // The T10 evidence store is injectable so a test can answer the body route
+  // without a browser; everything else keeps its defaults.
+  exports.mountBoard(context, feed, undefined, undefined, undefined, options.evidenceBodies)
   const main = context.registrations.find(entry => entry.options.name === 'main')
   const instance = main.options.store.create()
-  const tree = render({
+  const draw = () => render({
     type: main.component,
     props: { useStore: selector => selector(instance.getSnapshot()), actions: instance.actions, ...main.options.inject() },
   })
-  return { tree, feed, context, cleanups, instance, redraw: () => render({ type: main.component, props: { useStore: selector => selector(instance.getSnapshot()), actions: instance.actions, ...main.options.inject() } }) }
+  return { tree: draw(), feed, context, cleanups, instance, redraw: draw }
 }
 
 test('B-31: every card renders once, in its lane, with its exact state as a machine word', () => {
@@ -589,4 +591,136 @@ test('GUI adoption: an externally removed inspector restores only its own focus'
       else globalThis.document = original
     }
   }
+})
+
+// ------------------------------------------------ T10 details and evidence
+
+/** The stored facts a card carries from the batched read (T10). */
+const cardFacts = () => ({
+  // The workspace travels with the card so the evidence read is scoped to task
+  // AND workspace (review fix F5).
+  workspaceId: 'ws',
+  attemptCount: 2,
+  attempt: { attemptId: 'A-2', state: 'running', live: true, startedAt: 100 },
+  review: { reviewId: 'R-1', state: 'rejected', revision: 3, requestedAt: 200, settledAt: 300 },
+  decision: { decisionId: 'D-1', state: 'pending', revision: 1, deadlineAt: 5_000 },
+  integration: { operationId: 'op-1', state: 'landed', landedHeadSha: 'a'.repeat(40) },
+  evidence: [
+    { artifactId: 'ev-1', kind: 'diff', label: 'diff', at: 400, available: true },
+    { artifactId: 'ev-2', kind: 'gate', label: 'gate-result', at: 400, available: true },
+  ],
+  provenance: {
+    attempt: 'review-queue',
+    review: 'review-queue',
+    decision: 'human-decisions',
+    integration: 'integration-ledger',
+    evidence: 'review-queue',
+    sessions: 'unavailable',
+  },
+})
+
+/** A browser environment answering the evidence route from a queue of bodies. */
+function evidenceEnv(bodies) {
+  const calls = []
+  return {
+    calls,
+    env: {
+      fetch: async url => {
+        calls.push(url)
+        const body = bodies.shift()
+        return { ok: body !== undefined, status: body === undefined ? 500 : 200, json: async () => body }
+      },
+      openStream: () => ({ readyState: 2, onopen: null, onmessage: null, onerror: null, close() {} }),
+      now: () => 1,
+      setInterval: () => 0,
+      clearInterval: () => {},
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+    },
+  }
+}
+
+/** Let the evidence store's async read settle. */
+const settleEvidence = () => new Promise(resolve => setImmediate(resolve))
+
+test('T10: the single inspector renders the batched facts, their provenance and the evidence refs', () => {
+  const p = page({ link: 'live', now: 1, snapshot: snapshotWith([['T-1', 'reviewing', cardFacts()]]) })
+  p.instance.actions.toggleCard('T-1')
+  const tree = p.redraw()
+  assert.equal(elementsWith(tree, 'data-mw-inspector').length, 1, 'the inspector is still the only detail panel')
+  const inspector = elementsWith(tree, 'data-mw-inspector')[0]
+  const text = textOf(inspector)
+  assert.match(text, /A-2/, 'the current attempt is shown')
+  // Review fix F7: the three attempt rows carry distinct labels instead of three
+  // rows all saying "Attempt".
+  assert.match(text, /Attempt id/)
+  assert.match(text, /Attempt status/)
+  assert.match(text, /rejected/, 'the latest review state is shown')
+  assert.match(text, /D-1/, 'the latest decision is shown')
+  assert.match(text, /op-1/, 'the integration operation is shown')
+  const provenance = elementsWith(inspector, 'data-mw-provenance')
+  assert.deepEqual(
+    provenance.map(node => node.props['data-mw-provenance']),
+    ['attempt', 'review', 'decision', 'integration', 'evidence', 'sessions'],
+    'every family names where it came from',
+  )
+  assert.match(textOf(provenance[0]), /review queue/)
+  assert.match(textOf(provenance[5]), /unavailable/, 'an unread family is named, not silently absent')
+  const evidence = elementsWith(inspector, 'data-mw-evidence-item')
+  assert.equal(evidence.length, 2)
+  assert.equal(evidence[0].props['data-mw-evidence-kind'], 'diff')
+  // Review fix F8 + N4: the display class is worded from the closed locale key
+  // set and anchored as a machine word. The `/gate/` regex alone was vacuous —
+  // it also matched the raw role `gate-result` in the sibling label — so the test
+  // pins the class element itself and its exact localised text.
+  const classes = elementsWith(inspector, 'data-mw-evidence-class')
+  assert.deepEqual(
+    classes.map(node => node.props['data-mw-evidence-class']),
+    ['diff', 'gate'],
+    'every evidence ref is anchored with its display class',
+  )
+  assert.equal(textOf(classes[0]), 'diff', 'the locale word is rendered for the diff class')
+  assert.equal(textOf(classes[1]), 'gate', 'the locale word is rendered for the gate class')
+  assert.match(textOf(evidence[1]), /gate-result/, 'the raw package role stays visible beside it')
+})
+
+test('T10: an evidence body is read on demand through the bounded route, never carried in the snapshot', async () => {
+  const fake = evidenceEnv([{
+    ok: true,
+    value: { artifactId: 'ev-1', taskId: 'T-1', workspaceId: 'ws', kind: 'diff', contentType: 'text/plain', size: 4, text: 'DIFF' },
+  }])
+  const bodies = feedModule.createEvidenceBodies(fake.env)
+  const state = { link: 'live', now: 1, snapshot: snapshotWith([['T-1', 'reviewing', cardFacts()]]) }
+  const p = page(state, { evidenceBodies: bodies })
+  p.instance.actions.toggleCard('T-1')
+  assert.equal(JSON.stringify(state.snapshot).includes('DIFF'), false, 'a body never enters the snapshot')
+  const load = elementsWith(p.redraw(), 'data-mw-evidence-load')[0]
+  assert.equal(load.props['data-mw-evidence-load'], 'ev-1')
+  load.props.onClick()
+  await settleEvidence()
+  const tree = p.redraw()
+  assert.equal(fake.calls.length, 1, 'one read per body, on demand')
+  assert.match(fake.calls[0], /workspaceId=ws/, 'the read is scoped to the card workspace (review fix F5)')
+  assert.match(fake.calls[0], /taskId=T-1/)
+  assert.match(fake.calls[0], /artifactId=ev-1/)
+  const body = elementsWith(tree, 'data-mw-evidence-body')[0]
+  assert.equal(body.props['data-mw-evidence-body'], 'ev-1')
+  assert.equal(textOf(body), 'DIFF')
+})
+
+test('T10: a refused evidence body is shown as the server code and not retried by itself', async () => {
+  const fake = evidenceEnv([{ ok: false, error: { code: 'forbidden' } }])
+  const bodies = feedModule.createEvidenceBodies(fake.env)
+  const p = page(
+    { link: 'live', now: 1, snapshot: snapshotWith([['T-1', 'reviewing', cardFacts()]]) },
+    { evidenceBodies: bodies },
+  )
+  p.instance.actions.toggleCard('T-1')
+  elementsWith(p.redraw(), 'data-mw-evidence-load')[0].props.onClick()
+  await settleEvidence()
+  const tree = p.redraw()
+  const refused = elementsWith(tree, 'data-mw-evidence-refused')[0]
+  assert.equal(refused.props['data-mw-evidence-refused'], 'forbidden')
+  assert.match(textOf(refused), /refused this body/)
+  assert.equal(fake.calls.length, 1, 'a refusal is not retried in a loop')
 })

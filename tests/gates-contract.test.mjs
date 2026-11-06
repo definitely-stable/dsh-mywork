@@ -54,16 +54,29 @@ const RESULT_FIELDS = ['id', 'headSha', 'exitCode', 'verdict', 'reason', 'artifa
 /** A syntactically valid head, so the shape assertions have a real subject. */
 const HEAD_SHA = '0123456789abcdef0123456789abcdef01234567'
 
-test('the artifact vocabulary grew by exactly one kind, after gate-decision', () => {
+/** The four kinds T09/ADR028 adds, appended in the order plan 26 §B1 lists them. */
+const T09_KINDS = ['design-doc', 'manual-receipt', 'command-receipt', 'web-citation']
+
+/**
+ * The artifact vocabulary: §32's original list, then `gate-result` (MW-023), then
+ * T09's four additive kinds. No existing kind was reinterpreted, and both
+ * additions are appends — the pin is what makes a silent reorder or a removal fail
+ * loudly.
+ */
+test('the artifact vocabulary grew additively: gate-result, then T09\'s four kinds', () => {
   const kinds = [...contracts.ARTIFACT_KINDS]
   assert.deepEqual(
     kinds.slice(0, KINDS_BEFORE_GATE_RESULT.length),
     KINDS_BEFORE_GATE_RESULT,
     'the kinds §32 listed before this step must keep their exact order',
   )
-  assert.equal(kinds.length, KINDS_BEFORE_GATE_RESULT.length + 1, 'exactly one kind may be added')
-  assert.equal(kinds.at(-1), 'gate-result')
-  assert.equal(kinds.at(-2), 'gate-decision', 'gate-result is appended after gate-decision, never replacing it')
+  assert.equal(kinds[KINDS_BEFORE_GATE_RESULT.length], 'gate-result', 'gate-result follows the original twelve')
+  assert.deepEqual(
+    kinds.slice(KINDS_BEFORE_GATE_RESULT.length + 1),
+    T09_KINDS,
+    'T09 appends exactly its four kinds, in plan order, after gate-result',
+  )
+  assert.equal(contracts.ARTIFACT_KINDS.length, KINDS_BEFORE_GATE_RESULT.length + 1 + T09_KINDS.length)
   assert.ok(Object.isFrozen(contracts.ARTIFACT_KINDS), 'the artifact vocabulary must stay frozen')
 })
 

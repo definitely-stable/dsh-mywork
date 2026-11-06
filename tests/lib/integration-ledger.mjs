@@ -494,6 +494,35 @@ export function answer(approval, decisionId, state = 'approved') {
   return decisionId
 }
 
+/**
+ * A finish-criteria port that reports the `code` evidence present (T09, ADR028).
+ *
+ * The port is a required integrator dependency, so every harness composes one; a
+ * scenario that wants the completion gate to refuse passes another `present` set
+ * or a `refusal` code. The calls are recorded, so a test can prove the finalize
+ * asked for the facts before moving the task.
+ */
+export function fakeFinishCriteria(options = {}) {
+  const calls = []
+  const facts = Object.freeze({
+    present: Object.freeze(options.present ?? ['diff', 'test-report']),
+    acceptance: options.acceptance ?? 'none',
+  })
+  return {
+    calls,
+    async factsFor(taskId, attemptId, callMeta) {
+      calls.push({ taskId, attemptId })
+      if (options.refusal !== undefined) {
+        return core.fail(
+          new core.MyWorkError(options.refusal, 'dsh-mywork: the finish-criteria port refused'),
+          callMeta,
+        )
+      }
+      return core.ok(facts, callMeta)
+    },
+  }
+}
+
 /** The integrator over the store and the fakes above. */
 export function buildIntegrator(deps) {
   return execution.createIntegrator({
@@ -505,6 +534,7 @@ export function buildIntegrator(deps) {
     gates: deps.gates ?? fakeGates(deps.git),
     escalation: deps.escalation ?? fakeEscalation(),
     approval: deps.approval,
+    finishCriteria: deps.finishCriteria ?? fakeFinishCriteria(),
     clock: deps.clock,
     integrationSchemaVersion: INTEGRATION_VERSION,
   })
