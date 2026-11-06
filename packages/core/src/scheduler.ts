@@ -34,6 +34,7 @@
  */
 
 import {
+  DEFAULT_RESERVATION_RESOURCE,
   DEFAULT_SCHEDULER_LIMITS,
   DEFAULT_SCHEDULER_POLICY,
   RESOURCE_STATE_CHARGES,
@@ -248,8 +249,15 @@ export function countSchedulerOccupancy(
         throw new TypeError(`dsh-mywork: scheduler reservation "${field}" must be a non-empty identifier`)
       }
     }
-    activeAttempts += 1
-    chargeCapacity(reservation)
+    // A reservation is the capacity a launch already holds, not a phase an attempt
+    // may enter later: §15's `maxConcurrentLlm`/`maxHeavyTools` are read from the
+    // **observed instances**, never incremented here, or a launch would reserve a
+    // model call the tick itself says it does not create. Only the attempt slot and
+    // the pool slot are charged; a `waiting-human` reservation charges the attempt
+    // and no pool slot (plan 24 §7.4). An unnamed state keeps the launch default.
+    const charge = RESOURCE_STATE_CHARGES[requireResourceState(reservation.resource ?? DEFAULT_RESERVATION_RESOURCE)]
+    if (charge.activeAttempt) activeAttempts += 1
+    if (charge.poolSlot) chargeCapacity(reservation)
   }
   return Object.freeze({
     activeAttempts,

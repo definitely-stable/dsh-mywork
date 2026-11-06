@@ -38,10 +38,20 @@ import { assertRevision } from './guards.ts'
  *   runs must be revocable rather than silently frozen.
  * - `superseded` is reachable from every state that holds no attempt (§10.3).
  * - `done`, `cancelled`, and `superseded` are terminal.
+ * - `needs-attention → integrating` is the evidence-bound recovery edge
+ *   (T08-E, plan 24 :410). The table lists it, but {@link transitionTask}
+ *   refuses it unless the command carries valid {@link IntegrationRecovery}
+ *   evidence — the settled operation, its base, its approved head and the fresh
+ *   decision — so no caller can re-open an integration by naming a state.
+ *   `REZONE_TARGETS` has no `integrating`, so a board drop can never reach it
+ *   (the resolver intersects its candidates with that list).
  *
  * The table lists `ready → assigned` for completeness, but that edge belongs to
  * {@link admitAttempt}: {@link transitionTask} refuses it, so an attempt cannot
  * be bound without the admission checks and the `task.attempt.admitted` event.
+ * The same split applies to `needs-attention → integrating`: it belongs to
+ * {@link resumeIntegrationTask}, and the generic transition refuses it without
+ * recovery evidence.
  *
  * The returned task is frozen at the top level only: `dependsOn` and other
  * caller-owned values keep their identity, so nested immutability is a contract
@@ -60,11 +70,33 @@ export const TASK_TRANSITIONS: Readonly<Record<TaskState, readonly TaskState[]>>
   blocked: ['ready', 'planned', 'cancelled', 'superseded'],
   'changes-requested': ['ready', 'cancelled', 'superseded'],
   failed: ['ready', 'cancelled', 'superseded'],
-  'needs-attention': ['ready', 'failed', 'cancelled', 'superseded'],
+  'needs-attention': ['ready', 'failed', 'cancelled', 'superseded', 'integrating'],
   done: [],
   cancelled: [],
   superseded: [],
 })
+
+/**
+ * Evidence a `needs-attention → integrating` transition is allowed with (T08-E).
+ *
+ * Every field names a fact an authority has already read: the settled operation
+ * the recovery continues, the base it was admitted on, the head an approval is
+ * bound to, and the human decision that approved the resume. The pure layer can
+ * only check the shape; the controller command is what proves the records
+ * (plan 24 :410).
+ */
+export interface IntegrationRecovery {
+  /** Discriminant that keeps this evidence apart from any future recovery kind. */
+  readonly kind: 'integration-resume'
+  /** Operation identity of the resume the evidence authorises. */
+  readonly operationId: string
+  /** Base SHA the previous operation was admitted on. */
+  readonly baseSha: string
+  /** Approved head SHA the previous operation was bound to. */
+  readonly approvedHeadSha: string
+  /** Human decision that approved this resume. */
+  readonly decisionId: string
+}
 
 /** Command accepted by {@link transitionTask}. */
 export interface TaskTransitionCommand {
@@ -78,6 +110,12 @@ export interface TaskTransitionCommand {
    * transition itself keeps the invariant instead of trusting the caller.
    */
   readonly activeAttemptId?: AttemptId | null
+  /**
+   * Recovery evidence. Only `needs-attention → integrating` consults it, and
+   * that edge is refused without it: the field exists so exactly one caller can
+   * make the edge, not so every transition can carry a note.
+   */
+  readonly recovery?: IntegrationRecovery
   /** Clock reading of the transition. */
   readonly at: EpochMs
 }
@@ -191,6 +229,102 @@ export function transitionTask(task: Task, command: TaskTransitionCommand, meta:
   return applyTaskTransition(task, command, meta)
 }
 
+/** Command accepted by {@link resumeIntegrationTask}. */
+export interface IntegrationResumeTransition {
+  /** Evidence that authorises the `needs-attention → integrating` edge. */
+  readonly recovery: IntegrationRecovery
+  /** Clock reading of the transition. */
+  readonly at: EpochMs
+}
+
+/**
+ * Whether a value is usable integration-recovery evidence.
+ *
+ * Shape only: the identifiers are non-blank and the two SHAs look like SHAs.
+ * Whether the operation exists, settled in `needs-attention`, carries that base
+ * and head and was approved by that decision is the authority's job — this guard
+ * exists so no caller can reach the edge merely by naming it.
+ * @param value - the command's `recovery` field.
+ */
+export function isIntegrationRecovery(value: unknown): value is IntegrationRecovery {
+  if (typeof value !== 'object' || value === null) return false
+  const candidate = value as Partial<Record<keyof IntegrationRecovery, unknown>>
+  return (
+    candidate.kind === 'integration-resume' &&
+    isNonBlank(candidate.operationId) &&
+    isNonBlank(candidate.decisionId) &&
+    typeof candidate.baseSha === 'string' &&
+    SHA_PATTERN.test(candidate.baseSha) &&
+    typeof candidate.approvedHeadSha === 'string' &&
+    SHA_PATTERN.test(candidate.approvedHeadSha)
+  )
+}
+
+/**
+ * Recover one task from `needs-attention` into `integrating` (T08-E).
+ *
+ * The transition is `needs-attention → integrating` and nothing else: no path
+ * from `needs-attention` to `done` is created, here or anywhere (plan 24 :410).
+ * The checks run in order and refuse at the first failure: the state, the
+ * revision the caller observed, the presence of the controller epoch (the
+ * authority compares it to the lease it holds), then the recovery evidence.
+ * @param task - the task as read.
+ * @param command - recovery evidence and the clock reading.
+ * @param meta - operation identity; `controllerEpoch` is part of it.
+ */
+export function resumeIntegrationTask(
+  task: Task,
+  command: IntegrationResumeTransition,
+  meta: OperationMeta,
+): Result<TaskTransition> {
+  if (task.state !== 'needs-attention') {
+    return fail(
+      new MyWorkError(
+        'TASK_CONFLICT',
+        `dsh-mywork: task "${task.id}" is "${task.state}"; only a task in "needs-attention" resumes integration`,
+        { details: { taskId: task.id, state: task.state, reason: 'task-not-needs-attention' } },
+      ),
+      meta,
+    )
+  }
+
+  const revision = assertRevision(meta.expectedRevision, task.revision, meta)
+  if (!revision.ok) return fail(revision.error, meta)
+
+  if (meta.controllerEpoch === undefined) {
+    return fail(
+      new MyWorkError(
+        'CONTRACT_MISMATCH',
+        `dsh-mywork: integration recovery of task "${task.id}" requires the controller epoch`,
+        { details: { taskId: task.id, reason: 'controller-epoch-required' } },
+      ),
+      meta,
+    )
+  }
+
+  if (!isIntegrationRecovery(command.recovery)) {
+    return fail(
+      new MyWorkError(
+        'CONTRACT_MISMATCH',
+        `dsh-mywork: integration recovery of task "${task.id}" carries no usable recovery evidence`,
+        { details: { taskId: task.id, reason: 'recovery-evidence-missing' } },
+      ),
+      meta,
+    )
+  }
+
+  return applyTaskTransition(
+    task,
+    {
+      to: 'integrating',
+      ...(meta.expectedRevision === undefined ? {} : { expectedRevision: meta.expectedRevision }),
+      recovery: command.recovery,
+      at: command.at,
+    },
+    meta,
+  )
+}
+
 /**
  * Admit an attempt for a task: the only path from `ready` to `assigned`.
  *
@@ -268,6 +402,19 @@ function applyTaskTransition(
       new MyWorkError('TASK_CONFLICT', `dsh-mywork: task "${task.id}" cannot move from "${task.state}" to "${command.to}"`, {
         details: { taskId: task.id, from: task.state, to: command.to, allowed: [...TASK_TRANSITIONS[task.state]] },
       }),
+      meta,
+    )
+  }
+
+  // The recovery edge exists in the table but is not a general transition: only
+  // a command carrying the settled operation's evidence may make it (T08-E).
+  if (task.state === 'needs-attention' && command.to === 'integrating' && !isIntegrationRecovery(command.recovery)) {
+    return fail(
+      new MyWorkError(
+        'TASK_CONFLICT',
+        `dsh-mywork: task "${task.id}" may only re-enter "integrating" through integration recovery`,
+        { details: { taskId: task.id, from: task.state, to: command.to, reason: 'recovery-command-required' } },
+      ),
       meta,
     )
   }
@@ -390,4 +537,12 @@ function taskEvents(task: Task, command: TaskTransitionCommand, next: Task): Dom
 function normalizeAttemptId(value: AttemptId | null | undefined): AttemptId | undefined {
   if (typeof value !== 'string' || value.trim() === '') return undefined
   return value
+}
+
+/** Shape of a SHA the pure layer can recognise: 7–64 lowercase hex characters. */
+const SHA_PATTERN = /^[0-9a-f]{7,64}$/
+
+/** Whether a value is a non-blank string. */
+function isNonBlank(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== ''
 }

@@ -32,6 +32,8 @@ import {
   type BoardSnapshot,
   type BoardSnapshotZone,
   type BoardZone,
+  type CardCapabilities,
+  type CardCommand,
   type DegradedProjection,
   type EpochMs,
   type OperationMeta,
@@ -559,6 +561,15 @@ export interface BoardTaskFacts {
   readonly attemptCount?: number
   /** The concrete `needs-attention` trigger; ignored for any other state. */
   readonly attention?: BoardAttention
+  /**
+   * What this card's operator may do right now (T08-A2); ignored for any state
+   * but `needs-attention`, exactly as {@link BoardTaskFacts.attention} is.
+   *
+   * The server publishes it so the UI renders only what it is allowed to do; a
+   * card without it offers no operator command, which is the honest answer for a
+   * read-only projection or a controller that holds no lease.
+   */
+  readonly capabilities?: CardCapabilities
 }
 
 /**
@@ -622,6 +633,12 @@ export interface BoardProjectionInput {
   readonly placements?: ReadonlyMap<TaskId, BoardStoredPlacement>
   /** The moves the board accepts; absent for a board that cannot write. */
   readonly moves?: BoardMoves
+  /**
+   * The operator commands this deployment accepts (T08-A2, D-07). It is the
+   * deployment's command surface, not a per-card permission: `moves` can be
+   * present while this is not, and the two are independent.
+   */
+  readonly commands?: readonly CardCommand[]
   /** State of the previous projection of this view; absent for the first one. */
   readonly previous?: BoardProjectionState
   /** Clock reading, supplied by the caller: the projection never reads a clock. */
@@ -785,15 +802,17 @@ export function projectBoardSnapshot(input: BoardProjectionInput): BoardProjecti
     // A reason belongs to the state it was given for: once the task left that
     // state, the old reason would explain the wrong thing.
     const moveReason = stored !== undefined && stored.exactState === task.state ? stored.reason : undefined
-    // `attention` is "absent everywhere else" by contract, so a fact attached to
-    // a task in any other state is dropped rather than shown.
+    // `attention` and `capabilities` are "absent everywhere else" by contract,
+    // so a fact attached to a task in any other state is dropped rather than shown.
     const attention = task.state === 'needs-attention' ? fact?.attention : undefined
+    const capabilities = task.state === 'needs-attention' ? fact?.capabilities : undefined
     return {
       viewId: input.viewId,
       taskId: task.id,
       zone: projectTaskZone(task.state),
       exactState: task.state,
       ...(attention === undefined ? {} : { attention }),
+      ...(capabilities === undefined ? {} : { capabilities }),
       order,
       // The pin is the person's, carried by the stored row; a card that lost it
       // here would also lose it on disk, because a move rewrites its zone's rows
@@ -862,11 +881,18 @@ export function projectBoardSnapshot(input: BoardProjectionInput): BoardProjecti
     ...(input.recovery === undefined ? {} : { recovery: input.recovery }),
     ...(input.paused === undefined ? {} : { paused: input.paused }),
   })
-  // Whether the board accepts moves is part of the envelope: a board that gains
-  // its store must tell a client holding the old cursor to refetch, or the
-  // client would stay read-only until some card happened to change.
+  // Whether the board accepts moves and which operator commands it accepts are
+  // part of the envelope: a board that gains its store, or a deployment that
+  // composes the operator, must tell a client holding the old cursor to refetch,
+  // or the client would stay read-only until some card happened to change.
   const envelopeFingerprint = fingerprintOf(
-    JSON.stringify([panelState, input.workspaceId ?? null, input.degraded ?? null, input.moves !== undefined]),
+    JSON.stringify([
+      panelState,
+      input.workspaceId ?? null,
+      input.degraded ?? null,
+      input.moves !== undefined,
+      input.commands ?? null,
+    ]),
   )
   const changed = anyZoneChanged || previous === undefined || previous.envelopeFingerprint !== envelopeFingerprint
   const boardRevision = previous === undefined ? 1 : changed ? previous.boardRevision + 1 : previous.boardRevision
@@ -889,6 +915,7 @@ export function projectBoardSnapshot(input: BoardProjectionInput): BoardProjecti
     zones: Object.freeze(zones),
     ...(input.degraded === undefined ? {} : { degraded: input.degraded }),
     ...(input.moves === undefined ? {} : { moves: input.moves }),
+    ...(input.commands === undefined ? {} : { commands: input.commands }),
     generatedAt: input.at,
   })
   const state: BoardProjectionState = Object.freeze({

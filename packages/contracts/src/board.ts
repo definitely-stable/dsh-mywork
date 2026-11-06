@@ -16,6 +16,7 @@
  * @module
  */
 
+import type { CardCapabilities } from './attention.ts'
 import type { EpochMs, Revision, SessionId, TaskId, WorkspaceId } from './ids.ts'
 import type { TaskState } from './task.ts'
 
@@ -430,6 +431,22 @@ export type NeedsAttentionReason =
   | 'attempt-recovery-refused'
   /** A run stopped, but no turn end of that run says how it ended; the attempt stays live. */
   | 'attempt-end-unknown'
+  /**
+   * The reviewer run of a review ended without a verdict the review path can rule,
+   * and the cause is terminal; a human resolves the review (T05-D2b).
+   */
+  | 'review-failed'
+  /**
+   * The reviewer stated the structured `escalate` verdict and named a §28 gate; the
+   * decision is a human's (T05-D2b).
+   */
+  | 'review-escalated'
+  /**
+   * An answered decision could not be delivered to its attempt and the Host cannot
+   * prove whether the continuation prompt was admitted; the answer is not lost, but
+   * a human decides the attempt's fate (T08-D).
+   */
+  | 'decision-delivery-unknown'
 
 /**
  * Why a card needs a human, carried on the placement (B-03).
@@ -476,6 +493,15 @@ export interface BoardCard extends BoardPlacement {
    * in the state the reason was given for.
    */
   readonly moveReason?: string
+  /**
+   * What this card's operator may do, computed by the server (T08-A): the
+   * actions of the closed `needs-attention` catalogue the card's durable trigger
+   * allows, with the evidence still missing. Absent when the card carries no
+   * operator command (a non-attention card, or a read-only projection). The UI
+   * renders only what this field publishes and never derives a permission from a
+   * state or zone name (plan 24 §T08:406).
+   */
+  readonly capabilities?: CardCapabilities
 }
 
 /** One zone of a snapshot, with its cards in board order (B-11). */
@@ -515,6 +541,13 @@ export interface BoardSnapshot {
    * the board is read-only (B-35).
    */
   readonly moves?: BoardMoves
+  /**
+   * The operator commands this deployment accepts (T08-A). Published once per
+   * snapshot rather than per card: it answers "does this controller accept the
+   * command at all", which a card-level capability cannot. Absent on a read-only
+   * projection, exactly as {@link BoardMoves} is.
+   */
+  readonly commands?: readonly CardCommand[]
   /** Clock reading the snapshot was produced. */
   readonly generatedAt: EpochMs
 }
@@ -548,6 +581,15 @@ export const NEEDS_ATTENTION_REASONS: readonly NeedsAttentionReason[] = Object.f
   'claim-recovery-refused',
   'attempt-recovery-refused',
   'attempt-end-unknown',
+  // Appended by stage 5 (T05-D2b): a reviewer run ended without a ruleable verdict
+  // on a terminal cause, and the reviewer's own `escalate` verdict names a human.
+  // Both are appended for the same reason as every value above: a stored card names
+  // one by value, so the order of the existing entries must not move.
+  'review-failed',
+  'review-escalated',
+  // Appended by stage 5 (T08-D): an answered decision whose delivery to the
+  // attempt is unknown. Appended last for the same reason as the two above.
+  'decision-delivery-unknown',
 ])
 
 /**

@@ -66,6 +66,12 @@ export type AuditEventType =
   | 'team.declared'
   /** A configuration layer document was declared at a new revision (T05-A). */
   | 'config.declared'
+  /**
+   * An attempt was suspended on a confirmed safe boundary because its agent asked
+   * a person (ADR-034, plan 24 §7.4). The attempt was not settled, released or
+   * reviewed; the answer continues it.
+   */
+  | 'attempt.suspended'
 
 /** Every audit event type, in the order §34 lists them. */
 export const AUDIT_EVENT_TYPES: readonly AuditEventType[] = Object.freeze([
@@ -88,6 +94,7 @@ export const AUDIT_EVENT_TYPES: readonly AuditEventType[] = Object.freeze([
   'claim.recovered',
   'team.declared',
   'config.declared',
+  'attempt.suspended',
 ])
 
 /**

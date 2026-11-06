@@ -2,9 +2,17 @@
  * Attempt, lease, and fence (architecture §8, §17, §18.2). Every unit of real
  * work runs inside an attempt; the lease names the owner and the fence token
  * makes a late result from an earlier attempt recognisable.
+ *
+ * A `waiting-human` attempt owns a durable wait checkpoint (ADR-034, plan 24
+ * §7.4): the decision it asked, the exact turn boundary it stopped at, and the
+ * fence/epoch/deadline the wait is bound to. The checkpoint is what makes the
+ * wait survive a restart or a leader change instead of being inferred from
+ * in-memory state.
  * @module
  */
 
+import type { AgentTurnEndKind } from './agent-runtime.ts'
+import type { ArtifactRef } from './artifact.ts'
 import type {
   AgentId,
   AttemptId,
@@ -12,6 +20,7 @@ import type {
   EpochMs,
   FenceToken,
   Revision,
+  SessionId,
   TaskId,
   WorkspaceId,
 } from './ids.ts'
@@ -133,4 +142,71 @@ export interface Attempt {
   readonly startedAt?: EpochMs
   /** Clock reading of the transition out of `settling`. */
   readonly settledAt?: EpochMs
+}
+
+/** Schema identifier of a persisted wait checkpoint. */
+export const ATTEMPT_WAIT_SCHEMA = 'mywork.attempt-wait/v1'
+
+/**
+ * Lease window a waiting attempt is renewed to (plan 24 §7.4).
+ *
+ * Longer than the safety tick (60 s) by three orders of magnitude and the same
+ * length as the settlement lease (`controller/src/admission-routing.ts`), so a
+ * wait survives `wait > lease interval` without a second lease concept. The
+ * deadline of the decision — not this lease — is the wait's real bound.
+ */
+export const ATTEMPT_WAIT_LEASE_MS = 900_000
+
+/** Everything a yield must have persisted before capacity is released. */
+export interface AttemptWaitCheckpoint {
+  /** Always {@link ATTEMPT_WAIT_SCHEMA}; refuses a document of another version. */
+  readonly schema: typeof ATTEMPT_WAIT_SCHEMA
+  /** The decision the run asked; the answer continues this attempt. */
+  readonly decisionId: string
+  /** Attempt that yielded; the wait belongs to this attempt and no other. */
+  readonly attemptId: AttemptId
+  /** Task the attempt works on; the wait keeps the task's ownership. */
+  readonly taskId: TaskId
+  /** Workspace the attempt may touch. */
+  readonly workspaceId: WorkspaceId
+  /** Run identifier of the attempt (`attemptRunId`, `./attempt-run.ts`). */
+  readonly runId: string
+  /** Real session identity the run executed in; the answer continues it. */
+  readonly sessionId: SessionId
+  /** Exact turn boundary: the floor the run started above and the end it stopped at. */
+  readonly turnFloor: number
+  readonly endTurn: number
+  readonly endKind: AgentTurnEndKind
+  /** Frozen context snapshot the question was asked against (§35). */
+  readonly frozenSnapshot: ArtifactRef
+  /** Fence/epoch the wait was written under; both must match on resume. */
+  readonly fence: FenceToken
+  readonly controllerEpoch: ControllerEpoch
+  /** The decision's own deadline; the wait's real bound. */
+  readonly decisionDeadlineAt: EpochMs
+  /** Lease the wait was renewed to; runs on the safety tick keep it ahead. */
+  readonly leaseExpiresAt: EpochMs
+  /** Clock reading of the confirmed yield. */
+  readonly yieldedAt: EpochMs
+}
+
+/** How one persisted wait ended. */
+export type AttemptWaitState =
+  /** The decision is still pending; the attempt is suspended and owned. */
+  | 'open'
+  /** The answer was delivered and the attempt continues the same run. */
+  | 'resumed'
+  /** The decision reached its deadline; the attempt is settled `timed-out`. */
+  | 'timed-out'
+  /** The task, review, or operator withdrew the question; the attempt is settled. */
+  | 'cancelled'
+
+/** One wait as stored: the checkpoint plus its lifecycle. */
+export interface AttemptWaitRecord extends AttemptWaitCheckpoint {
+  /** Lifecycle of the wait; only `open` is renewable and resumable. */
+  readonly state: AttemptWaitState
+  /** Clock reading the wait closed; absent while `open`. */
+  readonly closedAt?: EpochMs
+  /** Why the wait closed, as the owner recorded it; absent while `open`. */
+  readonly closeReason?: string
 }

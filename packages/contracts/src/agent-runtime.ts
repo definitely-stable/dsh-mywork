@@ -309,6 +309,48 @@ export interface SessionDescription {
   readonly agentPreset?: string
 }
 
+/** How one continuation was admitted. */
+export interface AgentDeliveryAck {
+  /** `steer` into the open turn, `queue` as the next one — the mode actually used. */
+  readonly mode: 'queue' | 'steer'
+  /** The owner accepted the prompt; it says nothing about the turn. */
+  readonly accepted: true
+}
+
+/** Options of {@link AgentRuntimePort.deliver}. */
+export interface AgentDeliverOptions {
+  /**
+   * Host identity the admission is made under. The caller owns it: a repeat of
+   * the same id is answered `accepted` without a second delivery, which is the
+   * only retry safety the platform offers.
+   */
+  readonly requestId: string
+  /** Caller-owned cancellation; an aborted call is refused before the owner is touched. */
+  readonly signal?: AbortSignal
+}
+
+/** What the session log says about one delivery identity. */
+export interface AgentDeliveryObservation {
+  /** False when the log could not be read at all; nothing else is then answerable. */
+  readonly readable: boolean
+  /**
+   * True when a user message admitted under `requestId` is in the session log.
+   * Absent when the log is readable but does not expose the identity (older log
+   * shapes, or events without payload): absence is "cannot tell", never "no".
+   */
+  readonly requestSeen?: boolean
+  /** Highest durable position of the session log, when readable. */
+  readonly lastSeq?: number
+}
+
+/** Options of {@link AgentRuntimePort.observe}. */
+export interface AgentObserveOptions {
+  /** Delivery identity to look for; absent observes the log without an identity. */
+  readonly requestId?: string
+  /** Caller-owned cancellation; an aborted call is refused before the owner is touched. */
+  readonly signal?: AbortSignal
+}
+
 /**
  * Agent runtime port (architecture §36, §39).
  *
@@ -354,6 +396,29 @@ export interface AgentRuntimePort {
    * @param options - caller-owned cancellation and the page bound.
    */
   events(handle: AgentRuntimeHandle, cursor?: number, options?: AgentEventOptions): Promise<SessionEventPage>
+  /**
+   * Admit one continuation into a session this port already adopted.
+   *
+   * The mode is decided from the observed turn state, never guessed: a turn state
+   * the owner does not declare is refused before anything is delivered, exactly as
+   * {@link start} refuses it. An accepted admission is not a completion — the
+   * caller observes the session log through {@link observe} and {@link events}
+   * for that.
+   * @param handle - handle from {@link start} or {@link resume}; never a new session.
+   * @param text - the continuation, already rendered and bounded by the caller.
+   * @param options - the Host identity this admission is made under.
+   * @returns the mode actually used and the owner's acceptance.
+   */
+  deliver(handle: AgentRuntimeHandle, text: string, options: AgentDeliverOptions): Promise<AgentDeliveryAck>
+  /**
+   * Read the session log for one delivery identity and its committed end.
+   *
+   * This never activates or prompts the session: it answers only what the durable
+   * log holds, so a caller can reconcile a lost acknowledgement before retrying.
+   * @param handle - handle of the session the delivery was made into.
+   * @param options - identity to look for.
+   */
+  observe(handle: AgentRuntimeHandle, options?: AgentObserveOptions): Promise<AgentDeliveryObservation>
 }
 
 /**

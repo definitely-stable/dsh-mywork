@@ -21,12 +21,17 @@
  *   how this run's turn ended, the port answers {@link AttemptRunStateUnknown}
  *   instead of one of the three outcomes: nothing may be settled, released or
  *   reviewed on a guess.
+ * - **A yield is not an outcome either.** When the run stopped at a confirmed
+ *   boundary because its agent asked a person (ADR-034, plan 24 §7.4), the port
+ *   answers {@link AttemptRunYielded}: the attempt keeps its task and its lease
+ *   and the person's answer continues it, so nothing may be settled, released or
+ *   reviewed on the run.
  * @module
  */
 
 import type { ArtifactRef } from './artifact.ts'
-import type { AgentRunScope } from './agent-runtime.ts'
-import type { AttemptId, SessionId } from './ids.ts'
+import type { AgentRunScope, AgentTurnEndKind } from './agent-runtime.ts'
+import type { AttemptId, EpochMs, SessionId } from './ids.ts'
 import type { OperationMeta, Result } from './operation.ts'
 import type { FrozenRevisions } from './revisions.ts'
 import type { WorktreeRef } from './attempt.ts'
@@ -171,8 +176,59 @@ export const ATTEMPT_RUN_STATE_UNKNOWN_FIELDS: readonly string[] = Object.freeze
   'reason',
 ])
 
-/** What a run or resume answers: one of the three outcomes, or an unknown end. */
-export type AttemptRunAnswer = AttemptRunOutcome | AttemptRunStateUnknown
+/** Discriminant of {@link AttemptRunYielded}. */
+export const ATTEMPT_RUN_YIELDED = 'yielded'
+
+/** The turn boundary a yielded run stopped at. */
+export interface AttemptRunTurnBoundary {
+  /** Highest turn the session had recorded before the run's prompt. */
+  readonly turnFloor: number
+  /** First turn that ended above the floor. */
+  readonly endTurn: number
+  /** How it ended; only `completed` and `blocked` can be a yield. */
+  readonly endKind: AgentTurnEndKind
+  /** Short owner code, never a message. */
+  readonly detail?: string
+  /** Clock reading the owner's answer was observed. */
+  readonly observedAt: EpochMs
+}
+
+/**
+ * A run that stopped at a confirmed boundary because its agent asked a person
+ * (ADR-034, plan 24 §7.4). It is **not** an outcome: nothing may be settled,
+ * released or reviewed on it — the attempt keeps its task and its lease, and the
+ * answer continues this same attempt.
+ */
+export interface AttemptRunYielded {
+  /** Run identifier the answer describes. */
+  readonly runId: string
+  /** Attempt the run belonged to. */
+  readonly attemptId: AttemptId
+  /** Discriminant: this is not one of the three outcomes. */
+  readonly report: typeof ATTEMPT_RUN_YIELDED
+  /** The pending decision the run asked, as it was read back from the store. */
+  readonly decisionId: string
+  /** Session the run executed in. */
+  readonly sessionId: SessionId
+  /** The boundary the turn stopped at. */
+  readonly boundary: AttemptRunTurnBoundary
+  /** Evidence the run produced, in the order it was written. */
+  readonly artifactRefs: readonly ArtifactRef[]
+}
+
+/** Fields of {@link AttemptRunYielded}; the shape is closed. */
+export const ATTEMPT_RUN_YIELDED_FIELDS: readonly string[] = Object.freeze([
+  'runId',
+  'attemptId',
+  'report',
+  'decisionId',
+  'sessionId',
+  'boundary',
+  'artifactRefs',
+])
+
+/** What a run or resume answers: one of the three outcomes, an unknown end, or a yield. */
+export type AttemptRunAnswer = AttemptRunOutcome | AttemptRunStateUnknown | AttemptRunYielded
 
 /**
  * Whether a run answer is an unknown end rather than an outcome.
@@ -180,6 +236,36 @@ export type AttemptRunAnswer = AttemptRunOutcome | AttemptRunStateUnknown
  */
 export function isAttemptRunStateUnknown(value: AttemptRunAnswer): value is AttemptRunStateUnknown {
   return (value as { readonly report?: unknown }).report === ATTEMPT_RUN_STATE_UNKNOWN
+}
+
+/**
+ * Whether a run answer is a yield rather than an outcome.
+ * @param value - the answer to test.
+ */
+export function isAttemptRunYielded(value: AttemptRunAnswer): value is AttemptRunYielded {
+  return (value as { readonly report?: unknown }).report === ATTEMPT_RUN_YIELDED
+}
+
+/**
+ * Durable decisions one attempt asked, looked up by attempt (plan 24 §7.4).
+ *
+ * The probe is a read of durable state, not a question to the model: a yield is
+ * recognised from the pending decision bound to the attempt, never from a turn
+ * end kind. A port composed without a probe recognises no yield, which is the
+ * safe default for every composition that predates the wait lifecycle.
+ */
+export interface AttemptRunYieldProbe {
+  /**
+   * The pending decision this attempt asked, or `undefined` when it asked none.
+   *
+   * The attempt id is the only binding: the decision store keys pending
+   * decisions by the attempt that asked them, so the run/turn/session bindings
+   * are not needed and are not duplicated here.
+   * @throws when the store cannot be read; the port answers `state-unknown` then.
+   */
+  pendingForAttempt(
+    attemptId: AttemptId,
+  ): Promise<{ readonly decisionId: string; readonly createdAt: EpochMs } | undefined>
 }
 
 /** Observed state of one run. */
@@ -198,6 +284,65 @@ export interface AttemptRunCallOptions {
   readonly signal?: AbortSignal
 }
 
+/** Discriminant of {@link AttemptRunStopAnswer}. */
+export const ATTEMPT_RUN_STOP = 'stop'
+
+/**
+ * Whether a run is confirmed to hold no work.
+ *
+ * `confirmed` is the only value that may release capacity or cancel a task.
+ * `already-terminal` lives on the *command* result (`AttemptStopState` in
+ * `./operator.ts`), because a port has no access to MyWork's attempt table: an
+ * attempt row that was already terminal is a fact the orchestration knows, not
+ * the run.
+ */
+export type AttemptRunStopState = 'confirmed' | 'unknown'
+
+/** What a caller asks a run to stop. */
+export interface AttemptRunStopRequest {
+  /** Run identifier {@link attemptRunId} derives from the attempt. */
+  readonly runId: string
+  /** Attempt the run belongs to. */
+  readonly attemptId: AttemptId
+  /** Bound on the whole stop, in milliseconds; clamped by the port. */
+  readonly timeoutMs?: number
+}
+
+/** The boundary that proves the run stopped. */
+export interface AttemptRunStopConfirmation {
+  /** Highest turn the session had recorded before the run's prompt. */
+  readonly turnFloor: number
+  /** First turn that ended above the floor. */
+  readonly endTurn: number
+  /** How the turn ended; a stop confirmation admits any readable end above the floor. */
+  readonly endKind: AgentTurnEndKind
+  /** Short owner code, never a message. */
+  readonly detail?: string
+  /** Clock reading the stop was confirmed at. */
+  readonly observedAt: EpochMs
+}
+
+/** What one stop answered. */
+export interface AttemptRunStopAnswer {
+  /** Discriminant: this answer is a stop observation, not a run answer. */
+  readonly report: typeof ATTEMPT_RUN_STOP
+  /** Run identifier the answer describes. */
+  readonly runId: string
+  /** Attempt the run belonged to. */
+  readonly attemptId: AttemptId
+  /** Real session identity the run executed in, when the owner reported one. */
+  readonly sessionId?: SessionId
+  /** Whether the stop is confirmed. */
+  readonly state: AttemptRunStopState
+  /** Present only on `confirmed`. */
+  readonly confirmation?: AttemptRunStopConfirmation
+  /**
+   * Why the stop is unknown: `stop-timeout`, `stop-aborted`, `session-gone`,
+   * `status-unreadable`, `cleanup-signal-aborted`, or an owner refusal.
+   */
+  readonly reason?: string
+}
+
 /**
  * Attempt run port (architecture §21, §22, §36).
  *
@@ -212,7 +357,7 @@ export interface AttemptRunPort {
    * @param request - run identity, worktree, frozen revisions, scope, prompt.
    * @param meta - operation identity carried by the result.
    * @param options - caller-owned cancellation.
-   * @returns the outcome with the evidence the run produced, or an unknown end.
+   * @returns the outcome with the evidence the run produced, an unknown end, or a yield.
    */
   run(
     request: AttemptRunRequest,
@@ -224,6 +369,7 @@ export interface AttemptRunPort {
    * @param request - run identity, attempt, real session identity, scope.
    * @param meta - operation identity carried by the result.
    * @param options - caller-owned cancellation.
+   * @returns the outcome with the evidence the run produced, an unknown end, or a yield.
    */
   resume(
     request: AttemptRunResumeRequest,
@@ -241,4 +387,22 @@ export interface AttemptRunPort {
     meta: OperationMeta,
     options?: AttemptRunCallOptions,
   ): Promise<Result<AttemptRunStatus>>
+  /**
+   * Stop this run's work under a cleanup signal the port owns, and confirm it.
+   *
+   * The port never reuses the observation signal a {@link run} was given: it
+   * creates its own controller, links the caller's stop guard to it, and passes
+   * only that to the owner. `confirmed` requires the owner to report no running
+   * turn *and* a turn end above the run's floor; anything else — a timeout, a
+   * vanished session, an unreadable status, an aborted cleanup — is `unknown`,
+   * because a stop nobody observed must never free a slot.
+   * @param request - run, attempt, and the bound on the whole stop.
+   * @param meta - operation identity carried by the result.
+   * @param options - the caller's own stop guard (never the run's observation signal).
+   */
+  stop(
+    request: AttemptRunStopRequest,
+    meta: OperationMeta,
+    options?: AttemptRunCallOptions,
+  ): Promise<Result<AttemptRunStopAnswer>>
 }

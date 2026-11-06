@@ -62,6 +62,16 @@ export type MyWorkEventType =
   | 'team.declared'
   /** A configuration layer document was declared at a new revision (T05-A). */
   | 'config.declared'
+  /**
+   * An answered decision owes its waiting session one continuation prompt
+   * (T08-D). The event id **is** the delivery key, so the outbox row is the
+   * recoverable record of the intent: a delivery row lost to a corrupt write is
+   * rebuilt from it.
+   *
+   * No other consumer may act on this event — the delivery pass consumes it and
+   * must not re-emit it.
+   */
+  | 'gate.delivery.requested'
 
 /** Every event type, so consumers and the outbox can enumerate them. */
 export const MYWORK_EVENT_TYPES: readonly MyWorkEventType[] = Object.freeze([
@@ -90,7 +100,33 @@ export const MYWORK_EVENT_TYPES: readonly MyWorkEventType[] = Object.freeze([
   'attempt.lease.revoked',
   'team.declared',
   'config.declared',
+  'gate.delivery.requested',
 ])
+
+/**
+ * Payload of one `gate.delivery.requested` event (T08-D).
+ *
+ * Written by the answer transaction in the same transaction as the decision; the
+ * delivery row is the state machine and this event is the intent record, which is
+ * what lets the pass rebuild a row a corrupt write lost. The text is not carried:
+ * `promptDigest` names the continuation the pass re-renders from the decision.
+ */
+export interface GateDeliveryRequestedPayload {
+  /** Stable key of the delivery; it is also the event id (`EventEnvelope.eventId`). */
+  readonly deliveryKey: string
+  /** The decision whose answer is owed to the session. */
+  readonly decisionId: string
+  /** Decision revision the answer produced. */
+  readonly revision: number
+  /** Task the decision belongs to. */
+  readonly taskId: string
+  /** Attempt that asked, and whose session receives the continuation. */
+  readonly attemptId: string
+  /** Run whose session receives the continuation; `attemptRunId(attemptId)`. */
+  readonly runId: string
+  /** Digest of the rendered continuation text the delivery carries. */
+  readonly promptDigest: string
+}
 
 /**
  * What a pure transition emits: type plus plain payload. No clock, no id

@@ -198,10 +198,14 @@ export {
   allowedTaskTransitions,
   assertTaskInvariants,
   canTransitionTask,
+  isIntegrationRecovery,
   isTaskTerminal,
   requiresActiveAttempt,
+  resumeIntegrationTask,
   transitionTask,
   type AttemptAdmission,
+  type IntegrationRecovery,
+  type IntegrationResumeTransition,
   type TaskTransition,
   type TaskTransitionCommand,
 } from './task.ts'
@@ -357,6 +361,24 @@ export {
   type PanelStateInput,
   type ProjectedZone,
 } from './board.ts'
+export {
+  ATTENTION_CATALOG_INVARIANTS,
+  ATTENTION_EVIDENCE_ORDER,
+  attentionCapability,
+  attentionClosuresOf,
+  planAttentionResolution,
+  type AttentionEvidenceFacts,
+  type AttentionPlan,
+} from './attention.ts'
+export { confirmRunStop, type RunStopObservation } from './attempt-stop.ts'
+export {
+  attemptResumeRefusal,
+  attemptYieldRefusal,
+  type AttemptResumeGuardInput,
+  type AttemptResumeRefusal,
+  type AttemptYieldGuardInput,
+  type AttemptYieldRefusal,
+} from './attempt-wait.ts'
 export {
   applyDropIntent,
   resolveDropIntent,

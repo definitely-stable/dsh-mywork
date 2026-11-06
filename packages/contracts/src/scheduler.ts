@@ -384,6 +384,18 @@ export interface SchedulerWorkspaceState {
   readonly ledgers: readonly BudgetLedger[]
 }
 
+/**
+ * Resource state a capacity reservation with no explicit state names.
+ *
+ * A reservation is charged the attempt slot and the pool slot of the
+ * `model-active` state. The phase counters — `maxConcurrentLlm` and
+ * `maxHeavyTools` — are read from the observed instances only (§15) and are
+ * never incremented by a reservation: a tick creates attempts, not model calls
+ * or tool runs. A reservation that names a state — a durable `waiting-human`
+ * attempt (plan 24 §7.4) — charges that state's attempt/pool charges instead.
+ */
+export const DEFAULT_RESERVATION_RESOURCE: ResourceState = 'model-active'
+
 /** Capacity held by a launch whose runtime phase is not observable yet. */
 export interface SchedulerCapacityReservation {
   readonly attemptId: AttemptId
@@ -391,6 +403,12 @@ export interface SchedulerCapacityReservation {
   readonly pool: string
   readonly roleId: RoleId
   readonly workspaceId: WorkspaceId
+  /**
+   * Resource state this reservation charges (§15). Absent means
+   * {@link DEFAULT_RESERVATION_RESOURCE}; `waiting-human` counts one active
+   * attempt and no pool slot, exactly as the observed-instance path does.
+   */
+  readonly resource?: ResourceState
 }
 
 /** Everything one tick decides against. */
