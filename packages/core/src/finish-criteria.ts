@@ -12,18 +12,18 @@
  *
  * Two boundaries are stated here rather than implied:
  *
- * - **Only `code` is runnable in this build.** The other five work types are
- *   declared by the contract (plan 26 §B1/§B5) and must be refused as "not
- *   runnable in this deployment" instead of silently running the code path.
- *   {@link runnableWorkTypeRefusal} is that refusal, and both the worker
- *   admission and the integration admission call it before touching a worktree,
- *   a repository, or a session.
+ * - **Work-type plans are decided elsewhere.** `./worktype-plan.ts` owns which
+ *   work types this deployment can execute, the plan revalidation a resumed
+ *   attempt runs, and the projections from a decision state and a work type.
+ *   This module stays the criteria evaluator: it grades **any** of the six work
+ *   types against the two facts a composition can prove, with no I/O and no
+ *   receipt-status knowledge.
  * - **`on-integration` acceptance is the integration approval.** The eight
  *   checks the integrator already performs include the mandatory durable human
  *   approval of the landing (T05-D2a), so `code` does not need a second record.
- *   `always` acceptance does need one, and this build has no `work-acceptance`
- *   `HumanDecision` trigger yet (T09-remainder), so an `always` work type can
- *   never be reported as satisfied here — which is what the refusal says.
+ *   `always` acceptance requires an answered `work-acceptance` decision, which
+ *   a composition projects into `FinishCriteriaFacts.acceptance`; the evaluator
+ *   refuses it until that projection says `answered`.
  * @module
  */
 
@@ -34,56 +34,12 @@ import {
   type ArtifactKind,
   type FinishCriteria,
   type FinishCriteriaFacts,
-  type MyWorkErrorShape,
   type OperationMeta,
   type Result,
   type WorkType,
 } from '@dsh-mywork/contracts'
 
 import { fail, MyWorkError, ok } from './errors.ts'
-
-/**
- * The work types this deployment can execute.
- *
- * Exactly one. The partial T09 milestone plan 26 §B5 allows: five types are
- * declared by the contract and refused as not runnable, and the full T09 (their
- * non-Git integrators, publish/receipt runtime, and work-acceptance gate) stays
- * open rather than being claimed.
- */
-export const RUNNABLE_WORK_TYPES: readonly WorkType[] = Object.freeze(['code'])
-
-/**
- * Whether this deployment can execute the work type.
- * @param workType - the task's work type; absent means `code`.
- */
-export function isRunnableWorkType(workType: WorkType | undefined): boolean {
-  return workType === undefined || RUNNABLE_WORK_TYPES.includes(workType)
-}
-
-/**
- * The typed refusal of a work type this deployment cannot execute.
- *
- * `CAPABILITY_UNSUPPORTED` is the §42 code for "the deployment does not declare
- * the capability the operation needs"; the details name the work type and the
- * runnable set, so a caller can escalate without parsing the message. A malformed
- * work type is refused the same way: it is not a name this deployment can run.
- * @param workType - the task's work type; absent means `code`.
- * @returns the refusal, or `undefined` when the type is runnable.
- */
-export function runnableWorkTypeRefusal(workType: WorkType | undefined): MyWorkErrorShape | undefined {
-  if (isRunnableWorkType(workType)) return undefined
-  return Object.freeze({
-    code: 'CAPABILITY_UNSUPPORTED',
-    message:
-      `dsh-mywork: work type "${String(workType)}" is not runnable in this deployment; `
-      + `only ${RUNNABLE_WORK_TYPES.join(', ')} is executed by this build`,
-    details: Object.freeze({
-      workType,
-      runnable: RUNNABLE_WORK_TYPES,
-      reason: 'work-type-not-runnable',
-    }),
-  })
-}
 
 /**
  * Every required kind the facts do not show, in the criteria's own order.

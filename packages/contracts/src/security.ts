@@ -179,14 +179,22 @@ export type HumanGate =
   | 'release'
   /** Production access. */
   | 'production-access'
+  /**
+   * A person accepts the finished work of a non-Git work type (ADR028;
+   * plan 28 §A3/C1). Appended by full T09: no existing gate is reinterpreted,
+   * and its database CHECK is widened by a migration of its own, never by
+   * editing the frozen literal the first schema shipped.
+   */
+  | 'work-acceptance'
 
-/** Every §28 gate. */
+/** Every §28 gate, in the order they were added. */
 export const HUMAN_GATES: readonly HumanGate[] = Object.freeze([
   'dependency-upgrade',
   'schema-migration',
   'security-change',
   'release',
   'production-access',
+  'work-acceptance',
 ])
 
 /** §28 gate an operation domain implies without being asked. */

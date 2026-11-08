@@ -543,12 +543,22 @@ export {
 } from './worker-surface.ts'
 /** The step circuit-breaker of one agent cycle (F-53, D05, RT-2). */
 export { stepBudget, stepsOfNewAttempt, type StepBreakerInput } from './step-breaker.ts'
-/** Work-type finish criteria and the runnable-capability refusal (ADR028, T09). */
+/** Finish-criteria evaluation and its pure helpers (ADR028, T09). */
 export {
-  RUNNABLE_WORK_TYPES,
   evaluateFinishCriteria,
-  isRunnableWorkType,
   missingFinishAcceptance,
   missingFinishEvidence,
-  runnableWorkTypeRefusal,
 } from './finish-criteria.ts'
+
+/** Work-type plans, the runnable executions, and their pure resolvers (ADR028, full T09). */
+export {
+  RUNNABLE_WORK_TYPE_EXECUTIONS,
+  RUNNABLE_WORK_TYPES,
+  acceptanceFromDecision,
+  deliverableKindFor,
+  isRunnableWorkType,
+  isRunnableWorkTypeExecution,
+  runnableWorkTypeRefusal,
+  workTypePlanMismatch,
+  workTypePlanRefusal,
+} from './worktype-plan.ts'

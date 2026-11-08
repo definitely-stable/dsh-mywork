@@ -31,6 +31,7 @@ import type {
 import type { OperationMeta } from './operation.ts'
 import type { PlanDecision } from './plan.ts'
 import type { Task } from './task.ts'
+import type { WorkType } from './worktype.ts'
 
 /**
  * Lifecycle of one claim saga (§9 step list, §49 recovery).
@@ -218,6 +219,18 @@ export interface ClaimCommand {
   /** How long the issued lease stays valid, from the moment it is issued. */
   readonly leaseMs: number
   /**
+   * Work type of the task the claim is for (ADR028; full T09, plan 28 §A4/B2).
+   *
+   * The scheduler decides the work plan from the task's own type **before** the
+   * claim and carries it here, so the saga records the plan on the attempt in the
+   * same INSERT instead of a later consumer re-deriving it from mutable task
+   * metadata. Absent means `code`, the documented back-compatibility rule
+   * `WorkerAdmission.workType` uses: every accepted slice claimed work without
+   * this field, so a composition that does not write it keeps the code path
+   * unchanged.
+   */
+  readonly workType?: WorkType
+  /**
    * Live attempt of this task that the claim adopts instead of minting its own
    * (R-81: the continuation of a rejected review, whose attempt the review queue
    * already registered durably).
@@ -275,6 +288,18 @@ export interface AttemptRecord {
   readonly workspaceId: WorkspaceId
   /** Agent identity performing the work. */
   readonly agentId: string
+  /**
+   * Work type the attempt was claimed under (ADR028; full T09, plan 28 §A4/B2).
+   *
+   * Durable on the attempt because the plan is decided once, from the task's
+   * work type at claim time, and every later consumer (launch, resume,
+   * `resumeWaiting`, worker, integrator) reads it back instead of re-deriving it
+   * from the task graph. Absent on attempt rows written before T09 and on a
+   * composition that does not write it; absent means `code`, the documented
+   * back-compatibility rule. The DB column's CHECK admits the closed six, so the
+   * value is never a name outside `WorkType`.
+   */
+  readonly workType?: WorkType
   /** Current state (§18.2). */
   readonly state: AttemptState
   /** Aggregate revision; every accepted transition increments it. */
