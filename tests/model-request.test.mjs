@@ -20,7 +20,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
@@ -41,6 +41,18 @@ const contracts = await import(pathToFileURL(join(repoRoot, 'packages', 'contrac
 
 const workRoot = join(repoRoot, '.tmp', 'model-request')
 
+test('source composition connects stream guard, leadership, scheduler projection and activation/safety recovery', () => {
+  const row = readFileSync(join(repoRoot, 'packages/controller/src/index.ts'), 'utf8')
+  const application = readFileSync(join(repoRoot, 'packages/controller/src/app.ts'), 'utf8')
+  assert.match(row, /canDispatch: \(\) => app\.lease\?\.holdsLease\(\) === true/)
+  assert.match(row, /modelRequestCalls: modelRequests/)
+  assert.match(row, /callCompletion: steps => readCompletedModelRequests\(ctx\.get\('sessionController'\), steps\)/)
+  assert.match(row, /modelRequests\.shutdown\(\)[\s\S]*?app\.stop\(\)/)
+  assert.match(application, /budgets: createSchedulerBudgetSource\(\{ store: \(\) => controller, clock \}\)/)
+  assert.match(application, /await arming\?\.safety\.reconcile\(\)[\s\S]*?options\.modelRequestCalls\?\.recoverCalls\(\)/)
+  assert.match(application, /reconcile: async \(stores: ControllerStores<MyWorkStore>, leadership\) => \{\s*await options\.modelRequestCalls\?\.recoverCalls\(\)/)
+})
+
 const baseMigrations = storage.canonicalMigrations([
   storage.MYWORK_MIGRATIONS,
   evidence.EVIDENCE_MIGRATIONS,
@@ -50,7 +62,7 @@ const baseMigrations = storage.canonicalMigrations([
 ])
 
 /** A store with the request book, numbered by the allocator as the application does. */
-async function openBook(name) {
+async function openBook(name, legacy = false) {
   const dir = join(workRoot, name)
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
@@ -59,12 +71,16 @@ async function openBook(name) {
   let version
   let eventsVersion
   let pricingVersion
+  let accountingVersion
+  let callVersion
   try {
     const allocator = controller.createMigrationAllocator(registry)
     teamStateVersion = allocator.allocate({ key: controller.TEAM_STATE_ALLOCATION_KEY })
     version = allocator.allocate({ key: controller.MODEL_REQUEST_ALLOCATION_KEY })
     eventsVersion = allocator.allocate({ key: controller.MODEL_REQUEST_EVENTS_ALLOCATION_KEY })
     pricingVersion = allocator.allocate({ key: controller.MODEL_REQUEST_PRICING_ALLOCATION_KEY })
+    accountingVersion = allocator.allocate({ key: controller.MODEL_REQUEST_ACCOUNTING_ALLOCATION_KEY })
+    callVersion = allocator.allocate({ key: controller.MODEL_REQUEST_CALL_ALLOCATION_KEY })
   } finally {
     registry.close()
   }
@@ -77,6 +93,8 @@ async function openBook(name) {
         controller.createModelRequestMigration(version),
         controller.createModelRequestEventsMigration(eventsVersion),
         controller.createModelRequestPricingMigration(pricingVersion),
+        ...(legacy ? [] : [controller.createModelRequestAccountingMigration(accountingVersion),
+          controller.createModelRequestCallMigration(callVersion)]),
       ],
     ]),
   })
@@ -131,8 +149,338 @@ const storedLedgers = (store, workspaceId = 'W-1') => store.read(reader => {
 
 /** One priced route and its published rate, used by the monetary suites. */
 const ROUTE = Object.freeze({ provider: 'opencode-go', model: 'deepseek-v4.1-flash' })
-const RATE = Object.freeze({ provider: ROUTE.provider, model: ROUTE.model, inputPerToken: 2, outputPerToken: 3 })
+const RATE = Object.freeze({ provider: ROUTE.provider, model: ROUTE.model, inputPerToken: 2, outputPerToken: 3, cacheReadPerToken: 0, cacheWritePerToken: 0 })
 const RATES = Object.freeze({ 'opencode-go/deepseek-v4.1-flash': RATE })
+
+test('cache buckets charge 180 tokens and their own 320 cost without replay or repricing', async () => {
+  const store = await openBook('cache-accounting')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const rates = { [ `${ROUTE.provider}/${ROUTE.model}` ]: { ...RATE, cacheReadPerToken: 0.2, cacheWritePerToken: 4 } }
+    const ledger = pricedLedgerOver(store, {}, { rates })
+    ledger.register('s-1', 'attempt-1')
+    const step = { sessionId: 's-1', turn: 1, step: 0, route: ROUTE }
+    await ledger.preStep(step, () => known(200))
+    const usage = { inputTokens: 100, cacheReadTokens: 50, cacheWriteTokens: 20, outputTokens: 10 }
+    assert.equal(ledger.settle({ ...step, seq: 1 }, usage), 'settled')
+    assert.equal(ledger.settle({ ...step, seq: 1 }, usage), 'duplicate')
+    assert.equal(chargeRows(store)[0].cost, 320)
+    const limited = pricedLedgerOver(store, { maxTokensPerTask: 180 }, { rates })
+    const refused = await limited.preStep({ ...step, step: 1 }, () => known(1))
+    assert.equal(refused.kind, 'reject')
+    assert.deepEqual(refused.decision.refusal.used, known(180))
+  } finally { store.close() }
+})
+
+test('aggregate total remains a known token charge while its cache-aware price stays unknown', async () => {
+  const store = await openBook('aggregate-accounting')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const ledger = pricedLedgerOver(store, {}, { rates: RATES })
+    ledger.register('s-1', 'attempt-1')
+    const step = { sessionId: 's-1', turn: 1, step: 0, route: ROUTE }
+    await ledger.preStep(step, () => known(200))
+    ledger.settle({ ...step, seq: 1 }, { totalTokens: 180 })
+    const projection = ledger.budgetProjection([{ workspaceId: 'W-1', taskId: 'task-1' }])
+    const charge = projection.tasks.get(JSON.stringify(['W-1', 'task-1']))
+    assert.deepEqual(charge.tokens, known(180))
+    assert.equal(charge.cost.kind, 'unknown')
+    assert.equal(chargeRows(store)[0].cost_unknown, 1)
+    assert.equal((await pricedLedgerOver(store, { maxTokensPerTask: 181 }, { rates: RATES }).preStep({ ...step, step: 1 }, () => known(1))).kind, 'enter')
+  } finally { store.close() }
+})
+
+test('legacy database upgrade preserves evidence and migration identities while exact charges remain unknown after restart', async () => {
+  const name = 'legacy-upgrade'
+  let store = await openBook(name, true)
+  const path = store.path
+  insertAttempt(store, 'attempt-1')
+  store.transaction(tx => {
+    tx.run("INSERT INTO model_session VALUES ('s-1', 'attempt-1', 'task-1', 'W-1', 100)")
+    tx.run(`INSERT INTO model_request (request_key, session_id, owner_session_id, attempt_id, task_id, workspace_id,
+      turn, step, state, reserved_tokens, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+      reserved_at, settled_at, cost, route) VALUES ('s-1:1:0','s-1','s-1','attempt-1','task-1','W-1',1,0,'settled',200,100,10,50,20,100,200,230,'opencode-go/deepseek-v4.1-flash')`)
+  })
+  const before = store.read(r => r.get('SELECT * FROM model_request'))
+  const journal = store.read(r => r.all('SELECT * FROM schema_migrations ORDER BY version'))
+  store.close()
+  const registry = await storage.openStore({ path: join(workRoot, name, 'registry.sqlite'), migrations: baseMigrations })
+  const allocator = controller.createMigrationAllocator(registry)
+  const oldMigrations = storage.canonicalMigrations([baseMigrations, [
+    controller.createTeamStateMigration(allocator.allocate({ key: controller.TEAM_STATE_ALLOCATION_KEY })),
+    controller.createModelRequestMigration(allocator.allocate({ key: controller.MODEL_REQUEST_ALLOCATION_KEY })),
+    controller.createModelRequestEventsMigration(allocator.allocate({ key: controller.MODEL_REQUEST_EVENTS_ALLOCATION_KEY })),
+    controller.createModelRequestPricingMigration(allocator.allocate({ key: controller.MODEL_REQUEST_PRICING_ALLOCATION_KEY })),
+  ]])
+  const accounting = allocator.allocate({ key: controller.MODEL_REQUEST_ACCOUNTING_ALLOCATION_KEY })
+  const call = allocator.allocate({ key: controller.MODEL_REQUEST_CALL_ALLOCATION_KEY })
+  registry.close()
+  const migrations = storage.canonicalMigrations([oldMigrations, [controller.createModelRequestAccountingMigration(accounting), controller.createModelRequestCallMigration(call)]])
+  store = await storage.openStore({ path, migrations })
+  try {
+    const after = store.read(r => r.get('SELECT * FROM model_request'))
+    for (const [key, value] of Object.entries(before)) assert.equal(after[key], value, `legacy evidence ${key} preserved`)
+    assert.deepEqual(store.read(r => r.all('SELECT * FROM schema_migrations ORDER BY version')).slice(0, journal.length), journal)
+    assert.equal(after.charge_semantics, 0)
+    const ledger = pricedLedgerOver(store, { maxTokensPerTask: 1000 }, { rates: RATES })
+    assert.equal((await ledger.preStep({ sessionId: 's-1', turn: 1, step: 1, route: ROUTE }, () => known(1))).decision.refusal.reason, 'limit-unverifiable')
+    store.close()
+    store = await storage.openStore({ path, migrations })
+    const restarted = pricedLedgerOver(store, { maxCostPerTask: 1000 }, { rates: RATES })
+    assert.equal((await restarted.preStep({ sessionId: 's-1', turn: 1, step: 2, route: ROUTE }, () => known(1))).decision.refusal.reason, 'limit-unverifiable')
+    assert.equal(store.read(r => r.get('SELECT cost FROM model_request')).cost, 230, 'today rates never reconstruct historical price')
+  } finally { store.close() }
+})
+
+test('missing cache rate refuses money reservation but token-only policy and proven zero pricing work', async () => {
+  const store = await openBook('missing-cache-rate')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const rate = { provider: ROUTE.provider, model: ROUTE.model, inputPerToken: 2, outputPerToken: 3 }
+    const rates = { [`${ROUTE.provider}/${ROUTE.model}`]: rate }
+    const limited = pricedLedgerOver(store, { maxCostPerTask: 100 }, { rates })
+    limited.register('s-1', 'attempt-1')
+    const step = { sessionId: 's-1', turn: 1, step: 0, route: ROUTE }
+    assert.equal((await limited.preStep(step, () => known(1))).decision.refusal.reason, 'limit-unverifiable')
+    const tokenOnly = pricedLedgerOver(store, { maxTokensPerTask: 10 }, { rates })
+    assert.equal((await tokenOnly.preStep(step, () => known(1))).kind, 'enter')
+    tokenOnly.settle({ ...step, seq: 1 }, { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 })
+    assert.equal(chargeRows(store)[0].cost, 0)
+    const unpriced = pricedLedgerOver(store, {})
+    await unpriced.preStep({ ...step, step: 1 }, () => known(0))
+    unpriced.settle({ ...step, step: 1, route: undefined, seq: 2 }, { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 })
+    assert.equal(chargeRows(store)[1].cost, 0, 'proven zero needs no configured rate')
+  } finally { store.close() }
+})
+
+test('stream boundary refuses missing reservation and a more expensive actual route before provider dispatch', async () => {
+  const store = await openBook('dispatch-reservation')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const costly = { provider: 'costly', model: 'model' }
+    const ledger = pricedLedgerOver(store, { maxCostPerTask: 30 }, { rates: {
+      ...RATES, 'costly/model': { ...costly, inputPerToken: 10, outputPerToken: 10, cacheReadPerToken: 10, cacheWritePerToken: 10 },
+    } })
+    ledger.register('s-1', 'attempt-1')
+    const host = recordingHost()
+    controller.mountModelRequestGuard(host, ledger, { estimate: () => known(10) })
+    const stream = host.listeners.get('llm/stream')
+    let dispatched = 0
+    const next = async function* () { dispatched++; yield { type: 'finish', reason: { kind: 'stop' } } }
+    const consume = async options => { for await (const _ of stream(options, next)) {} }
+    await assert.rejects(consume({ sessionId: 's-1', ...ROUTE }), /coordinates|reservation/)
+    assert.equal(dispatched, 0)
+    const answer = await host.listeners.get('agent/pre-step')({ agent: { session: { header: { id: 's-1' } }, options: ROUTE }, turn: 1, step: 0 }, async () => ({ kind: 'enter' }))
+    assert.equal(answer.kind, 'enter')
+    await assert.rejects(consume({ sessionId: 's-1', ...costly }), /dispatch budget refused/)
+    assert.equal(dispatched, 0)
+    assert.equal(store.read(r => r.get('SELECT outcome FROM model_request_call')).outcome, 'not-dispatched')
+    assert.equal(ledger.retried({ sessionId: 's-1', turn: 1, step: 0, seq: 1 }), 'not-guarded')
+    assert.equal(rows(store)[0].retried_calls, 0)
+    const projection = store.transaction(tx => controller.readModelRequestBudgetProjection(tx, [{ workspaceId: 'W-1', taskId: 'task-1' }], 1000))
+    assert.deepEqual(projection.tasks.get(JSON.stringify(['W-1', 'task-1'])).tokens, known(0))
+    await consume({ sessionId: 'foreign', ...costly })
+    assert.equal(dispatched, 1)
+  } finally { store.close() }
+})
+
+test('dispatch rechecks controller leadership and the attempt lease after waiting', async () => {
+  const store = await openBook('dispatch-owner')
+  try {
+    insertAttempt(store, 'attempt-1')
+    let leading = true
+    const ledger = pricedLedgerOver(store, {}, { rates: RATES, canDispatch: () => leading })
+    ledger.register('s-1', 'attempt-1')
+    const step = { sessionId: 's-1', turn: 1, step: 0, route: ROUTE }
+    await ledger.preStep(step, () => known(10))
+    const lost = ledger.calls.queue({ requestKey: 's-1:1:0', route: ROUTE })
+    leading = false
+    await assert.rejects(ledger.calls.acquire(lost), /leadership/)
+    leading = true
+    store.transaction(tx => tx.run("UPDATE attempt SET lease_expires_at = 999 WHERE attempt_id = 'attempt-1'"))
+    const expired = ledger.calls.queue({ requestKey: 's-1:1:0', route: ROUTE })
+    await assert.rejects(ledger.calls.acquire(expired), /lease|owner/)
+    assert.equal(store.read(r => r.get("SELECT COUNT(*) AS n FROM model_request_call WHERE dispatched_at IS NOT NULL")).n, 0)
+  } finally { store.close() }
+})
+
+test('a cold unavailable book cannot classify an inherited model call as foreign', async () => {
+  const ledger = controller.createModelRequestLedger({ store: () => undefined, limits: () => ({}), canDispatch: () => false })
+  const host = recordingHost()
+  controller.mountModelRequestGuard(host, ledger, { estimate: () => known(1) })
+  let dispatched = 0
+  await assert.rejects(async () => {
+    for await (const _ of host.listeners.get('llm/stream')({ sessionId: 'inherited', ...ROUTE }, async function* () { dispatched++; yield 'unexpected' })) {}
+  }, /coordinates|reservation|unavailable/)
+  assert.equal(dispatched, 0)
+})
+
+test('compaction and title calls cannot reuse a prior or current agent step reservation', async () => {
+  const store = await openBook('auxiliary-reservation')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const ledger = pricedLedgerOver(store, {}, { rates: RATES })
+    ledger.register('s-1', 'attempt-1')
+    const host = recordingHost()
+    const session = { header: { id: 's-1' } }
+    controller.mountModelRequestGuard(host, ledger, { estimate: () => known(10) })
+    const preStep = host.listeners.get('agent/pre-step')
+    const payload = step => ({ agent: { session, options: ROUTE }, turn: 1, step })
+    let dispatched = 0
+    const consumeAuxiliary = async purpose => { for await (const _ of host.listeners.get('llm/stream')({ sessionId: 's-1', ...ROUTE, purpose }, async function* () { dispatched++; yield 'unexpected' })) {} }
+    await preStep(payload(0), async () => ({ kind: 'enter' }))
+    ledger.settle({ sessionId: 's-1', turn: 1, step: 0, seq: 1, route: ROUTE }, { inputTokens: 5, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 })
+    await preStep(payload(1), async () => {
+      await assert.rejects(consumeAuxiliary('compaction'), /auxiliary|coordinates|reservation/)
+      return { kind: 'enter' }
+    })
+    await assert.rejects(consumeAuxiliary('compaction'), /auxiliary|reservation/)
+    await assert.rejects(consumeAuxiliary('session-title'), /auxiliary|reservation/)
+    assert.equal(dispatched, 0)
+    assert.equal(store.read(r => r.get('SELECT COUNT(*) AS n FROM model_request_call')).n, 0)
+  } finally { store.close() }
+})
+
+test('cancellation after slot acquisition but before next never dispatches or charges a retry', async () => {
+  const store = await openBook('dispatch-cancel-race')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const ledger = pricedLedgerOver(store, {}, { rates: RATES })
+    ledger.register('s-1', 'attempt-1')
+    const abort = new AbortController()
+    const calls = { ...ledger.calls, async acquire(...args) {
+      const call = await ledger.calls.acquire(...args)
+      abort.abort()
+      return call
+    } }
+    const host = recordingHost()
+    controller.mountModelRequestGuard(host, { ...ledger, calls }, { estimate: () => known(10) })
+    await host.listeners.get('agent/pre-step')({ agent: { session: { header: { id: 's-1' } }, options: ROUTE }, turn: 1, step: 0 }, async () => ({ kind: 'enter' }))
+    let dispatched = 0
+    for await (const _ of host.listeners.get('llm/stream')({ sessionId: 's-1', ...ROUTE, signal: abort.signal }, async function* () { dispatched++; yield 'unexpected' })) {}
+    assert.equal(dispatched, 0, 'cancellation is rechecked immediately before next()')
+    const call = store.read(r => r.get('SELECT * FROM model_request_call'))
+    assert.equal(call.outcome, 'not-dispatched')
+    assert.equal(call.dispatched_at, null)
+    assert.equal(call.wall_time_ms, null)
+    assert.equal(ledger.retried({ sessionId: 's-1', turn: 1, step: 0, seq: 1 }), 'not-guarded')
+    assert.deepEqual(ledger.budgetProjection([{ workspaceId: 'W-1', taskId: 'task-1' }]).tasks.get(JSON.stringify(['W-1', 'task-1'])).tokens, known(0))
+  } finally { store.close() }
+})
+
+test('a cancelled retry releases its unused reserve while a previous call without usage stays charged', async () => {
+  const store = await openBook('dispatch-partial-cancel')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const ledger = pricedLedgerOver(store, {}, { rates: RATES })
+    ledger.register('s-1', 'attempt-1')
+    const step = { sessionId: 's-1', turn: 1, step: 0, route: ROUTE }
+    await ledger.preStep(step, () => known(10))
+    const first = ledger.calls.queue({ requestKey: 's-1:1:0', route: ROUTE })
+    await ledger.calls.acquire(first)
+    ledger.calls.close(first, 'error')
+    ledger.retried({ ...step, seq: 1 })
+    const abort = new AbortController()
+    abort.abort()
+    ledger.calls.queue({ requestKey: 's-1:1:0', route: ROUTE, signal: abort.signal })
+    assert.equal(ledger.retried({ ...step, seq: 2 }), 'not-guarded')
+    const charge = ledger.budgetProjection([{ workspaceId: 'W-1', taskId: 'task-1' }]).tasks.get(JSON.stringify(['W-1', 'task-1']))
+    assert.deepEqual(charge.tokens, known(10))
+    assert.deepEqual(charge.cost, known(30))
+  } finally { store.close() }
+})
+
+test('production completion evidence releases recovered capacity without refunding possible spend', async () => {
+  const store = await openBook('production-call-recovery')
+  let current
+  try {
+    insertAttempt(store, 'attempt-1')
+    const old = pricedLedgerOver(store, {}, { rates: RATES, providerConcurrency: { [ROUTE.provider]: 1 } })
+    old.register('s-1', 'attempt-1')
+    await old.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(10))
+    const lost = old.calls.queue({ requestKey: 's-1:1:0', route: ROUTE })
+    await old.calls.acquire(lost)
+    let kind = 'interrupted'
+    const api = { async inspect(id) { return { meta: { id }, inheritedEventCount: 0,
+      events: [{ type: 'turn/end', seq: 0, data: { turn: 1, reason: { kind } } }] } } }
+    current = pricedLedgerOver(store, {}, { rates: RATES, providerConcurrency: { [ROUTE.provider]: 1 },
+      callCompletion: steps => controller.readCompletedModelRequests(api, steps) })
+    await current.recoverCalls()
+    assert.equal(store.read(r => r.get('SELECT state FROM model_request_call WHERE request_key = ?', lost.requestKey)).state, 'unknown')
+    current.register('s-2', 'attempt-1')
+    await current.preStep({ sessionId: 's-2', turn: 2, step: 0, route: ROUTE }, () => known(10))
+    const waiting = current.calls.queue({ requestKey: 's-2:2:0', route: ROUTE })
+    const pending = current.calls.acquire(waiting)
+    pending.catch(() => {})
+    assert.equal(current.calls.diagnostics().providers[0].queued, 1)
+    kind = 'completed'
+    await current.recoverCalls()
+    const recovered = store.read(r => r.get('SELECT * FROM model_request_call WHERE request_key = ?', lost.requestKey))
+    assert.equal(recovered.state, 'closed')
+    assert.equal(recovered.outcome, 'recovered-complete')
+    assert.equal(recovered.closed_at, null)
+    assert.equal(recovered.wall_time_ms, null, 'completion proof does not invent an end timestamp')
+    await pending
+    assert.equal(current.calls.diagnostics().providers[0].active, 1)
+    const charge = current.budgetProjection([{ workspaceId: 'W-1', taskId: 'task-1' }]).tasks.get(JSON.stringify(['W-1', 'task-1']))
+    assert.deepEqual(charge.tokens, known(20))
+    assert.deepEqual(charge.cost, known(60))
+    current.calls.close(waiting)
+    old.shutdown()
+  } finally { current?.shutdown(); store.close() }
+})
+
+test('stream boundary holds provider capacity through iterator cancellation and accounts concurrent subagents', async () => {
+  const store = await openBook('dispatch-subagents')
+  let release
+  try {
+    insertAttempt(store, 'attempt-1')
+    let now = 100
+    const clock = { now: () => now }
+    const ledger = pricedLedgerOver(store, { maxTokensPerTask: 1000 }, { rates: RATES, providerConcurrency: { [ROUTE.provider]: 1 } }, clock)
+    ledger.register('parent', 'attempt-1')
+    const sessions = new Map(['one', 'two'].map(id => [id, { header: { id, origin: 'subagent', parentSession: 'parent' } }]))
+    const host = recordingHost()
+    controller.mountModelRequestGuard(host, ledger, { estimate: () => known(100), sessionById: id => sessions.get(id) })
+    for (const id of sessions.keys()) {
+      assert.equal((await host.listeners.get('agent/pre-step')({ agent: { session: sessions.get(id), options: ROUTE }, turn: 1, step: 0 }, async () => ({ kind: 'enter' }))).kind, 'enter')
+    }
+    const held = new Promise(resolve => { release = resolve })
+    let dispatched = 0
+    const abort = new AbortController()
+    const stream = host.listeners.get('llm/stream')
+    const first = stream({ sessionId: 'one', ...ROUTE, signal: abort.signal }, async function* () { dispatched++; yield 'started'; await held; yield 'ended' })[Symbol.asyncIterator]()
+    assert.equal((await first.next()).value, 'started')
+    const second = stream({ sessionId: 'two', ...ROUTE }, async function* () { dispatched++; yield 'second' })[Symbol.asyncIterator]()
+    const waiting = second.next()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    abort.abort()
+    assert.equal(dispatched, 1, 'abort alone cannot release an iterator still running')
+    now = 130
+    release()
+    assert.equal((await first.next()).value, 'ended')
+    now = 170
+    await first.next()
+    assert.equal((await waiting).value, 'second')
+    now = 200
+    await second.next()
+    const calls = store.read(r => r.all('SELECT * FROM model_request_call ORDER BY call_id'))
+    assert.deepEqual(calls.map(call => call.wall_time_ms), [70, 30])
+    assert.equal(calls[1].queue_wait_ms, 70)
+    assert.equal(Math.max(...calls.map(call => call.peak_concurrency)), 1)
+    host.listeners.get('session/event')(sessions.get('one'), { type: 'assistant/message', seq: 1, data: { turn: 1, step: 0, usage: { inputTokens: 2, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 } } })
+    const projection = store.transaction(tx => controller.readModelRequestBudgetProjection(tx, [{ workspaceId: 'W-1', taskId: 'task-1' }], now))
+    assert.deepEqual(projection.tasks.get(JSON.stringify(['W-1', 'task-1'])).tokens, known(103), 'completed call without usage retains its estimate')
+  } finally { release?.(); store.close() }
+})
+
+test('provider concurrency config validates exact positive safe integer caps without a default', () => {
+  assert.equal(controller.providerConcurrencyOf(), undefined)
+  assert.deepEqual({ ...controller.providerConcurrencyOf({ providerConcurrency: { provider: 2 } }) }, { provider: 2 })
+  for (const value of [null, [], { provider: 0 }, { provider: 1.5 }, { provider: Number.MAX_SAFE_INTEGER + 1 }, { '': 1 }]) {
+    assert.throws(() => controller.providerConcurrencyOf({ providerConcurrency: value }), TypeError)
+  }
+})
 
 test('the request book is an allocated migration, and the application lists it before the later T05/T08 books', () => {
   assert.throws(() => controller.createModelRequestMigration(0), TypeError)
@@ -140,9 +488,9 @@ test('the request book is an allocated migration, and the application lists it b
   assert.equal(migration.name, controller.MODEL_REQUEST_SCHEMA_NAME)
   let next = controller.MYWORK_DATABASE_MIGRATIONS.at(-1).version
   const schema = controller.myworkDatabaseMigrations({ allocate: () => (next += 1) })
-  assert.deepEqual(schema.slice(-9).map(migration => migration.name), [
+  assert.deepEqual(schema.slice(-11).map(migration => migration.name), [
     'model-request', 'model-request-events', 'review-run', 'review-run-escalation',
-    'attempt-wait-record', 'task-stop-intent', 'integration-cancelled', 'decision-delivery', 'model-request-pricing',
+    'attempt-wait-record', 'task-stop-intent', 'integration-cancelled', 'decision-delivery', 'model-request-pricing', 'model-request-accounting', 'model-request-call',
   ])
   assert.throws(() => controller.createModelRequestEventsMigration(-1), TypeError)
   assert.throws(() => controller.createModelRequestPricingMigration(-1), TypeError)
@@ -181,12 +529,12 @@ test('a step reserves its estimate, a repeat reserves nothing, and usage replace
     assert.equal(refused.decision.refusal.reason, 'limit-exceeded')
     assert.equal(refused.decision.refusal.limit, 'maxTokensPerTask')
 
-    assert.equal(ledger.settle({ sessionId: 's-1', turn: 1, step: 0 }, { inputTokens: 150, outputTokens: 50, cacheReadTokens: 100 }), 'settled')
-    assert.equal(ledger.settle({ sessionId: 's-1', turn: 1, step: 0 }, { inputTokens: 900, outputTokens: 900 }), 'duplicate',
+    assert.equal(ledger.settle({ sessionId: 's-1', turn: 1, step: 0 }, { inputTokens: 150, outputTokens: 50, cacheReadTokens: 100, cacheWriteTokens: 0 }), 'settled')
+    assert.equal(ledger.settle({ sessionId: 's-1', turn: 1, step: 0 }, { inputTokens: 900, outputTokens: 900, cacheReadTokens: 0, cacheWriteTokens: 0 }), 'duplicate',
       'without an event position a second report of the step is not known to be new')
-    assert.equal(ledger.settle({ sessionId: 's-1', turn: 9, step: 0 }, { inputTokens: 1, outputTokens: 1 }), 'not-guarded')
+    assert.equal(ledger.settle({ sessionId: 's-1', turn: 9, step: 0 }, { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }), 'not-guarded')
     assert.equal((await ledger.preStep({ sessionId: 's-1', turn: 1, step: 1 }, () => known(600))).kind, 'enter',
-      'the reported 200 tokens replaced the 600 reserved')
+      'the reported 300 tokens replaced the 600 reserved')
     assert.deepEqual(rows(store).map(row => [row.request_key, row.state, row.reserved_tokens, row.input_tokens, row.output_tokens]), [
       ['s-1:1:0', 'settled', 600, 150, 50],
       ['s-1:1:1', 'reserved', 600, null, null],
@@ -213,11 +561,11 @@ test('an unknown estimate is charged as unknown, never as zero', async () => {
     assert.equal(refused.decision.refusal.reason, 'limit-unverifiable', 'an earlier unmeasured step makes the total unknown')
 
     // A usage report makes the step known again; a report without usage does not.
-    open.settle({ sessionId: 's-1', turn: 1, step: 0 }, { inputTokens: 5, outputTokens: 5 })
+    open.settle({ sessionId: 's-1', turn: 1, step: 0 }, { inputTokens: 5, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 })
     open.settle({ sessionId: 's-1', turn: 1, step: 1 }, undefined)
     assert.equal((await limited.preStep({ sessionId: 's-1', turn: 1, step: 2 }, () => known(1))).decision.refusal.reason,
       'limit-unverifiable')
-    open.settle({ sessionId: 's-1', turn: 1, step: 1 }, { inputTokens: 5, outputTokens: 5 })
+    open.settle({ sessionId: 's-1', turn: 1, step: 1 }, { inputTokens: 5, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 })
     assert.equal(rows(store)[1].state, 'settled', 'a settled row is not settled again')
     const fresh = await openBook('unknown-settled')
     try {
@@ -225,7 +573,7 @@ test('an unknown estimate is charged as unknown, never as zero', async () => {
       const ledger = ledgerOver(fresh, { maxTokensPerTask: 100 })
       ledger.register('s-1', 'attempt-1')
       await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0 }, () => unknown)
-      ledger.settle({ sessionId: 's-1', turn: 1, step: 0 }, { inputTokens: 40, outputTokens: 40 })
+      ledger.settle({ sessionId: 's-1', turn: 1, step: 0 }, { inputTokens: 40, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0 })
       assert.equal((await ledger.preStep({ sessionId: 's-1', turn: 1, step: 1 }, () => known(20))).kind, 'enter',
         'the reported usage replaced the unknown reservation')
     } finally {
@@ -245,7 +593,7 @@ test('a retried provider call is charged at the step estimate', async () => {
     await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0 }, () => known(300))
     assert.equal(ledger.retried({ sessionId: 's-1', turn: 1, step: 0 }), 'retry-counted')
     assert.equal(ledger.retried({ sessionId: 's-1', turn: 1, step: 0 }), 'retry-counted')
-    ledger.settle({ sessionId: 's-1', turn: 1, step: 0 }, { inputTokens: 50, outputTokens: 50 })
+    ledger.settle({ sessionId: 's-1', turn: 1, step: 0 }, { inputTokens: 50, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 })
     // 100 reported + 2 × 300 for the calls that reported nothing = 700; 400 more passes the ceiling.
     const refused = await ledger.preStep({ sessionId: 's-1', turn: 1, step: 1 }, () => known(301))
     assert.equal(refused.kind, 'reject')
@@ -372,7 +720,7 @@ test('the host mount charges only a step the waterfall enters and answers DSH\'s
     const entered = { kind: 'enter', messages: [] }
     assert.equal(await preStep(payload(1, 0), async () => entered), entered)
     sessionEvent(session, { type: 'assistant/attempt', data: { turn: 1, step: 0, stream: [] } })
-    sessionEvent(session, { type: 'assistant/message', data: { turn: 1, step: 0, usage: { inputTokens: 10, outputTokens: 10 } } })
+    sessionEvent(session, { type: 'assistant/message', data: { turn: 1, step: 0, usage: { inputTokens: 10, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 } } })
     sessionEvent(session, { type: 'tool/call', data: { turn: 1, step: 0 } })
     assert.deepEqual(rows(store).map(row => [row.state, row.retried_calls, row.input_tokens]), [['settled', 1, 10]])
 
@@ -395,9 +743,9 @@ test('the mount prices a settlement on its request/context route, and only that 
   try {
     insertAttempt(store, 'attempt-1')
     const routes = {
-      'a/one': { provider: 'a', model: 'one', inputPerToken: 2, outputPerToken: 3 },
-      'b/two': { provider: 'b', model: 'two', inputPerToken: 10, outputPerToken: 10 },
-      'x/y': { provider: 'x', model: 'y', inputPerToken: 100, outputPerToken: 100 },
+      'a/one': { provider: 'a', model: 'one', inputPerToken: 2, outputPerToken: 3, cacheReadPerToken: 0, cacheWritePerToken: 0 },
+      'b/two': { provider: 'b', model: 'two', inputPerToken: 10, outputPerToken: 10, cacheReadPerToken: 0, cacheWritePerToken: 0 },
+      'x/y': { provider: 'x', model: 'y', inputPerToken: 100, outputPerToken: 100, cacheReadPerToken: 0, cacheWritePerToken: 0 },
     }
     const ledger = pricedLedgerOver(store, {}, { rates: routes })
     ledger.register('s-1', 'attempt-1')
@@ -423,7 +771,7 @@ test('the mount prices a settlement on its request/context route, and only that 
     // provider/model fields — the second must not be read as a route statement.
     sessionEvent(session, { type: 'request/context', data: { provider: 'b', model: 'two' } })
     sessionEvent(session, { type: 'tool/call', data: { turn: 1, step: 0, provider: 'x', model: 'y' } })
-    sessionEvent(session, { type: 'assistant/message', data: { turn: 1, step: 0, usage: { inputTokens: 100, outputTokens: 50 } } })
+    sessionEvent(session, { type: 'assistant/message', data: { turn: 1, step: 0, usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 } } })
     let charged = chargeRows(store)
     assert.equal(charged[0].route, 'b/two', 'the row names the request/context route, not the foreign event')
     assert.equal(charged[0].cost, 1_500, '100 × 10 + 50 × 10 on b/two; the foreign route would make it 15 000')
@@ -431,7 +779,7 @@ test('the mount prices a settlement on its request/context route, and only that 
     // A later step of the same session settles on the tracked route too: the foreign
     // event did not overwrite what `request/context` said.
     assert.equal(await preStep(payload(1, 1), async () => entered), entered)
-    sessionEvent(session, { type: 'assistant/message', data: { turn: 1, step: 1, usage: { inputTokens: 10, outputTokens: 10 } } })
+    sessionEvent(session, { type: 'assistant/message', data: { turn: 1, step: 1, usage: { inputTokens: 10, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 } } })
     charged = chargeRows(store)
     assert.equal(charged[1].route, 'b/two')
     assert.equal(charged[1].cost, 200, '10 × 10 + 10 × 10 on b/two; x/y would make it 2 000')
@@ -522,10 +870,10 @@ test('a report is applied once per event position, and a later call of the same 
     const at = seq => ({ sessionId: 's-1', turn: 1, step: 0, seq })
     assert.equal(ledger.retried(at(10)), 'retry-counted')
     assert.equal(ledger.retried(at(10)), 'duplicate', 'the same retry event delivered twice counts once')
-    assert.equal(ledger.settle(at(11), { inputTokens: 60, outputTokens: 40 }), 'settled')
-    assert.equal(ledger.settle(at(11), { inputTokens: 60, outputTokens: 40 }), 'duplicate')
+    assert.equal(ledger.settle(at(11), { inputTokens: 60, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0 }), 'settled')
+    assert.equal(ledger.settle(at(11), { inputTokens: 60, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0 }), 'duplicate')
     assert.equal(ledger.retried(at(9)), 'duplicate', 'an older event is not applied after a newer one')
-    assert.equal(ledger.settle(at(12), { inputTokens: 500, outputTokens: 0 }), 'settled', 'a later call of the step')
+    assert.equal(ledger.settle(at(12), { inputTokens: 500, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }), 'settled', 'a later call of the step')
     const [row] = rows(store)
     assert.deepEqual([row.input_tokens, row.output_tokens, row.retried_calls], [560, 40, 1])
     // 600 reported + 300 for the retried call = 900; 101 more passes 1 000.
@@ -543,7 +891,7 @@ test('a usage report with one count missing leaves the step unknown, not charged
     const ledger = ledgerOver(store, { maxTokensPerTask: 1_000 })
     ledger.register('s-1', 'attempt-1')
     await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0 }, () => known(100))
-    ledger.settle({ sessionId: 's-1', turn: 1, step: 0, seq: 5 }, { inputTokens: 5_000 })
+    ledger.settle({ sessionId: 's-1', turn: 1, step: 0, seq: 5 }, { inputTokens: 5_000, cacheReadTokens: 0, cacheWriteTokens: 0 })
     const refused = await ledger.preStep({ sessionId: 's-1', turn: 1, step: 1 }, () => known(1))
     assert.equal(refused.decision.refusal.reason, 'limit-unverifiable', 'the known 5 000 is not replaced by the 100 reserved')
   } finally {
@@ -724,7 +1072,7 @@ test('a priced route reserves an upper-bound cost, and the reported split replac
     assert.equal(row.route, 'opencode-go/deepseek-v4.1-flash')
 
     assert.equal(
-      ledger.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 100, outputTokens: 50 }),
+      ledger.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 }),
       'settled',
     )
     ;[row] = chargeRows(store)
@@ -762,7 +1110,7 @@ test('a route without a rate is unknown cost, and a declared money limit refuses
     const open = pricedLedgerOver(store, {})
     assert.equal((await open.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(10))).kind, 'enter')
     assert.equal(
-      open.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 5, outputTokens: 5 }),
+      open.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 5, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 }),
       'settled',
     )
     const [row] = chargeRows(store)
@@ -787,7 +1135,7 @@ test('a route without a rate is unknown cost, and a declared money limit refuses
   const tableStore = await openBook('unpriced-table')
   try {
     insertAttempt(tableStore, 'attempt-1')
-    const table = { 'a/one': { provider: 'a', model: 'one', inputPerToken: 1, outputPerToken: 1 } }
+    const table = { 'a/one': { provider: 'a', model: 'one', inputPerToken: 1, outputPerToken: 1, cacheReadPerToken: 0, cacheWritePerToken: 0 } }
     const limited = pricedLedgerOver(tableStore, { maxCostPerTask: 100 }, { rates: table })
     limited.register('s-1', 'attempt-1')
     const refused = await limited.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(10))
@@ -798,7 +1146,7 @@ test('a route without a rate is unknown cost, and a declared money limit refuses
     const open = pricedLedgerOver(tableStore, {}, { rates: table })
     assert.equal((await open.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(10))).kind, 'enter')
     assert.equal(
-      open.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 5, outputTokens: 5 }),
+      open.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 5, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 }),
       'settled',
     )
     const [row] = chargeRows(tableStore)
@@ -817,12 +1165,12 @@ test('a replayed usage report prices the row once, and a later call of the step 
     ledger.register('s-1', 'attempt-1')
     const at = seq => ({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq })
     await ledger.preStep(at(undefined), () => known(100))
-    assert.equal(ledger.settle(at(10), { inputTokens: 100, outputTokens: 50 }), 'settled')
-    assert.equal(ledger.settle(at(10), { inputTokens: 100, outputTokens: 50 }), 'duplicate')
+    assert.equal(ledger.settle(at(10), { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 }), 'settled')
+    assert.equal(ledger.settle(at(10), { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 }), 'duplicate')
     let [row] = chargeRows(store)
     assert.equal(row.cost, 350, 'a replayed report is not priced twice')
     assert.equal(row.input_tokens, 100)
-    assert.equal(ledger.settle(at(11), { inputTokens: 10, outputTokens: 0 }), 'settled')
+    assert.equal(ledger.settle(at(11), { inputTokens: 10, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }), 'settled')
     ;[row] = chargeRows(store)
     assert.equal(row.input_tokens, 110)
     assert.equal(row.cost, 370, '110 × 2 + 50 × 3: the priced total follows the stored totals')
@@ -839,17 +1187,17 @@ test('a later report is priced as its own delta: a rate change cannot reprice to
     first.register('s-1', 'attempt-1')
     await first.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(100))
     assert.equal(
-      first.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 10 }, { inputTokens: 100, outputTokens: 50 }),
+      first.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 10 }, { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 }),
       'settled',
     )
     assert.equal(chargeRows(store)[0].cost, 350)
 
     // The deployment changes its price for the same route before a second call of
     // the step reports. Only the second call's tokens may take the new rate.
-    const dearer = { 'opencode-go/deepseek-v4.1-flash': { ...RATE, inputPerToken: 10, outputPerToken: 10 } }
+    const dearer = { 'opencode-go/deepseek-v4.1-flash': { ...RATE, inputPerToken: 10, outputPerToken: 10, cacheReadPerToken: 0, cacheWritePerToken: 0 } }
     const second = pricedLedgerOver(store, {}, { rates: dearer })
     assert.equal(
-      second.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 11 }, { inputTokens: 10, outputTokens: 0 }),
+      second.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 11 }, { inputTokens: 10, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }),
       'settled',
     )
     const [row] = chargeRows(store)
@@ -868,8 +1216,8 @@ test('a settle route different from the admission route is priced on its own rep
   try {
     insertAttempt(store, 'attempt-1')
     const routes = {
-      'a/one': { provider: 'a', model: 'one', inputPerToken: 2, outputPerToken: 3 },
-      'b/two': { provider: 'b', model: 'two', inputPerToken: 10, outputPerToken: 10 },
+      'a/one': { provider: 'a', model: 'one', inputPerToken: 2, outputPerToken: 3, cacheReadPerToken: 0, cacheWritePerToken: 0 },
+      'b/two': { provider: 'b', model: 'two', inputPerToken: 10, outputPerToken: 10, cacheReadPerToken: 0, cacheWritePerToken: 0 },
     }
     const admissionRoute = { provider: 'a', model: 'one' }
     const actualRoute = { provider: 'b', model: 'two' }
@@ -879,7 +1227,7 @@ test('a settle route different from the admission route is priced on its own rep
     // on b/two, as its durable `request/context` says.
     await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0, route: admissionRoute }, () => known(100))
     assert.equal(
-      ledger.settle({ sessionId: 's-1', turn: 1, step: 0, route: actualRoute, seq: 10 }, { inputTokens: 100, outputTokens: 50 }),
+      ledger.settle({ sessionId: 's-1', turn: 1, step: 0, route: actualRoute, seq: 10 }, { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 }),
       'settled',
     )
     let [row] = chargeRows(store)
@@ -889,7 +1237,7 @@ test('a settle route different from the admission route is priced on its own rep
     // A later report after a restart must not reprice the recorded 1 500 on a/one.
     const restarted = pricedLedgerOver(store, {}, { rates: routes })
     assert.equal(
-      restarted.settle({ sessionId: 's-1', turn: 1, step: 0, route: admissionRoute, seq: 11 }, { inputTokens: 5, outputTokens: 5 }),
+      restarted.settle({ sessionId: 's-1', turn: 1, step: 0, route: admissionRoute, seq: 11 }, { inputTokens: 5, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 }),
       'settled',
     )
     ;[row] = chargeRows(store)
@@ -908,7 +1256,7 @@ test('an unpriced settlement stays unknown when a later report could be priced: 
     unpriced.register('s-1', 'attempt-1')
     await unpriced.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(10))
     assert.equal(
-      unpriced.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 10 }, { inputTokens: 5, outputTokens: 5 }),
+      unpriced.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 10 }, { inputTokens: 5, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 }),
       'settled',
     )
     let [row] = chargeRows(store)
@@ -919,7 +1267,7 @@ test('an unpriced settlement stays unknown when a later report could be priced: 
     // delta could be priced, but the row's earlier tokens cannot be — the flag is sticky.
     const priced = pricedLedgerOver(store, { maxCostPerTask: 1_000 }, { rates: RATES })
     assert.equal(
-      priced.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 11 }, { inputTokens: 5, outputTokens: 5 }),
+      priced.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 11 }, { inputTokens: 5, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 }),
       'settled',
     )
     ;[row] = chargeRows(store)
@@ -948,7 +1296,7 @@ test('a row settled before this book priced anything stays unknown when a later 
     ))
     const priced = pricedLedgerOver(store, { maxCostPerTask: 1_000 }, { rates: RATES })
     assert.equal(
-      priced.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 11 }, { inputTokens: 5, outputTokens: 5 }),
+      priced.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 11 }, { inputTokens: 5, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 }),
       'settled',
     )
     const [row] = chargeRows(store)
@@ -969,7 +1317,7 @@ test('a settle without an in-memory route falls back to the route recorded on th
     first.register('s-1', 'attempt-1')
     await first.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(100))
     assert.equal(
-      first.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 10 }, { inputTokens: 100, outputTokens: 50 }),
+      first.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE, seq: 10 }, { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 }),
       'settled',
     )
     assert.equal(chargeRows(store)[0].cost, 350)
@@ -978,7 +1326,7 @@ test('a settle without an in-memory route falls back to the route recorded on th
     // reservation recorded on the row is the fallback, so the delta is still priced.
     const restarted = pricedLedgerOver(store, {}, { rates: RATES })
     assert.equal(
-      restarted.settle({ sessionId: 's-1', turn: 1, step: 0, seq: 11 }, { inputTokens: 10, outputTokens: 0 }),
+      restarted.settle({ sessionId: 's-1', turn: 1, step: 0, seq: 11 }, { inputTokens: 10, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }),
       'settled',
     )
     const [row] = chargeRows(store)
@@ -1007,7 +1355,7 @@ test('a declared provider retry envelope reserves every call before the first pr
 
     // The usage replaces the envelope; the one failed call stays charged at the estimate.
     assert.equal(
-      ledger.settle({ sessionId: 's-1', turn: 1, step: 0 }, { inputTokens: 30, outputTokens: 20 }),
+      ledger.settle({ sessionId: 's-1', turn: 1, step: 0 }, { inputTokens: 30, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 }),
       'settled',
     )
     assert.equal(ledger.retried({ sessionId: 's-1', turn: 1, step: 0 }), 'retry-counted')
@@ -1054,7 +1402,7 @@ test('the doctor reports the book, meter, usage, retries, sessions and rate cove
     priced.register('s-1', 'attempt-1')
     priced.register('s-2', 'attempt-2')
     await priced.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(10))
-    priced.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 5 })
+    priced.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 })
     priced.retried({ sessionId: 's-1', turn: 1, step: 0 })
     await priced.preStep({ sessionId: 's-2', turn: 1, step: 0 }, () => known(10))
     const unrated = pricedLedgerOver(store, {}, {})
@@ -1064,7 +1412,7 @@ test('the doctor reports the book, meter, usage, retries, sessions and rate cove
     const reports = priced.diagnostics()
     assert.deepEqual(reports.map(report => report.check), [
       'model-request.book', 'model-request.meter', 'model-request.usage',
-      'model-request.retries', 'model-request.sessions', 'model-request.rates',
+      'model-request.retries', 'model-request.sessions', 'model-request.rates', 'model-request.wall-time', 'model-request.provider-concurrency',
     ])
     for (const report of reports) {
       assert.equal(typeof report.check, 'string')
@@ -1190,7 +1538,7 @@ test('a settle projects the workspace-day ledger into the declared workspace, wh
     await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(100))
     assert.deepEqual(storedLedgers(store), [], 'a reservation alone is not projected: the plan projects after settle')
 
-    ledger.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 100, outputTokens: 50 })
+    ledger.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 })
     let [entry] = storedLedgers(store)
     assert.equal(storedLedgers(store).length, 1)
     assert.equal(entry.scope, 'workspace-day')
@@ -1248,12 +1596,12 @@ test('the projection is a pure derivation: a restart recomputes it from the rows
     const first = pricedLedgerOver(store, {}, { rates: RATES })
     first.register('s-1', 'attempt-1')
     await first.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(100))
-    first.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 100, outputTokens: 50 })
+    first.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 })
 
     // A new process reads the same rows; nothing of the first process is in memory.
     const restarted = pricedLedgerOver(store, {}, { rates: RATES })
     await restarted.preStep({ sessionId: 's-1', turn: 1, step: 1, route: ROUTE }, () => known(50))
-    restarted.settle({ sessionId: 's-1', turn: 1, step: 1, route: ROUTE }, { inputTokens: 10, outputTokens: 10 })
+    restarted.settle({ sessionId: 's-1', turn: 1, step: 1, route: ROUTE }, { inputTokens: 10, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 })
     const [entry] = storedLedgers(store)
     assert.deepEqual(entry.consumption.tokens, known(170), '150 from the first row + 20 from the second, never the old projection')
     assert.deepEqual(entry.consumption.cost, known(400), '350 + 50')
@@ -1278,7 +1626,7 @@ test('the projection replaces only its own workspace-day scope and never rewrite
     const ledger = pricedLedgerOver(store, {}, { rates: RATES })
     ledger.register('s-1', 'attempt-1')
     await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(100))
-    ledger.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 100, outputTokens: 50 })
+    ledger.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 })
     const ledgers = storedLedgers(store)
     assert.deepEqual(ledgers.map(entry => entry.scope).sort(), ['optimizer-day', 'workspace-day'])
     assert.deepEqual(ledgers.find(entry => entry.scope === 'optimizer-day'), foreign, 'another scope is not lost')
@@ -1295,7 +1643,7 @@ test('the projection replaces only its own workspace-day scope and never rewrite
     ledger.register('s-1', 'attempt-1')
     await ledger.preStep({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, () => known(10))
     assert.equal(
-      ledger.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 1, outputTokens: 1 }),
+      ledger.settle({ sessionId: 's-1', turn: 1, step: 0, route: ROUTE }, { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }),
       'settled',
     )
     const row = unreadableStore.read(reader => reader.get('SELECT ledgers FROM team_workspace WHERE workspace_id = ?', 'W-1'))

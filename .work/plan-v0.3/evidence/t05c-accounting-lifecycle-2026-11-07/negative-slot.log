@@ -1,0 +1,26 @@
+✖ stream boundary refuses missing reservation and a more expensive actual route before provider dispatch (1118.6731ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1306.9784
+
+✖ failing tests:
+
+test at .tmp\t05c-negative-slot.test.mjs:256:1
+✖ stream boundary refuses missing reservation and a more expensive actual route before provider dispatch (1118.6731ms)
+  AssertionError [ERR_ASSERTION]: Missing expected rejection.
+      at async TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/.tmp/t05c-negative-slot.test.mjs:275:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: /dispatch budget refused/,
+    operator: 'rejects',
+    diff: 'simple'
+  }
+

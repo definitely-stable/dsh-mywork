@@ -1,0 +1,4 @@
+cache: expected regression failure, exit 1
+slot: expected regression failure, exit 1
+projection: expected regression failure, exit 1
+original bundles unchanged; core=e4560a98f272216baa52512d3415da1f8669e632a9568f0bce41d91c02d1d5a2; controller=eec9252e7b9b6cbea0d91b69a3454f5fefe18cd0afce7404b257b89d6975926f

@@ -23,8 +23,8 @@
  *   nobody took is unknown. The {@link MeasurementSource} on the charge keeps
  *   the difference visible: `usage` is what a provider reported, `estimated` is
  *   the meter's own heuristic, `none` is an empty surface.
- * - **A cost nobody can price is unknown.** `modelCallCost` prices an input and
- *   an output count separately, and only a `usage` baseline carries that split,
+ * - **A cost nobody can price is unknown.** `modelCallCost` prices uncached input,
+ *   cache read/write and output separately; only a `usage` baseline carries that split,
  *   so only a `usage` baseline produces a cost. Pricing an unsplit heuristic
  *   total at the input rate would charge a number the meter never measured, and
  *   in the fail-closed direction this repository uses such a charge must be

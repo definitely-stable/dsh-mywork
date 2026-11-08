@@ -64,6 +64,8 @@ async function openBook(name) {
       controller.MODEL_REQUEST_PRICING_ALLOCATION_KEY,
       controller.REVIEW_RUN_ALLOCATION_KEY,
       controller.REVIEW_RUN_ESCALATION_ALLOCATION_KEY,
+      controller.MODEL_REQUEST_ACCOUNTING_ALLOCATION_KEY,
+      controller.MODEL_REQUEST_CALL_ALLOCATION_KEY,
     ].map(key => allocator.allocate({ key }))
   } finally {
     registry.close()
@@ -79,6 +81,8 @@ async function openBook(name) {
         controller.createModelRequestPricingMigration(numbers[3]),
         controller.createReviewRunMigration(numbers[4]),
         controller.createReviewRunEscalationMigration(numbers[5]),
+        controller.createModelRequestAccountingMigration(numbers[6]),
+        controller.createModelRequestCallMigration(numbers[7]),
       ],
     ]),
   })
@@ -864,8 +868,8 @@ test('a reviewer session is charged to the reviewed task, counts its own steps, 
       `INSERT INTO model_session (session_id, attempt_id, task_id, workspace_id, registered_at) VALUES ('W', 'attempt-1', 'task-1', 'W-1', 0)`,
     ))
     store.transaction(tx => tx.run(
-      `INSERT INTO model_request (request_key, session_id, owner_session_id, attempt_id, task_id, workspace_id, turn, step, state, reserved_tokens, reserved_at)
-       VALUES ('W:1:0', 'W', 'W', 'attempt-1', 'task-1', 'W-1', 1, 0, 'reserved', 900, 0)`,
+      `INSERT INTO model_request (request_key, session_id, owner_session_id, attempt_id, task_id, workspace_id, turn, step, state, reserved_tokens, reserved_at, charge_semantics)
+       VALUES ('W:1:0', 'W', 'W', 'attempt-1', 'task-1', 'W-1', 1, 0, 'reserved', 900, 0, 1)`,
     ))
     assert.equal((await ledger.preStep({ sessionId: 'S-1', turn: 1, step: 0 }, known(50))).kind, 'enter')
     const over = await ledger.preStep({ sessionId: 'S-1', turn: 1, step: 1 }, known(100))

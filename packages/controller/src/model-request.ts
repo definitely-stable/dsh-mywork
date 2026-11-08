@@ -4,8 +4,8 @@
  * The admission gate decided once per attempt; a session then made as many
  * model calls as it liked, and the token meter could only say afterwards how
  * many it had made. This module closes the gap at the one place DSH lets a
- * plugin stop a call before the provider sees it — the `agent/pre-step`
- * waterfall — and records what each call actually cost from the
+ * plugin reserve a step — the `agent/pre-step` waterfall — and revalidates
+ * the actual dispatch at `llm/stream`. Usage is recorded from the
  * `assistant/message` event that carries the provider's usage.
  *
  * Five facts about the shape are deliberate:
@@ -54,7 +54,8 @@
  *   request rows and written into the declared workspace's `ledgers` column in
  *   the same transaction, where the existing §30 scheduler gate reads it. It is
  *   derived, so a restart can neither double nor lose it, and it never moves
- *   the declaration revision. Task-scope projection is out of this slice.
+ *   the declaration revision. Scheduler task and current-day budgets are also
+ *   derived from the request book before claiming worker or review work.
  * - **The doctor reads and never writes.** {@link ModelRequestLedger.diagnostics}
  *   reports the book's state, the meter's availability, unknown usage, retries,
  *   tracked sessions and rate coverage in the canonical `DiagnosticReport`
@@ -92,6 +93,7 @@ import type { Migration, MigrationContext, MyWorkStore, MyWorkTransaction, SqlRe
 import { REVIEW_RUN_ID_PREFIX, REVIEW_RUN_LIVE_STATES, REVIEW_RUN_TABLE } from './review-run.ts'
 import { workspaceFromRow } from './team-state.ts'
 import { TEAM_WORKSPACE_FIELDS, TEAM_WORKSPACE_TABLE } from './team-state-schema.ts'
+import { createModelRequestCalls, type ModelRequestCallIdentity, type ModelRequestCalls, type ModelRequestCallRecoveryProof } from './model-request-call.ts'
 
 /** Journal name of the migration that creates the request tables. */
 export const MODEL_REQUEST_SCHEMA_NAME = 'model-request'
@@ -243,6 +245,19 @@ export function createModelRequestPricingMigration(version: number): Migration {
   })
 }
 
+export const MODEL_REQUEST_ACCOUNTING_SCHEMA_NAME = 'model-request-accounting'
+export const MODEL_REQUEST_ACCOUNTING_ALLOCATION_KEY = 'model-request-accounting'
+
+/** Preserve legacy evidence; only newly reserved rows assert cache-aware completeness. */
+export function createModelRequestAccountingMigration(version: number): Migration {
+  if (!Number.isSafeInteger(version) || version < 1) throw new TypeError('model-request-accounting requires a positive allocated version')
+  return Object.freeze({ version, name: MODEL_REQUEST_ACCOUNTING_SCHEMA_NAME, up(context: MigrationContext): void {
+    context.exec(`ALTER TABLE model_request ADD COLUMN charge_semantics INTEGER NOT NULL DEFAULT 0 CHECK (charge_semantics IN (0, 1));
+ALTER TABLE model_request ADD COLUMN total_tokens INTEGER CHECK (total_tokens IS NULL OR total_tokens >= 0);
+ALTER TABLE model_request ADD COLUMN usage_reports INTEGER NOT NULL DEFAULT 0 CHECK (usage_reports >= 0);`)
+  } })
+}
+
 /** One step DSH proposes or settles, as its events name it. */
 export interface ModelRequestStep {
   /** Session that makes the request. */
@@ -282,6 +297,10 @@ export type ModelUsageSettlement = 'settled' | 'duplicate' | 'retry-counted' | '
 
 /** Everything the ledger reads. */
 export interface ModelRequestLedgerDeps {
+  readonly providerConcurrency?: Readonly<Record<string, number>>
+  /** Production resolves the controller's durable leadership lease on every dispatch. */
+  readonly canDispatch?: () => boolean
+  readonly callCompletion?: (steps: readonly ModelRequestStep[]) => Promise<ReadonlySet<string>>
   /** The open controller store; absent while this controller does not lead. */
   readonly store: () => MyWorkStore | undefined
   /**
@@ -321,6 +340,15 @@ export type ModelRequestEstimate = () => BudgetAmount | Promise<BudgetAmount>
 
 /** The guard and its durable book. */
 export interface ModelRequestLedger {
+  readonly calls: ModelRequestCalls
+  budgetProjection(
+    targets: readonly { readonly workspaceId: string; readonly taskId: string }[],
+    workspaceIds?: readonly string[],
+  ): ReturnType<typeof readModelRequestBudgetProjection>
+  /** Guard stream calls even when no process-local step correlation survived. */
+  guarded(step: ModelRequestStep): boolean
+  recoverCalls(proof?: ModelRequestCallRecoveryProof): Promise<void>
+  shutdown(): void
   /**
    * Record that a session runs one MyWork attempt. Called before the session's
    * prompt is admitted, so its first step is already guarded. Idempotent for the
@@ -365,7 +393,29 @@ const DAY_MS = 86_400_000
 
 /** The columns every charge is computed from. */
 const CHARGE_COLUMNS = 'request_key, attempt_id, state, reserved_tokens, retried_calls, input_tokens, output_tokens,'
-  + ' usage_unknown, retry_envelope, reserved_cost, cost, cost_unknown, route'
+  + ' usage_unknown, retry_envelope, reserved_cost, cost, cost_unknown, route, charge_semantics, total_tokens, usage_reports,'
+  + ' (SELECT COUNT(*) FROM model_request_call c WHERE c.request_key = model_request.request_key) AS call_count,'
+  + " (SELECT COUNT(*) FROM model_request_call c WHERE c.request_key = model_request.request_key AND c.state IN ('queued', 'active', 'unknown')) AS open_calls,"
+  + " (SELECT COUNT(*) FROM model_request_call c WHERE c.request_key = model_request.request_key AND (c.state <> 'closed' OR c.outcome <> 'not-dispatched')) AS charged_calls"
+
+function unusedReservation(row: SqlRow): boolean {
+  return Number(row['call_count']) > 0 && row['charged_calls'] === 0 && (countOf(row['usage_reports']) ?? 0) === 0
+    && (countOf(row['retried_calls']) ?? 0) === 0
+}
+
+function unreportedCalls(row: SqlRow): number {
+  return Math.max(countOf(row['retried_calls']) ?? 0, (countOf(row['charged_calls']) ?? 0) - (countOf(row['usage_reports']) ?? 0))
+}
+
+function reservedCallsOf(row: SqlRow): number {
+  const calls = countOf(row['charged_calls']) ?? 0
+  const cancelled = Number(row['call_count']) > calls && row['open_calls'] === 0
+  return Math.max(1 + (countOf(row['retry_envelope']) ?? 0), (countOf(row['retried_calls']) ?? 0) + (cancelled ? 0 : 1), calls)
+}
+
+function tokenAmount(value: number): BudgetAmount {
+  return Number.isSafeInteger(value) && value >= 0 ? knownAmount(value) : unknownAmount('token charge overflow or invalid token estimate')
+}
 
 /** A non-negative integer column, or `undefined` for `NULL` or garbage. */
 function countOf(value: unknown): number | undefined {
@@ -400,24 +450,25 @@ function flagOf(value: unknown): boolean {
  */
 function tokenChargeOf(row: SqlRow): BudgetAmount {
   const key = String(row['request_key'])
+  if (row['charge_semantics'] !== 1) return unknownAmount(`request "${key}" has legacy token accounting of unproven completeness`)
+  if (unusedReservation(row)) return knownAmount(0)
   if (flagOf(row['usage_unknown'])) {
-    return unknownAmount(`request "${key}" reported a usage without both token counts`)
+    return unknownAmount(`request "${key}" reported a usage without a valid aggregate token count`)
   }
   const reserved = countOf(row['reserved_tokens'])
-  const retries = countOf(row['retried_calls']) ?? 0
-  const envelope = countOf(row['retry_envelope']) ?? 0
+  const retries = unreportedCalls(row)
   const perCall = (times: number): BudgetAmount => {
     if (times === 0) return knownAmount(0)
     return reserved === undefined
       ? unknownAmount(`request "${key}" was reserved without a token estimate`)
-      : knownAmount(reserved * times)
+      : tokenAmount(reserved * times)
   }
-  const input = countOf(row['input_tokens'])
-  const output = countOf(row['output_tokens'])
-  if (row['state'] === 'settled' && input !== undefined && output !== undefined) {
-    return addAmounts(knownAmount(input + output), perCall(retries))
+  const total = countOf(row['total_tokens'])
+  if (row['state'] === 'settled' && total !== undefined) {
+    const charge = addAmounts(knownAmount(total), perCall(retries))
+    return charge.kind === 'known' ? tokenAmount(charge.value) : charge
   }
-  return perCall(Math.max(1 + envelope, 1 + retries))
+  return perCall(reservedCallsOf(row))
 }
 
 /**
@@ -444,24 +495,22 @@ function unpricedReasonOf(row: SqlRow): string {
  */
 function costChargeOf(row: SqlRow): BudgetAmount {
   const key = String(row['request_key'])
-  if (flagOf(row['usage_unknown'])) {
-    return unknownAmount(`request "${key}" reported a usage without both token counts, so it cannot be priced`)
-  }
-  const retries = countOf(row['retried_calls']) ?? 0
-  const envelope = countOf(row['retry_envelope']) ?? 0
+  if (row['charge_semantics'] !== 1) return unknownAmount(`request "${key}" has legacy pricing of unproven completeness`)
+  if (unusedReservation(row)) return knownAmount(0)
+  const retries = unreportedCalls(row)
   const reservedCost = numberOf(row['reserved_cost'])
   const perCall = (times: number): BudgetAmount => {
     if (times === 0) return knownAmount(0)
     return reservedCost === undefined
       ? unknownAmount(`request "${key}" was reserved without a cost, so each retried call cannot be priced`)
-      : knownAmount(reservedCost * times)
+      : Number.isFinite(reservedCost * times) ? knownAmount(reservedCost * times) : unknownAmount('reservation cost overflow')
   }
   if (row['state'] === 'settled') {
     const cost = numberOf(row['cost'])
     if (!flagOf(row['cost_unknown']) && cost !== undefined) return addAmounts(knownAmount(cost), perCall(retries))
     return unknownAmount(unpricedReasonOf(row))
   }
-  return perCall(Math.max(1 + envelope, 1 + retries))
+  return perCall(reservedCallsOf(row))
 }
 
 /** One route a persisted row names, or `undefined` when it names none. */
@@ -499,19 +548,22 @@ function rateOf(rates: ModelRateTable | undefined, route: ModelRoute | undefined
 /**
  * The conservative per-call cost bound of a step estimate.
  *
- * The estimate is a single total with no input/output split, and the two rates of
- * a route usually differ, so the bound is the estimate priced at the **higher**
- * of the two rates. It is an upper bound of a published price, never a price
+ * The estimate is a single total with no input/output split, and the four bucket rates of
+ * a route can differ, so the bound uses their maximum. A missing rate leaves
+ * that bound unknown. It is an upper bound of a published price, never a price
  * invented for the admission: the real split arrives with the usage report and
  * replaces it at settle.
  */
 function costBoundOf(tokens: number, route: ModelRoute | undefined, rates: ModelRateTable | undefined): BudgetAmount {
+  if (tokens === 0) return knownAmount(0)
   if (route === undefined) {
     return unknownAmount('the route of the step is unknown, so its cost cannot be bounded')
   }
   const rate = rateOf(rates, route)
   if (rate === undefined) return unknownAmount(`no rate is configured for route "${route.provider}/${route.model}"`)
-  return knownAmount(tokens * Math.max(rate.inputPerToken, rate.outputPerToken))
+  if (rate.cacheReadPerToken === undefined || rate.cacheWritePerToken === undefined) return unknownAmount('cache rates are missing, so the cost cannot be bounded')
+  const bound = tokens * Math.max(rate.inputPerToken, rate.outputPerToken, rate.cacheReadPerToken, rate.cacheWritePerToken)
+  return Number.isFinite(bound) ? knownAmount(bound) : unknownAmount('reservation cost overflow')
 }
 
 /**
@@ -523,15 +575,14 @@ function costBoundOf(tokens: number, route: ModelRoute | undefined, rates: Model
  * moves again.
  */
 function priceTokens(
-  input: number,
-  output: number,
+  tokens: ReturnType<typeof readCallTokens>,
   route: ModelRoute | undefined,
   rates: ModelRateTable | undefined,
 ): BudgetAmount {
+  if ([tokens.input, tokens.output, tokens.cacheRead, tokens.cacheWrite].every(amount => amount.kind === 'known' && amount.value === 0)) return knownAmount(0)
   if (route === undefined) return unknownAmount('the request has no recorded route, so it cannot be priced')
   const rate = rateOf(rates, route)
-  if (rate === undefined) return unknownAmount(`no rate is configured for route "${route.provider}/${route.model}"`)
-  return modelCallCost(route, rate, { input: knownAmount(input), output: knownAmount(output) })
+  return modelCallCost(route, rate, tokens)
 }
 
 /**
@@ -552,7 +603,7 @@ function ledgerOf(scope: BudgetLedger['scope'], rows: readonly SqlRow[], attempt
   }
   return Object.freeze({
     scope,
-    consumption: Object.freeze({ ...EMPTY_BUDGET_CONSUMPTION, tokens, cost, steps }),
+    consumption: Object.freeze({ ...EMPTY_BUDGET_CONSUMPTION, tokens: tokens.kind === 'known' ? tokenAmount(tokens.value) : tokens, cost, steps }),
   })
 }
 
@@ -564,7 +615,37 @@ function projectionConsumptionOf(rows: readonly SqlRow[]): BudgetConsumption {
     tokens = addAmounts(tokens, tokenChargeOf(row))
     cost = addAmounts(cost, costChargeOf(row))
   }
-  return Object.freeze({ ...EMPTY_BUDGET_CONSUMPTION, tokens, cost })
+  return Object.freeze({ ...EMPTY_BUDGET_CONSUMPTION, tokens: tokens.kind === 'known' ? tokenAmount(tokens.value) : tokens, cost })
+}
+
+/** A batch projection of the spending authority; callers choose the transaction/snapshot. */
+export function readModelRequestBudgetProjection(
+  reader: SqlReader,
+  targets: readonly { readonly workspaceId: string; readonly taskId: string }[],
+  now: number,
+  workspaceIds: readonly string[] = targets.map(target => target.workspaceId),
+): { readonly tasks: ReadonlyMap<string, BudgetConsumption>; readonly workspaceDays: ReadonlyMap<string, BudgetConsumption> } {
+  if (!Number.isSafeInteger(now) || now < 0) throw new TypeError('budget projection needs a valid clock reading')
+  const tasks = new Map<string, BudgetConsumption>()
+  const workspaceDays = new Map<string, BudgetConsumption>()
+  const ids = new Set([...workspaceIds, ...targets.map(target => target.workspaceId)])
+  const dayStart = Math.floor(now / DAY_MS) * DAY_MS
+  const rows = reader.all(`SELECT ${CHARGE_COLUMNS}, workspace_id, task_id, reserved_at FROM ${MODEL_REQUEST_TABLE}`)
+  const taskRows = new Map<string, SqlRow[]>()
+  const dayRows = new Map<string, SqlRow[]>()
+  for (const target of targets) taskRows.set(JSON.stringify([target.workspaceId, target.taskId]), [])
+  for (const row of rows) {
+    const workspaceId = String(row['workspace_id'])
+    taskRows.get(JSON.stringify([workspaceId, String(row['task_id'])]))?.push(row)
+    if (ids.has(workspaceId) && Number(row['reserved_at']) >= dayStart && Number(row['reserved_at']) < dayStart + DAY_MS) {
+      const day = dayRows.get(workspaceId) ?? []
+      day.push(row)
+      dayRows.set(workspaceId, day)
+    }
+  }
+  for (const [key, task] of taskRows) tasks.set(key, projectionConsumptionOf(task))
+  for (const id of ids) workspaceDays.set(id, projectionConsumptionOf(dayRows.get(id) ?? []))
+  return Object.freeze({ tasks, workspaceDays })
 }
 
 /**
@@ -574,8 +655,8 @@ function projectionConsumptionOf(rows: readonly SqlRow[]): BudgetConsumption {
  * The projection is a **derivation**, not a counter: it is recomputed from the
  * authoritative rows on every settle or retry, so a restart can neither double it
  * nor lose it, and it never touches the declaration revision. Only the
- * `workspace-day` scope is projected — task scope stays with the guard, and a
- * task-scope projection would be a second counter (out of this slice).
+ * `workspace-day` scope is persisted here; task budgets are derived in scheduler
+ * snapshots rather than persisted as another balance.
  *
  * A workspace row this module cannot read is left exactly as it is: rewriting a
  * document it cannot parse would destroy the evidence the doctor needs. A
@@ -596,8 +677,8 @@ function projectWorkspaceDay(tx: MyWorkTransaction, workspaceId: string, now: nu
   }
   const dayStart = now - (now % DAY_MS)
   const rows = tx.all(
-    `SELECT ${CHARGE_COLUMNS} FROM ${MODEL_REQUEST_TABLE} WHERE workspace_id = ? AND reserved_at >= ?`,
-    workspaceId, dayStart,
+    `SELECT ${CHARGE_COLUMNS} FROM ${MODEL_REQUEST_TABLE} WHERE workspace_id = ? AND reserved_at >= ? AND reserved_at < ?`,
+    workspaceId, dayStart, dayStart + DAY_MS,
   )
   const projection: BudgetLedger = Object.freeze({
     scope: 'workspace-day',
@@ -639,7 +720,7 @@ function reject(reason: string, decision?: BudgetDecision): ModelRequestVerdict 
 const PASS: ModelRequestVerdict = Object.freeze({ kind: 'pass' })
 
 /** The fields a `ModelRate` entry declares; anything else is a typo, not a rate. */
-const MODEL_RATE_FIELDS: readonly string[] = Object.freeze(['provider', 'model', 'inputPerToken', 'outputPerToken'])
+const MODEL_RATE_FIELDS: readonly string[] = Object.freeze(['provider', 'model', 'inputPerToken', 'outputPerToken', 'cacheReadPerToken', 'cacheWritePerToken'])
 
 /**
  * Validate one declared rate table: one rate per well-formed route, keyed
@@ -676,6 +757,8 @@ export function readModelRates(table: ModelRateTable): ModelRateTable {
     for (const [name, value] of [
       ['inputPerToken', rate.inputPerToken],
       ['outputPerToken', rate.outputPerToken],
+      ...(rate.cacheReadPerToken === undefined ? [] : [['cacheReadPerToken', rate.cacheReadPerToken] as const]),
+      ...(rate.cacheWritePerToken === undefined ? [] : [['cacheWritePerToken', rate.cacheWritePerToken] as const]),
     ] as const) {
       if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
         throw new TypeError(`dsh-mywork: modelRates["${key}"].${name} must be a non-negative finite number, received ${JSON.stringify(value)}`)
@@ -686,6 +769,8 @@ export function readModelRates(table: ModelRateTable): ModelRateTable {
       model: route.model,
       inputPerToken: rate.inputPerToken,
       outputPerToken: rate.outputPerToken,
+      ...(rate.cacheReadPerToken === undefined ? {} : { cacheReadPerToken: rate.cacheReadPerToken }),
+      ...(rate.cacheWritePerToken === undefined ? {} : { cacheWritePerToken: rate.cacheWritePerToken }),
     })
   }
   return Object.freeze(rates)
@@ -719,7 +804,7 @@ interface BookCounts {
   readonly settled: number
   /** Rows whose usage has not arrived. */
   readonly reserved: number
-  /** Rows a usage report left without both token counts. */
+  /** Rows a usage report left without a valid aggregate token count. */
   readonly usageUnknown: number
   /** Provider calls recorded as retried. */
   readonly retriedCalls: number
@@ -743,7 +828,7 @@ function readBookCounts(reader: SqlReader, rates: ModelRateTable | undefined): B
     else if (row['state'] === 'reserved') reserved += count
   }
   const usageUnknown = countOf(
-    reader.get(`SELECT COUNT(*) AS requests FROM ${MODEL_REQUEST_TABLE} WHERE usage_unknown = 1`)?.requests,
+    reader.get(`SELECT COUNT(*) AS requests FROM ${MODEL_REQUEST_TABLE} WHERE usage_unknown = 1 OR charge_semantics = 0`)?.requests,
   ) ?? 0
   const retriedCalls = countOf(
     reader.get(`SELECT COALESCE(SUM(retried_calls), 0) AS retries FROM ${MODEL_REQUEST_TABLE}`)?.retries,
@@ -836,7 +921,7 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
     return store.transaction(tx => {
       const row = tx.get(
         `SELECT state, last_event_seq, input_tokens, output_tokens, reserved_tokens, retried_calls, usage_unknown,`
-          + ' retry_envelope, reserved_cost, cost, cost_unknown, route, workspace_id'
+          + ' retry_envelope, reserved_cost, cost, cost_unknown, route, workspace_id, total_tokens, usage_reports, charge_semantics, cache_read_tokens, cache_write_tokens'
           + ` FROM ${MODEL_REQUEST_TABLE} WHERE request_key = ?`, key,
       )
       if (row === undefined) return 'not-guarded'
@@ -846,7 +931,86 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
     })
   }
 
+  const calls = createModelRequestCalls({
+    store: deps.store, clock,
+    ...(deps.providerConcurrency === undefined ? {} : { providerConcurrency: deps.providerConcurrency }),
+    validateDispatch(tx, call): void {
+      if (deps.canDispatch !== undefined && deps.canDispatch() !== true) throw new Error('dispatch controller leadership is no longer valid')
+      const row = tx.get(`SELECT * FROM ${MODEL_REQUEST_TABLE} WHERE request_key = ?`, call.requestKey)
+      if (row === undefined) throw new Error('dispatch has no confirmed durable reservation')
+      const owner = String(row['attempt_id'])
+      if (owner.startsWith(REVIEW_RUN_ID_PREFIX)) {
+        const run = tx.get(`SELECT state, session_id FROM ${REVIEW_RUN_TABLE} WHERE run_id = ?`, owner)
+        if (run === undefined || !(REVIEW_RUN_LIVE_STATES as readonly unknown[]).includes(run['state'])
+          || typeof run['session_id'] !== 'string'
+          || tx.get(`SELECT session_id FROM ${MODEL_SESSION_TABLE} WHERE session_id = ? AND attempt_id = ?`, run['session_id'], owner) === undefined) {
+          throw new Error('dispatch review owner is no longer live or bound to this session')
+        }
+      } else {
+        const attempt = tx.get('SELECT settled_at, state, lease_expires_at FROM attempt WHERE attempt_id = ?', owner)
+        if (attempt === undefined || attempt['settled_at'] !== null || !['starting', 'running'].includes(String(attempt['state']))
+          || Number(attempt['lease_expires_at']) <= clock.now()) throw new Error('dispatch attempt owner or lease is no longer live')
+      }
+      const limits = deps.limits(String(row['workspace_id']), tx)
+      if (limits === undefined) throw new Error('dispatch limits cannot be read')
+      const estimate = countOf(row['reserved_tokens'])
+      const bound = estimate === undefined ? unknownAmount('dispatch token estimate unknown') : costBoundOf(estimate, call.route, rates)
+      const before = numberOf(row['reserved_cost'])
+      const dispatched = Number(tx.get('SELECT COUNT(*) AS n FROM model_request_call WHERE request_key = ? AND dispatched_at IS NOT NULL', call.requestKey)?.['n'])
+      tx.run(`UPDATE ${MODEL_REQUEST_TABLE} SET route = ?, reserved_cost = ? WHERE request_key = ?`,
+        `${call.route.provider}/${call.route.model}`, bound.kind === 'known' && (before !== undefined || dispatched === 0) ? Math.max(before ?? 0, bound.value) : null, call.requestKey)
+      const workspaceId = String(row['workspace_id'])
+      const task = tx.all(`SELECT ${CHARGE_COLUMNS} FROM ${MODEL_REQUEST_TABLE} WHERE workspace_id = ? AND task_id = ?`, workspaceId, String(row['task_id']))
+      const dayStart = Math.floor(clock.now() / DAY_MS) * DAY_MS
+      const day = tx.all(`SELECT ${CHARGE_COLUMNS} FROM ${MODEL_REQUEST_TABLE} WHERE workspace_id = ? AND reserved_at >= ? AND reserved_at < ?`, workspaceId, dayStart, dayStart + DAY_MS)
+      const { maxAttempts: _attempts, maxReviewLoops: _reviews, maxPlannerCalls: _planner, maxSteps: _steps, ...spendLimits } = limits
+      const verdict = decideBudgetAdmission({ limits: spendLimits,
+        ledgers: [ledgerOf('task', task, owner), ledgerOf('workspace-day', day, owner)],
+        request: { kind: 'attempt', tokens: knownAmount(0), cost: knownAmount(0) },
+      })
+      if (verdict.kind === 'refused') throw new Error(`dispatch budget refused: ${verdict.refusal.limit} (${verdict.refusal.reason})`)
+    },
+  })
+
   return Object.freeze({
+    calls,
+    budgetProjection(targets: readonly { readonly workspaceId: string; readonly taskId: string }[], workspaceIds?: readonly string[]) {
+      const store = deps.store()
+      if (store === undefined) throw new Error('model-request budget projection store is unavailable')
+      return store.transaction(tx => readModelRequestBudgetProjection(tx, targets, clock.now(), workspaceIds))
+    },
+    guarded(step: ModelRequestStep): boolean {
+      const chain = chainOf(step)
+      if (known(chain)) return true
+      const store = deps.store()
+      if (store === undefined) return !hydrated
+      try {
+        hydrate(store)
+        return known(chain) || store.read(reader => ownerOf((sql, ...params) => reader.get(sql, ...params), chain)) !== undefined
+      } catch { return true }
+    },
+    async recoverCalls(proof?: ModelRequestCallRecoveryProof): Promise<void> {
+      const store = deps.store()
+      if (store === undefined) throw new Error('model-request recovery store is unavailable')
+      hydrate(store)
+      calls.recover(proof)
+      if (deps.callCompletion === undefined) return
+      const rows = store.read(reader => reader.all(
+        `SELECT c.request_key, c.ordinal, r.session_id, r.turn, r.step FROM model_request_call c`
+          + ` JOIN model_request r ON r.request_key = c.request_key WHERE c.state = 'unknown'`,
+      ))
+      if (rows.length === 0) return
+      let completed: ReadonlySet<string>
+      try {
+        completed = await deps.callCompletion(rows.map(row => ({ sessionId: String(row['session_id']) as SessionId, turn: Number(row['turn']), step: Number(row['step']) })))
+      } catch { return }
+      if (deps.store() !== store) return
+      const proven = new Set(rows.filter(row => completed.has(String(row['request_key']))).map(row => JSON.stringify([row['request_key'], row['ordinal']])))
+      if (proven.size === 0) return
+      // Capture ordinals before asynchronous inspection so a later retry cannot inherit old proof.
+      calls.recover({ isComplete: call => proven.has(JSON.stringify([call.requestKey, call.ordinal])) })
+    },
+    shutdown(): void { calls.shutdown() },
     register(sessionId: SessionId, attemptId: AttemptId): void {
       if (typeof sessionId !== 'string' || sessionId === '' || typeof attemptId !== 'string' || attemptId === '') {
         throw new TypeError('dsh-mywork: a session is registered with a session id and an attempt id')
@@ -936,16 +1100,17 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
       // envelope is reserved before the first provider call. With no envelope the
       // historical one-call valuation is kept unchanged.
       const route = routeOf(step.route)
-      const perCallTokens = amount.kind === 'known' ? Math.ceil(amount.value) : undefined
-      const admittedTokens = perCallTokens === undefined || retryEnvelope === 0
-        ? amount
-        : knownAmount(perCallTokens * (1 + retryEnvelope))
+      const estimateValue = amount.kind === 'known' ? Math.ceil(amount.value) : undefined
+      const perCallTokens = estimateValue !== undefined && Number.isSafeInteger(estimateValue) && estimateValue >= 0 ? estimateValue : undefined
+      const admittedTokens = perCallTokens === undefined
+        ? amount.kind === 'unknown' ? amount : unknownAmount('the step estimate is not a safe nonnegative token count')
+        : tokenAmount(perCallTokens * (1 + retryEnvelope))
       const perCallCost = perCallTokens === undefined
         ? unknownAmount(`the step estimate of "${key}" is unknown, so its cost cannot be bounded`)
         : costBoundOf(perCallTokens, route, rates)
-      const requestedCost = perCallCost.kind === 'known' && retryEnvelope > 0
-        ? knownAmount(perCallCost.value * (1 + retryEnvelope))
-        : perCallCost
+      const costValue = perCallCost.kind === 'known' ? perCallCost.value * (1 + retryEnvelope) : undefined
+      const requestedCost = costValue === undefined ? perCallCost
+        : Number.isFinite(costValue) ? knownAmount(costValue) : unknownAmount('retry reservation cost overflow')
       try {
         return store.transaction(tx => {
           // A settled attempt has no more work to pay for: a session that outlived
@@ -973,9 +1138,9 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
             return reject(`the declared limits of workspace "${workspaceId}" could not be read: ${describe(error)}`)
           }
           if (limits === undefined) return reject(`the declared limits of workspace "${workspaceId}" cannot be read`)
-          const task = tx.all(`SELECT ${CHARGE_COLUMNS} FROM ${MODEL_REQUEST_TABLE} WHERE task_id = ?`, taskId)
+          const task = tx.all(`SELECT ${CHARGE_COLUMNS} FROM ${MODEL_REQUEST_TABLE} WHERE workspace_id = ? AND task_id = ?`, workspaceId, taskId)
           const day = tx.all(
-            `SELECT ${CHARGE_COLUMNS} FROM ${MODEL_REQUEST_TABLE} WHERE workspace_id = ? AND reserved_at >= ?`, workspaceId, dayStart,
+            `SELECT ${CHARGE_COLUMNS} FROM ${MODEL_REQUEST_TABLE} WHERE workspace_id = ? AND reserved_at >= ? AND reserved_at < ?`, workspaceId, dayStart, dayStart + DAY_MS,
           )
           const decision = decideBudgetAdmission({
             limits,
@@ -988,8 +1153,8 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
           }
           tx.run(
             `INSERT INTO ${MODEL_REQUEST_TABLE} (request_key, session_id, owner_session_id, attempt_id, task_id, workspace_id,`
-              + ' turn, step, state, reserved_tokens, reserved_at, route, retry_envelope, reserved_cost)'
-              + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+              + ' turn, step, state, reserved_tokens, reserved_at, route, retry_envelope, reserved_cost, charge_semantics)'
+              + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)',
             key, step.sessionId, ownerSessionId, attemptId, taskId, workspaceId, step.turn, step.step, 'reserved',
             perCallTokens ?? null, now,
             route === undefined ? null : `${route.provider}/${route.model}`,
@@ -1018,17 +1183,13 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
         // Without an event position only the first report is known to be new.
         if (seq === null && row['state'] === 'settled') return 'duplicate'
         const tokens = readCallTokens(usage)
-        const record = (usage !== null && typeof usage === 'object' ? usage : {}) as {
-          readonly cacheReadTokens?: unknown
-          readonly cacheWriteTokens?: unknown
-        }
+        const hadReports = row['state'] === 'settled'
         const add = (before: unknown, value: number | null): number | null =>
-          value === null ? (countOf(before) ?? null) : (countOf(before) ?? 0) + value
+          value === null || (hadReports && before === null) ? null : (countOf(before) ?? 0) + value
         const input = tokens.input.kind === 'known' ? tokens.input.value : null
         const output = tokens.output.kind === 'known' ? tokens.output.value : null
-        // A report that leaves either count unknown makes the row's charge
-        // unknown for good: the known half is not the whole call.
-        const incomplete = input === null || output === null ? 1 : 0
+        // Aggregate completeness governs tokens; split completeness independently governs price.
+        const incomplete = tokens.total.kind === 'unknown' || row['charge_semantics'] !== 1 ? 1 : 0
         const totalInput = add(row['input_tokens'], input)
         const totalOutput = add(row['output_tokens'], output)
         // T05-C tails (review fix F1): each report's **own** split is priced once,
@@ -1038,35 +1199,40 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
         // cannot reprice tokens already priced: a rate-table change or a different
         // route affects only the tokens that report carries.
         const settledRoute = route ?? routeOfKey(row['route'])
-        const priced = incomplete === 1 ? undefined : priceTokens(input ?? 0, output ?? 0, settledRoute, rates)
+        const priced = priceTokens(tokens, settledRoute, rates)
         // A row that already recorded tokens but no price was settled before this
         // book priced anything. Its earlier tokens cannot be priced without
         // inventing a rate, so the row's cost becomes unknown for good instead of
         // letting a newly priced delta make the unpriced part look absent.
         const unpricedBefore = numberOf(row['cost']) === undefined && !flagOf(row['cost_unknown'])
           && (countOf(row['input_tokens']) ?? 0) + (countOf(row['output_tokens']) ?? 0) > 0
-        const costUnknown = incomplete === 1 || unpricedBefore || priced?.kind === 'unknown' ? 1 : 0
+        const costUnknown = row['charge_semantics'] !== 1 || unpricedBefore || priced.kind === 'unknown' ? 1 : 0
         const cost = priced?.kind === 'known'
           ? (numberOf(row['cost']) ?? 0) + priced.value
           : numberOf(row['cost']) ?? null
+        const total = tokens.total.kind === 'known'
+          ? addAmounts(knownAmount(countOf(row['total_tokens']) ?? 0), tokens.total)
+          : tokens.total
+        const totalValue = total.kind === 'known' && Number.isSafeInteger(total.value) ? total.value : null
         tx.run(
           `UPDATE ${MODEL_REQUEST_TABLE} SET state = 'settled', input_tokens = ?, output_tokens = ?,`
-            + ' cache_read_tokens = COALESCE(cache_read_tokens, 0) + ?, cache_write_tokens = COALESCE(cache_write_tokens, 0) + ?,'
+            + ' cache_read_tokens = ?, cache_write_tokens = ?,'
             + ' usage_unknown = MAX(usage_unknown, ?), last_event_seq = COALESCE(?, last_event_seq), settled_at = ?,'
-            + ' route = COALESCE(?, route), cost = ?, cost_unknown = MAX(cost_unknown, ?)'
+            + ' route = COALESCE(?, route), cost = ?, cost_unknown = MAX(cost_unknown, ?), total_tokens = ?, usage_reports = usage_reports + 1'
             + ' WHERE request_key = ?',
           totalInput,
           totalOutput,
-          countOf(record.cacheReadTokens) ?? 0,
-          countOf(record.cacheWriteTokens) ?? 0,
-          incomplete,
+          add(row['cache_read_tokens'], tokens.cacheRead.kind === 'known' ? tokens.cacheRead.value : null),
+          add(row['cache_write_tokens'], tokens.cacheWrite.kind === 'known' ? tokens.cacheWrite.value : null),
+          totalValue === null ? 1 : incomplete,
           seq,
           clock.now(),
           // The row names the route the latest priced report used (review fix F5):
           // an observed settle route wins over the advisory admission route.
           settledRoute === undefined ? null : `${settledRoute.provider}/${settledRoute.model}`,
-          cost,
-          costUnknown,
+          cost !== null && Number.isFinite(cost) ? cost : null,
+          cost !== null && !Number.isFinite(cost) ? 1 : costUnknown,
+          totalValue,
           key,
         )
         // §30 projection (T05-C tails): in the same transaction, the workspace's
@@ -1085,6 +1251,11 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
 
     retried(step: ModelRequestStep): ModelUsageSettlement {
       return onRow(step, (tx, row, key, seq) => {
+        const lastCall = tx.get('SELECT outcome FROM model_request_call WHERE request_key = ? ORDER BY ordinal DESC LIMIT 1', key)
+        if (lastCall?.['outcome'] === 'not-dispatched') {
+          tx.run(`UPDATE ${MODEL_REQUEST_TABLE} SET last_event_seq = COALESCE(?, last_event_seq) WHERE request_key = ?`, seq, key)
+          return 'not-guarded'
+        }
         tx.run(
           `UPDATE ${MODEL_REQUEST_TABLE} SET retried_calls = retried_calls + 1, last_event_seq = COALESCE(?, last_event_seq)`
             + ' WHERE request_key = ?',
@@ -1137,6 +1308,14 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
                 + ` requests without a recorded route: ${counts.unrecordedRouteRequests}`,
             ),
       ]
+      const execution = calls.diagnostics()
+      reports.push(report('model-request.wall-time', execution.wallTimeComplete ? 'ok' : 'warning',
+        execution.available ? `call wall-time ${execution.wallTimeComplete ? 'complete' : 'unknown or incomplete'}` : 'unknown: call journal unavailable'))
+      for (const provider of execution.providers) {
+        reports.push(report(`model-request.provider.${provider.provider}`, provider.unknown > 0 ? 'warning' : 'ok',
+          `configured: ${provider.configured ?? 'unlimited'}; enforced: ${provider.enforced}; active: ${provider.active}; queued: ${provider.queued}; unknown: ${provider.unknown}; peak: ${provider.peakConcurrency}`))
+      }
+      if (execution.providers.length === 0) reports.push(report('model-request.provider-concurrency', 'ok', 'configured: none; enforced: false; no provider calls observed'))
       return Object.freeze(reports)
     },
   })
@@ -1172,6 +1351,7 @@ interface PreStepAnswer {
 export interface ModelRequestHost {
   on(name: 'agent/pre-step', listener: (payload: unknown, next: () => Promise<PreStepAnswer>) => Promise<PreStepAnswer>): unknown
   on(name: 'session/event', listener: (session: unknown, event: unknown) => void): unknown
+  on(name: 'llm/stream', listener: (options: unknown, next: () => AsyncIterable<unknown>) => AsyncIterable<unknown>, options?: { readonly global: boolean; readonly prepend: boolean }): unknown
 }
 
 /** What the mounted guard reads besides the ledger. */
@@ -1201,9 +1381,8 @@ function headerOf(session: unknown): SessionHeaderView | undefined {
  * The route the platform says an agent's requests use, when its options name one.
  *
  * This is the best the pre-step hook offers: the frozen call configuration is
- * resolved later (`agent/request`), which this module deliberately does not
- * hook — a refusal is only possible before the call. The route is therefore
- * advisory for the reservation; the price written at settle uses the route the
+ * resolved later (`agent/request`), which this module does not hook. The pre-step route is
+ * advisory; the llm/stream boundary revalidates the actual route before dispatch; the price written at settle uses the route the
  * durable `request/context` event reports.
  */
 function routeOfAgent(agent: unknown): ModelRoute | undefined {
@@ -1289,10 +1468,8 @@ export function mountModelRequestGuard(host: ModelRequestHost, ledger: ModelRequ
    * route the reservation recorded.
    */
   const routes = new Map<string, ModelRoute>()
+  const positions = new Map<string, ModelRequestStep>()
   host.on('agent/pre-step', async (payload, next) => {
-    // The rest of the waterfall's own failures are its own: they propagate.
-    const decision = await next()
-    if (decision?.kind !== 'enter') return decision
     const record = payload as {
       readonly agent?: { readonly session?: unknown; readonly options?: unknown }
       readonly turn?: unknown
@@ -1300,6 +1477,10 @@ export function mountModelRequestGuard(host: ModelRequestHost, ledger: ModelRequ
     } | null
     const session = record?.agent?.session
     const header = headerOf(session)
+    if (typeof header?.id === 'string') positions.delete(header.id)
+    // Middleware may make auxiliary requests while next() runs; none may borrow the old step.
+    const decision = await next()
+    if (decision?.kind !== 'enter') return decision
     const route = routeOfAgent(record?.agent)
     let verdict: ModelRequestVerdict
     try {
@@ -1318,10 +1499,55 @@ export function mountModelRequestGuard(host: ModelRequestHost, ledger: ModelRequ
       // step nobody could check does not reach the provider.
       verdict = reject(`the step could not be checked: ${describe(error)}`)
     }
-    if (verdict.kind !== 'reject') return decision
+    if (verdict.kind !== 'reject') {
+      if (verdict.kind === 'enter' && typeof header?.id === 'string') {
+        positions.set(header.id, { sessionId: header.id as SessionId, turn: record?.turn as number, step: record?.step as number })
+        if (positions.size > ROUTE_MEMORY_LIMIT) {
+          const oldest = positions.keys().next().value
+          if (oldest !== undefined) positions.delete(oldest)
+        }
+      }
+      return decision
+    }
     warn(`dsh-mywork: a model step of session "${String(header?.id)}" was refused: ${verdict.reason}`)
     return Object.freeze({ kind: 'reject' })
   })
+  host.on('llm/stream', async function* (options, next) {
+    const request = options as { readonly sessionId?: unknown; readonly signal?: AbortSignal; readonly purpose?: unknown } | null
+    const sessionId = typeof request?.sessionId === 'string' ? request.sessionId : undefined
+    if (sessionId === undefined) { yield* next(); return }
+    const session = deps.sessionById?.(sessionId)
+    const lineage = lineageOf(headerOf(session), deps.sessionById)
+    const position = positions.get(sessionId)
+    const guarded = ledger.guarded({ sessionId: sessionId as SessionId, turn: -1, step: -1, lineage })
+    if (!guarded) { yield* next(); return }
+    if (request?.purpose !== undefined) throw new Error('dsh-mywork: auxiliary model request has no independent budget reservation')
+    if (position === undefined) throw new Error('dsh-mywork: model dispatch has no agent step coordinates or durable reservation')
+    const route = routeOf(options)
+    if (route === undefined) throw new Error('dsh-mywork: model dispatch has no actual provider/model route')
+    await ledger.recoverCalls()
+    const identity: ModelRequestCallIdentity = ledger.calls.queue({ requestKey: modelRequestKey(position), route,
+      ...(request?.signal === undefined ? {} : { signal: request.signal }),
+    })
+    let outcome = 'cancelled'
+    try {
+      await ledger.calls.acquire(identity, request?.signal)
+      if (request?.signal?.aborted) { outcome = 'not-dispatched'; return }
+      // Pricing settlement uses the dispatch route even if request/context is absent.
+      rememberRoute(routes, sessionId, route)
+      for await (const chunk of next()) {
+        const finish = chunk as { readonly type?: unknown; readonly reason?: { readonly kind?: unknown } } | null
+        if (finish?.type === 'finish') outcome = typeof finish.reason?.kind === 'string' ? finish.reason.kind : 'completed'
+        yield chunk
+      }
+      if (outcome === 'cancelled') outcome = request?.signal?.aborted ? 'aborted' : 'completed'
+    } catch (error) {
+      outcome = request?.signal?.aborted ? 'aborted' : 'error'
+      throw error
+    } finally {
+      try { ledger.calls.close(identity, outcome) } catch (error) { warn(`dsh-mywork: call completion is unknown: ${describe(error)}`) }
+    }
+  }, { global: true, prepend: true })
   host.on('session/event', (session, event) => {
     try {
       const header = headerOf(session)
@@ -1331,6 +1557,7 @@ export function mountModelRequestGuard(host: ModelRequestHost, ledger: ModelRequ
       // that event type is read — another event carrying provider/model fields is
       // not a route statement.
       const record = event as { readonly type?: unknown; readonly data?: unknown } | null | undefined
+      if (record?.type === 'turn/end' && sessionId !== undefined) positions.delete(sessionId)
       const context = record?.type === 'request/context' ? routeOf(record.data) : undefined
       if (context !== undefined && sessionId !== undefined) rememberRoute(routes, sessionId, context)
       const position = positionOf(event)

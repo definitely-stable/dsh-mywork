@@ -1,0 +1,14 @@
+✔ production completion proof requires a real own-session end of the exact request turn (1.9869ms)
+✔ source composition connects stream guard, leadership, scheduler projection and activation/safety recovery (2.8077ms)
+✔ a cold unavailable book cannot classify an inherited model call as foreign (1.116ms)
+✔ compaction and title calls cannot reuse a prior or current agent step reservation (2349.9831ms)
+✔ production completion evidence releases recovered capacity without refunding possible spend (1234.2074ms)
+✔ a reviewer subagent keeps its durable review owner across multiple model steps (2408.265ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3872.7954

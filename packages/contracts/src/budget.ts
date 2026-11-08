@@ -38,7 +38,7 @@ export type BudgetAmount =
 
 /** What one scope has accumulated (§30, §53). */
 export interface BudgetConsumption {
-  /** Input plus output tokens spent, or unknown when a call's usage was never reported. */
+  /** Uncached input, cache read/write and output tokens spent, or unknown when usage is incomplete. */
   readonly tokens: BudgetAmount
   /** Cost spent, or unknown when a route had no price or a call reported no usage. */
   readonly cost: BudgetAmount
@@ -225,10 +225,16 @@ export interface BudgetAdmissionInput {
 
 /** Token counts one model call accounted for (§53). */
 export interface ModelCallTokens {
-  /** Input tokens the call sent. */
+  /** Uncached input tokens the call sent. */
   readonly input: BudgetAmount
   /** Output tokens the call produced. */
   readonly output: BudgetAmount
+  /** Cache tokens read; omitted by older callers means unknown, never zero. */
+  readonly cacheRead?: BudgetAmount
+  /** Cache tokens written; omitted by older callers means unknown, never zero. */
+  readonly cacheWrite?: BudgetAmount
+  /** Aggregate charge, which may be known without a complete split. */
+  readonly total?: BudgetAmount
 }
 
 /**
@@ -246,6 +252,10 @@ export interface ModelRate {
   readonly inputPerToken: number
   /** Cost of one output token. */
   readonly outputPerToken: number
+  /** Cost of one cache token read; absent means unpriced. */
+  readonly cacheReadPerToken?: number
+  /** Cost of one cache token written; absent means unpriced. */
+  readonly cacheWritePerToken?: number
 }
 
 /** Rates by route, keyed the way a policy states a route (`provider/model`). */

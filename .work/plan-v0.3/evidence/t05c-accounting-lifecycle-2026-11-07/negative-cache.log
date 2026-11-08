@@ -1,0 +1,37 @@
+✖ cache buckets join uncached input and output exactly once in tokens and cost (2.2278ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 174.2013
+
+✖ failing tests:
+
+test at .tmp\t05c-negative-cache.test.mjs:545:1
+✖ cache buckets join uncached input and output exactly once in tokens and cost (2.2278ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    {
+  +   kind: 'unknown',
+  +   reason: 'the provider reported no totalTokens'
+  -   kind: 'known',
+  -   value: 180
+    }
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/.tmp/t05c-negative-cache.test.mjs:548:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: { kind: 'unknown', reason: 'the provider reported no totalTokens' },
+    expected: { kind: 'known', value: 180 },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+

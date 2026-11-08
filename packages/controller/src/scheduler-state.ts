@@ -38,6 +38,7 @@ import type {
 } from '@dsh-mywork/scheduler'
 
 import { ControllerRuntimeError } from './errors.ts'
+import type { SchedulerBudgetSource } from './scheduler-budget.ts'
 
 /** Runtime-owned sources that must exist before one scheduler snapshot is true. */
 export const SCHEDULER_STATE_REQUIRED_SOURCES = Object.freeze([
@@ -84,6 +85,8 @@ export interface SchedulerStateProjectionDeps {
   readonly sources?: Partial<SchedulerStateProjectionSources>
   /** Durable owner of an existing successor, before policy checks its capacity. */
   readonly workerAgentId?: (taskId: TaskId) => AgentId | undefined
+  /** Task and workspace-day preflight derived together from the controller request book. */
+  readonly budgets?: SchedulerBudgetSource
   /** Capacity of executing launches, resolved against this snapshot's identities and instances. */
   readonly reservations?: (
     agents: readonly SchedulerAgent[],
@@ -147,15 +150,19 @@ export function createSchedulerStateProjection(
         readCollection(sources.workspaces!, 'workspaces'),
       ])
 
-      return Object.freeze({
+      const candidates = {
         workers: Object.freeze(workers.map(candidate => {
           const agentId = deps.workerAgentId?.(candidate.task.id)
           return agentId === undefined ? candidate : Object.freeze({ ...candidate, agentId })
         })),
         reviews,
+        workspaces,
+      }
+      const budgeted = deps.budgets?.project(candidates) ?? candidates
+      return Object.freeze({
+        ...snapshotData(budgeted),
         instances,
         agents,
-        workspaces,
         catalog,
         ...(deps.reservations === undefined ? {} : { reservations: snapshotData(deps.reservations(agents, instances)) }),
       })

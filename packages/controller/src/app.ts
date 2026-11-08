@@ -252,7 +252,12 @@ import {
   createModelRequestEventsMigration,
   createModelRequestMigration,
   createModelRequestPricingMigration,
+  MODEL_REQUEST_ACCOUNTING_ALLOCATION_KEY,
+  MODEL_REQUEST_ACCOUNTING_SCHEMA_NAME,
+  createModelRequestAccountingMigration,
 } from './model-request.ts'
+import { MODEL_REQUEST_CALL_ALLOCATION_KEY, MODEL_REQUEST_CALL_SCHEMA_NAME, createModelRequestCallMigration } from './model-request-call.ts'
+import { createSchedulerBudgetSource } from './scheduler-budget.ts'
 import {
   REVIEW_RUN_ALLOCATION_KEY,
   REVIEW_RUN_ESCALATION_ALLOCATION_KEY,
@@ -528,6 +533,16 @@ const ALLOCATED_MIGRATIONS: readonly {
     journalName: MODEL_REQUEST_PRICING_SCHEMA_NAME,
     create: (version: number) => createModelRequestPricingMigration(version),
   }),
+  Object.freeze({
+    key: MODEL_REQUEST_ACCOUNTING_ALLOCATION_KEY,
+    journalName: MODEL_REQUEST_ACCOUNTING_SCHEMA_NAME,
+    create: (version: number) => createModelRequestAccountingMigration(version),
+  }),
+  Object.freeze({
+    key: MODEL_REQUEST_CALL_ALLOCATION_KEY,
+    journalName: MODEL_REQUEST_CALL_SCHEMA_NAME,
+    create: (version: number) => createModelRequestCallMigration(version),
+  }),
 ])
 
 /**
@@ -695,6 +710,8 @@ export interface MyWorkApplicationOptions {
    * let a tick admit work against capacity that is already in use.
    */
   readonly agentLiveness?: AgentLivenessPort
+  /** The model-call journal shares activation and safety recovery with the controller. */
+  readonly modelRequestCalls?: { recoverCalls(): void | Promise<void> }
   /**
    * The runtime of one attempt (step 6; `evidence/runtime-composition-worker.md`).
    *
@@ -1903,6 +1920,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     graph,
     catalog,
     sources: schedulerSources,
+    budgets: createSchedulerBudgetSource({ store: () => controller, clock }),
     workerAgentId: taskId => {
       const attempt = saga?.attemptOf(taskId)
       return attempt?.operationId.startsWith(REJECT_OPERATION_PREFIX) ? attempt.agentId : undefined
@@ -2182,6 +2200,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
   const safetyForward: SchedulerSafetyPort = {
     reconcile: async () => {
       await arming?.safety.reconcile()
+      await options.modelRequestCalls?.recoverCalls()
       await detectStallPass()
       // T08-C: the expired gate a human did not answer is what the wait surface
       // settles into `timed-out` + needs-attention, so its outcome is kept rather
@@ -3241,6 +3260,7 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
           // pass *did*, which is the definition the lifecycle reads
           // (`lease/src/lifecycle.ts:56-61`).
           reconcile: async (stores: ControllerStores<MyWorkStore>, leadership) => {
+            await options.modelRequestCalls?.recoverCalls()
             const pendingOperations = plans().pending().length
             const openClaims = saga?.openIntents().length ?? 0
             if (diagnostics) {

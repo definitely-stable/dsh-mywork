@@ -36,7 +36,7 @@ const rate = { provider: route.provider, model: route.model, inputPerToken: 2, o
 function usageMeasurement(overrides = {}) {
   return {
     logRevision: 42,
-    baseline: { kind: 'usage', tokens: 1_500, usage: { inputTokens: 1_000, outputTokens: 500 } },
+    baseline: { kind: 'usage', tokens: 1_500, usage: { inputTokens: 1_000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0 } },
     surfaceDeltaTokens: 0,
     totalTokens: 1_500,
     surfaceTokens: 1_500,
@@ -106,7 +106,7 @@ test('the bridge counts nothing: every number is the meter reading taken on that
       assert.equal(session, 'session-1')
       return usageMeasurement({
         logRevision: calls,
-        baseline: { kind: 'usage', tokens: 7, usage: { inputTokens: 7, outputTokens: 0 } },
+        baseline: { kind: 'usage', tokens: 7, usage: { inputTokens: 7, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } },
         totalTokens: 7,
         surfaceTokens: 7,
       })
@@ -163,4 +163,16 @@ test('a resolved token meter asks for the service on every call and refuses whil
   service = undefined
   assert.throws(() => meter.chargeFor({ id: 's-3' }, { route }), /no token meter is provided/, 'an unloaded service is not the last one')
   assert.throws(() => controller.resolvedTokenMeter(undefined), TypeError)
+})
+
+test('the meter bridge prices all cache buckets and keeps aggregate-only cost unknown', () => {
+  const measurement = usageMeasurement({
+    totalTokens: 180,
+    baseline: { kind: 'usage', tokens: 180, usage: { inputTokens: 100, cacheReadTokens: 50, cacheWriteTokens: 20, outputTokens: 10 } },
+  })
+  const cachedRate = { ...rate, cacheReadPerToken: 0.2, cacheWritePerToken: 4 }
+  assert.deepEqual(controller.bridgeMeasurement({ measurement, route, rate: cachedRate }).cost, { kind: 'known', value: 320 })
+  const aggregate = controller.bridgeMeasurement({ measurement: { ...measurement, baseline: { kind: 'usage', tokens: 180, usage: { totalTokens: 180 } } }, route, rate: cachedRate })
+  assert.deepEqual(aggregate.tokens, { kind: 'known', value: 180 })
+  assert.equal(aggregate.cost.kind, 'unknown')
 })

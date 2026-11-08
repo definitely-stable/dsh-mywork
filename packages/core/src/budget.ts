@@ -101,7 +101,8 @@ export function amountValue(amount: BudgetAmount): number | undefined {
 export function addAmounts(left: BudgetAmount, right: BudgetAmount): BudgetAmount {
   if (left.kind === 'unknown') return left
   if (right.kind === 'unknown') return right
-  return knownAmount(left.value + right.value)
+  const sum = left.value + right.value
+  return Number.isFinite(sum) ? knownAmount(sum) : unknownAmount('the budget amount sum overflowed')
 }
 
 /**
@@ -156,43 +157,72 @@ export function chargeConsumption(consumption: BudgetConsumption, charge: Budget
  * silently outrun.
  * @param usage - the usage a provider reported, or `undefined` when it reported none.
  */
-export function readCallTokens(usage: unknown): ModelCallTokens {
-  if (usage === undefined || usage === null) {
-    return Object.freeze({
-      input: unknownAmount('the provider reported no usage for this call'),
-      output: unknownAmount('the provider reported no usage for this call'),
-    })
+export function readCallTokens(usage: unknown): Required<ModelCallTokens> {
+  const unknown = (reason: string): Required<ModelCallTokens> => {
+    const amount = unknownAmount(reason)
+    return Object.freeze({ input: amount, output: amount, cacheRead: amount, cacheWrite: amount, total: amount })
   }
-  if (typeof usage !== 'object') {
-    return Object.freeze({
-      input: unknownAmount(`the provider reported usage as ${typeof usage}`),
-      output: unknownAmount(`the provider reported usage as ${typeof usage}`),
-    })
+  if (usage === undefined || usage === null) return unknown('the provider reported no usage for this call')
+  if (typeof usage !== 'object' || Array.isArray(usage)) return unknown(`the provider reported usage as ${describe(usage)}`)
+  const record = usage as Readonly<Record<string, unknown>>
+  const names = ['inputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens'] as const
+  const buckets = names.map(name => tokenCount(record[name], name))
+  let sum = 0
+  let missing = 0
+  let invalid = false
+  for (const [index, bucket] of buckets.entries()) {
+    if (bucket.kind === 'known') sum += bucket.value
+    else if (record[names[index]!] === undefined) missing += 1
+    else invalid = true
   }
-  const record = usage as { readonly inputTokens?: unknown; readonly outputTokens?: unknown }
-  return Object.freeze({
-    input: tokenCount(record.inputTokens, 'inputTokens'),
-    output: tokenCount(record.outputTokens, 'outputTokens'),
-  })
+  if (!Number.isSafeInteger(sum)) return unknown('the provider token bucket sum overflowed')
+  let total = tokenCount(record.totalTokens, 'totalTokens')
+  if (record.totalTokens !== undefined) {
+    if (total.kind === 'unknown') return unknown(total.reason)
+    if (sum > total.value || (!invalid && missing === 0 && sum !== total.value)) {
+      return unknown('the provider totalTokens contradicts its token buckets')
+    }
+    if (invalid) total = unknownAmount('the provider reported an invalid token bucket')
+    else if (missing === 1) buckets[buckets.findIndex(bucket => bucket.kind === 'unknown')] = knownAmount(total.value - sum)
+    else if (sum === total.value) {
+      for (let index = 0; index < buckets.length; index += 1) {
+        if (buckets[index]?.kind === 'unknown') buckets[index] = knownAmount(0)
+      }
+    }
+  } else if (!invalid && missing === 0) total = knownAmount(sum)
+  return Object.freeze({ input: buckets[0]!, cacheRead: buckets[1]!, cacheWrite: buckets[2]!, output: buckets[3]!, total })
 }
 
 /**
  * Price one call from its route's rate.
  *
- * A route with no rate has no cost — the result is unknown, not zero — and a
- * call whose token counts are not both known cannot be priced at all, because
- * the missing half would have to be charged as if it were free.
+ * Every nonzero bucket needs its own rate. Missing buckets remain unknown;
+ * proven zero buckets need no rate, including a completely zero call.
  * @param route - route the call ran on.
  * @param rate - the route's rate, or `undefined` when none is configured.
  * @param tokens - tokens the call accounted for.
  */
 export function modelCallCost(route: ModelRoute, rate: ModelRate | undefined, tokens: ModelCallTokens): BudgetAmount {
-  if (rate === undefined) {
-    return unknownAmount(`no rate is configured for route "${route.provider}/${route.model}"`)
+  if (rate !== undefined) requireRate(rate, route)
+  let cost = knownAmount(0)
+  for (const [name, amount, price] of [
+    ['input', tokens.input, rate?.inputPerToken],
+    ['output', tokens.output, rate?.outputPerToken],
+    ['cacheRead', tokens.cacheRead, rate?.cacheReadPerToken],
+    ['cacheWrite', tokens.cacheWrite, rate?.cacheWritePerToken],
+  ] as const) {
+    if (amount === undefined) return unknownAmount(`the call measured no ${name} tokens`)
+    if (amount.kind === 'unknown') return amount
+    if (!Number.isSafeInteger(amount.value) || amount.value < 0) return unknownAmount(`the call reported invalid ${name} tokens`)
+    if (amount.value === 0) continue
+    if (price === undefined) return unknownAmount(rate === undefined
+      ? `no rate is configured for route "${route.provider}/${route.model}"`
+      : `no ${name} rate is configured for route "${route.provider}/${route.model}"`)
+    const charge = amount.value * price
+    if (!Number.isFinite(charge)) return unknownAmount('the model call cost overflowed')
+    cost = addAmounts(cost, knownAmount(charge))
   }
-  if (tokens.input.kind === 'unknown') return tokens.input
-  if (tokens.output.kind === 'unknown') return tokens.output
-  return knownAmount(tokens.input.value * rate.inputPerToken + tokens.output.value * rate.outputPerToken)
+  return cost
 }
 
 /**
@@ -453,8 +483,12 @@ function requireRate(rate: ModelRate, route: ModelRoute): ModelRate {
       `dsh-mywork: the rate for "${route.provider}/${route.model}" describes "${rate.provider}/${rate.model}"`,
     )
   }
-  for (const [name, value] of [['inputPerToken', rate.inputPerToken], ['outputPerToken', rate.outputPerToken]] as const) {
-    if (!Number.isFinite(value) || value < 0) {
+  for (const [name, value] of [
+    ['inputPerToken', rate.inputPerToken], ['outputPerToken', rate.outputPerToken],
+    ['cacheReadPerToken', rate.cacheReadPerToken], ['cacheWritePerToken', rate.cacheWritePerToken],
+  ] as const) {
+    if (value === undefined && (name === 'cacheReadPerToken' || name === 'cacheWritePerToken')) continue
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
       throw new TypeError(`dsh-mywork: ${name} must be a non-negative finite number, received ${String(value)}`)
     }
   }
@@ -464,7 +498,7 @@ function requireRate(rate: ModelRate, route: ModelRoute): ModelRate {
 /** Read one reported token count, or explain why it is not a count. */
 function tokenCount(value: unknown, label: string): BudgetAmount {
   if (value === undefined) return unknownAmount(`the provider reported no ${label}`)
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
     return unknownAmount(`the provider reported ${label} as ${describe(value)}`)
   }
   return knownAmount(value)

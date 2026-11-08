@@ -71,6 +71,7 @@ import {
   type AttemptRunSessionBook,
 } from './attempt-run.ts'
 import { createModelRequestLedger, mountModelRequestGuard, readModelRates, type ModelRequestHost } from './model-request.ts'
+import { readCompletedModelRequests } from './model-request-recovery.ts'
 import type { AttentionCommands } from './attention-commands.ts'
 import { createReviewRunBook, mountReviewVerdictTool, type ReviewVerdictToolHost } from './review-run.ts'
 import { workspaceFromRow } from './team-state.ts'
@@ -462,6 +463,10 @@ export {
   createModelRequestLedger,
   createModelRequestMigration,
   createModelRequestPricingMigration,
+  MODEL_REQUEST_ACCOUNTING_ALLOCATION_KEY,
+  MODEL_REQUEST_ACCOUNTING_SCHEMA_NAME,
+  createModelRequestAccountingMigration,
+  readModelRequestBudgetProjection,
   modelRequestKey,
   mountModelRequestGuard,
   type ModelRequestEstimate,
@@ -473,6 +478,14 @@ export {
   type ModelRequestVerdict,
   type ModelUsageSettlement,
 } from './model-request.ts'
+export {
+  MODEL_REQUEST_CALL_ALLOCATION_KEY, MODEL_REQUEST_CALL_SCHEMA_NAME, MODEL_REQUEST_CALL_TABLE,
+  createModelRequestCallMigration, createModelRequestCalls,
+  type ModelRequestCall, type ModelRequestCallIdentity, type ModelRequestCalls,
+  type ModelRequestCallsDeps, type ModelRequestCallRecoveryProof, type ModelRequestCallDiagnostics,
+} from './model-request-call.ts'
+export { createSchedulerBudgetSource, type SchedulerBudgetSource } from './scheduler-budget.ts'
+export { readCompletedModelRequests } from './model-request-recovery.ts'
 export {
   ESCALATION_SWEEP_LIMIT,
   REVIEW_RUN_ALLOCATION_KEY,
@@ -1016,10 +1029,10 @@ export interface Config {
   boardReadTimeoutMs?: number
   /**
    * Price of every model route the deployment runs on (T05-C tails), keyed
-   * `provider/model`, each `{ provider, model, inputPerToken, outputPerToken }`
-   * in the unit the §30 cost limits are stated in.
+   * `provider/model`, with input/output rates and optional cacheReadPerToken /
+   * cacheWritePerToken rates in the unit the §30 cost limits are stated in.
    *
-   * A request is priced from the input/output tokens its provider reported and
+   * A request is priced from the four token buckets its provider reported and
    * the rate of the route it ran on, and the price is persisted with the request,
    * so a later change of this table never rewrites what work already cost. A
    * route with no entry here has an **unknown** cost — never a free one — and a
@@ -1039,6 +1052,23 @@ export interface Config {
    * rather than silently reading as "no retries".
    */
   providerRetryEnvelope?: number
+  /** Shared across MyWork workspaces in this controller; an absent provider is unlimited. */
+  providerConcurrency?: Readonly<Record<string, number>>
+}
+
+export function providerConcurrencyOf(config?: Config): Readonly<Record<string, number>> | undefined {
+  const value: unknown = config?.providerConcurrency
+  if (value === undefined) return undefined
+  if (value === null || typeof value !== 'object' || Array.isArray(value)
+    || (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)) {
+    throw new TypeError('dsh-mywork: providerConcurrency must be a record of actual provider IDs and positive safe integer caps')
+  }
+  const caps: Record<string, number> = Object.create(null) as Record<string, number>
+  for (const [provider, cap] of Object.entries(value)) {
+    if (!provider.trim() || typeof cap !== 'number' || !Number.isSafeInteger(cap) || cap < 1) throw new TypeError('dsh-mywork: providerConcurrency requires positive safe integer caps')
+    caps[provider] = cap
+  }
+  return Object.freeze(caps)
 }
 
 /**
@@ -1182,6 +1212,7 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   // before anything is composed, so a profile typo fails the mount.
   const modelRates = modelRatesOf(config)
   const providerRetryEnvelope = providerRetryEnvelopeOf(config)
+  const providerConcurrency = providerConcurrencyOf(config)
   const clock = resolveClock(ctx)
   const service = new MyWorkControllerService(ctx, resolved, clock)
   const adapters = new MyWorkAdaptersService(ctx)
@@ -1214,6 +1245,9 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     // declared retry envelope reserves every provider call before the first one.
     ...(modelRates === undefined ? {} : { rates: modelRates }),
     retryEnvelope: providerRetryEnvelope,
+    canDispatch: () => app.lease?.holdsLease() === true,
+    callCompletion: steps => readCompletedModelRequests(ctx.get('sessionController'), steps),
+    ...(providerConcurrency === undefined ? {} : { providerConcurrency }),
     // The doctor reports the meter's real availability: the service is resolved on
     // every probe, so a reloaded or absent `tokenMeter` plugin is reported honestly.
     meterAvailable: () => tokenMeterAvailable(ctx),
@@ -1315,6 +1349,7 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     // from its own entry point and owns its own stop (§5.1, MW-028 E-44).
     mode: 'embedded',
     ...(agentLiveness === undefined ? {} : { agentLiveness }),
+    modelRequestCalls: modelRequests,
   })
   // The board (ADR-029, B-12/B-14). It resolves the task graph and the MyWork
   // store on every read — both arrive after this point (the store opens in
@@ -1366,6 +1401,7 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
       // The board goes first: it only reads through the registry, so it must be
       // silent before the registrations under it are taken away.
       board.stop()
+      modelRequests.shutdown()
       service.stop()
       return app.stop().then(() => {
         adapters.close()

@@ -62,8 +62,18 @@ async function mountRow(config) {
   } finally {
     process.stderr.write = write
   }
-  return { lines: lines.join(''), dispose: () => fiber.dispose() }
+  return { lines: lines.join(''), service: ctx.get('myworkController'), dispose: () => fiber.dispose() }
 }
+
+test('the production row enforces its configured provider cap and exposes call-time completeness', async () => {
+  const row = await mountRow({ providerConcurrency: { 'opencode-go': 2 } })
+  try {
+    const diagnostics = row.service.modelRequestDiagnostics()
+    const provider = diagnostics.find(report => report.check === 'model-request.provider.opencode-go')
+    assert.match(provider.detail, /configured: 2; enforced: true; active: 0; queued: 0; unknown: 0; peak: 0/)
+    assert.equal(diagnostics.find(report => report.check === 'model-request.wall-time').severity, 'ok')
+  } finally { await row.dispose() }
+})
 
 test('a live row lacks only the isolation: the context port is composed per request', async () => {
   assertScratchHome()

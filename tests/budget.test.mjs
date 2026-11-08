@@ -99,7 +99,7 @@ test('a call whose usage nobody reported leaves the token total unknown', () => 
 test('a route without a rate has an unknown cost, and an unknown count cannot be priced', () => {
   const route = { provider: 'opencode-go', model: 'deepseek-v4.1-flash' }
   const rate = { provider: route.provider, model: route.model, inputPerToken: 2, outputPerToken: 3 }
-  const tokens = { input: core.knownAmount(1_000), output: core.knownAmount(500) }
+  const tokens = { input: core.knownAmount(1_000), output: core.knownAmount(500), cacheRead: core.knownAmount(0), cacheWrite: core.knownAmount(0) }
 
   assert.equal(core.amountValue(core.modelCallCost(route, rate, tokens)), 3_500)
   assert.equal(core.modelRateOf({ 'opencode-go/deepseek-v4.1-flash': rate }, route), rate)
@@ -477,7 +477,7 @@ test('every §30 limit is declared, scoped, and actually read by the gate', () =
 test('a priced run is stopped by its own ceiling, with the reason and the numbers', () => {
   const route = { provider: 'opencode-go', model: 'deepseek-v4.1-flash' }
   const rate = { provider: route.provider, model: route.model, inputPerToken: 2, outputPerToken: 3 }
-  const cost = core.modelCallCost(route, rate, core.readCallTokens({ inputTokens: 100, outputTokens: 100 }))
+  const cost = core.modelCallCost(route, rate, core.readCallTokens({ inputTokens: 100, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 }))
   assert.equal(core.amountValue(cost), 500)
 
   const limits = { maxCostPerTask: 500 }
@@ -539,4 +539,62 @@ test('a malformed limit, ledger, or request fails loud', () => {
   assert.throws(() => core.chargeConsumption(contracts.EMPTY_BUDGET_CONSUMPTION, { steps: -1 }), TypeError)
   assert.throws(() => core.chargeConsumption(contracts.EMPTY_BUDGET_CONSUMPTION, { steps: 1.5 }), TypeError)
   assert.throws(() => decide({ limits: {}, ledgers: [taskLedger({ steps: 1.5 })], request: { kind: 'step' } }), TypeError)
+})
+
+test('cache buckets join uncached input and output exactly once in tokens and cost', () => {
+  const route = { provider: 'p', model: 'm' }
+  const tokens = core.readCallTokens({ inputTokens: 100, cacheReadTokens: 50, cacheWriteTokens: 20, outputTokens: 10, reasoningTokens: 8 })
+  assert.deepEqual(tokens.total, { kind: 'known', value: 180 })
+  assert.deepEqual(tokens.cacheRead, { kind: 'known', value: 50 })
+  assert.deepEqual(tokens.cacheWrite, { kind: 'known', value: 20 })
+  assert.deepEqual(core.modelCallCost(route, { ...route, inputPerToken: 2, cacheReadPerToken: 0.2, cacheWritePerToken: 4, outputPerToken: 3 }, tokens), { kind: 'known', value: 320 })
+})
+
+test('aggregate usage preserves a known total while only a unique missing bucket can be derived', () => {
+  const aggregate = core.readCallTokens({ totalTokens: 180 })
+  assert.deepEqual(aggregate.total, { kind: 'known', value: 180 })
+  for (const name of ['input', 'cacheRead', 'cacheWrite', 'output']) assert.equal(aggregate[name].kind, 'unknown')
+  const derived = core.readCallTokens({ totalTokens: 180, inputTokens: 100, cacheReadTokens: 50, outputTokens: 10 })
+  assert.deepEqual(derived.cacheWrite, { kind: 'known', value: 20 })
+  assert.equal(core.readCallTokens({ inputTokens: 100, outputTokens: 10 }).total.kind, 'unknown')
+  const route = { provider: 'p', model: 'm' }
+  assert.equal(core.modelCallCost(route, { ...route, inputPerToken: 2, outputPerToken: 3 }, aggregate).kind, 'unknown')
+})
+
+test('invalid token counts, inconsistent totals and token sum overflow remain unknown', () => {
+  const complete = { inputTokens: 100, cacheReadTokens: 50, cacheWriteTokens: 20, outputTokens: 10 }
+  for (const usage of [
+    { ...complete, inputTokens: 0.5 },
+    { ...complete, cacheReadTokens: Number.MAX_SAFE_INTEGER + 1 },
+    { ...complete, cacheWriteTokens: -1 },
+    { ...complete, outputTokens: Infinity },
+    { ...complete, totalTokens: 179 },
+    { ...complete, totalTokens: '180' },
+    { totalTokens: 9, inputTokens: 10 },
+    { ...complete, inputTokens: Number.MAX_SAFE_INTEGER },
+  ]) assert.equal(core.readCallTokens(usage).total.kind, 'unknown', JSON.stringify(usage))
+  const inconsistent = core.readCallTokens({ ...complete, totalTokens: 179 })
+  assert.equal(inconsistent.input.kind, 'unknown', 'a contradictory report cannot supply a trusted price split')
+})
+
+test('only proven zero buckets need no rate and omitted cache buckets are unknown', () => {
+  const route = { provider: 'p', model: 'm' }
+  const rate = { ...route, inputPerToken: 2, outputPerToken: 3 }
+  const zeros = core.readCallTokens({ inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 })
+  assert.deepEqual(core.modelCallCost(route, undefined, zeros), { kind: 'known', value: 0 })
+  assert.deepEqual(core.modelCallCost(route, undefined, core.readCallTokens({ totalTokens: 0 })), { kind: 'known', value: 0 }, 'a zero total proves every missing nonnegative bucket is zero')
+  assert.equal(core.modelCallCost(route, rate, { input: core.knownAmount(1), output: core.knownAmount(1) }).kind, 'unknown')
+  const cached = core.readCallTokens({ inputTokens: 0, cacheReadTokens: 1, cacheWriteTokens: 0, outputTokens: 0 })
+  assert.equal(core.modelCallCost(route, rate, cached).kind, 'unknown')
+  assert.equal(core.modelCallCost(route, { ...rate, cacheReadPerToken: 0 }, cached).value, 0)
+  for (const name of ['cacheReadPerToken', 'cacheWritePerToken']) {
+    for (const value of [-1, NaN, Infinity]) assert.throws(() => core.modelRateOf({ 'p/m': { ...rate, [name]: value } }, route), TypeError)
+  }
+})
+
+test('amount and price overflow produce unknown instead of throwing or becoming infinite', () => {
+  assert.equal(core.addAmounts(core.knownAmount(Number.MAX_VALUE), core.knownAmount(Number.MAX_VALUE)).kind, 'unknown')
+  const route = { provider: 'p', model: 'm' }
+  const tokens = core.readCallTokens({ inputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 })
+  assert.equal(core.modelCallCost(route, { ...route, inputPerToken: Number.MAX_VALUE, outputPerToken: 0 }, tokens).kind, 'unknown')
 })
