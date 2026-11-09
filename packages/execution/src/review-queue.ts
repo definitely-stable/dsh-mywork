@@ -30,6 +30,16 @@
  *   has — {@link ReviewQueue.ruleOnAutomaticVerdict} — answers with a ruling
  *   from `AUTO_REVIEW_RULING_KINDS`, whose vocabulary contains no approval
  *   (D15, F-57, R-42).
+ * - **The gate admission is the *code* plan's verification.** Full T09's §19
+ *   rule — "no review without a passing gate set for this exact head" — verifies
+ *   a code change. The five non-Git plans record no workspace gates by design
+ *   (`worker.ts`'s `gateVerdictsFor`: their verification is their own required
+ *   evidence plus the work-acceptance decision), so the strict gate admission is
+ *   applied to the `git-merge` plan only; a non-Git review is admitted on its
+ *   evidence package with `gates: []`, which `ReviewEvidenceInput` states is the
+ *   honest shape for a run with no gate. The relaxation is **plan-scoped and
+ *   read from the durable attempt**: `code` — including an absent/`NULL` plan —
+ *   keeps the unchanged, strict check, so it cannot leak to the code path.
  *
  * Everything is timestamped from the injected `ClockPort`, and every mutation is
  * a compare-and-set on `revision`, so a repeated call changes nothing and is
@@ -51,6 +61,7 @@ import {
   REVIEW_VERDICT_SCHEMA,
   REVIEW_VERDICTS,
   REVIEW_VERDICTS_PASSING,
+  resolveWorkTypePlan,
   TRUSTED_CONTEXT_TRUST,
   type AgentId,
   type AgentInstanceId,
@@ -2136,24 +2147,39 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
       const reviewed = readReviewedArtifact(command?.evidence?.reviewed, 'evidence.reviewed', meta)
       if (!reviewed.ok) return fail(reviewed.error, meta)
 
-      // §19, E-17: no passing required gate for this exact head means no review.
-      // The gate check is called from here — the review queue is its only caller
-      // on the admission path — and a malformed argument is refused rather than
-      // thrown, so this method keeps its `Result` contract.
-      const gateResults = readGateResults(store, attempt.value.id)
-      if (!gateResults.ok) return fail(gateResults.error, meta)
-      let gates: Result<GateAdmission>
-      try {
-        gates = assertGatesSatisfied(attempt.value.id, reviewed.value.headSha, gateResults.value)
-      } catch (error) {
-        return refuse(
-          'CONTRACT_MISMATCH',
-          `dsh-mywork: the gates of attempt "${attempt.value.id}" could not be judged for head ${reviewed.value.headSha}: ${String((error as Error)?.message ?? error)}`,
-          { attemptId: attempt.value.id, headSha: reviewed.value.headSha },
-          meta,
-        )
+      // Full T09 (plan 28 §E1; Lead-approved slice-E scope extension): the §19
+      // gate admission verifies the *code* plan. The five non-Git plans record no
+      // workspace gate verdicts by design — their worker runs the code gates only
+      // for a `git-merge` plan (`worker.ts`'s `gateVerdictsFor`) because their
+      // verification is their own required evidence plus the work-acceptance
+      // question — so a non-Git attempt can only ever satisfy the strict check by
+      // refusing every review. The plan is read from the **durable** attempt row
+      // (absent/`NULL` is `code`, the documented back-compat) and only the
+      // `git-merge` plan keeps the unchanged gate-results check: the relaxation
+      // is plan-scoped and cannot leak to `code`.
+      const plan = resolveWorkTypePlan(attempt.value.workType)
+      let admittedGates: readonly GateAdmission['results'][number][] = Object.freeze([])
+      if (plan.integration === 'git-merge') {
+        // §19, E-17: no passing required gate for this exact head means no review.
+        // The gate check is called from here — the review queue is its only caller
+        // on the admission path — and a malformed argument is refused rather than
+        // thrown, so this method keeps its `Result` contract.
+        const gateResults = readGateResults(store, attempt.value.id)
+        if (!gateResults.ok) return fail(gateResults.error, meta)
+        let gates: Result<GateAdmission>
+        try {
+          gates = assertGatesSatisfied(attempt.value.id, reviewed.value.headSha, gateResults.value)
+        } catch (error) {
+          return refuse(
+            'CONTRACT_MISMATCH',
+            `dsh-mywork: the gates of attempt "${attempt.value.id}" could not be judged for head ${reviewed.value.headSha}: ${String((error as Error)?.message ?? error)}`,
+            { attemptId: attempt.value.id, headSha: reviewed.value.headSha },
+            meta,
+          )
+        }
+        if (!gates.ok) return fail(gates.error, meta)
+        admittedGates = gates.value.results
       }
-      if (!gates.ok) return fail(gates.error, meta)
 
       // The graph is the authority for the task's state (§7): the queue reads it
       // and refuses, rather than moving the task into a state the worker owns.
@@ -2195,7 +2221,7 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
               meta,
             )
           }
-          return ok(Object.freeze({ claim, evidence: stored, gates: gates.value.results, created: false }), meta)
+          return ok(Object.freeze({ claim, evidence: stored, gates: admittedGates, created: false }), meta)
         }
 
         const claim: ReviewClaim = Object.freeze({
@@ -2232,7 +2258,7 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
           claim.requestedAt,
           claim.updatedAt,
         )
-        return ok(Object.freeze({ claim, evidence: evidence.value, gates: gates.value.results, created: true }), meta)
+        return ok(Object.freeze({ claim, evidence: evidence.value, gates: admittedGates, created: true }), meta)
       })
     },
 
@@ -2670,6 +2696,15 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
           )
         }
 
+        // Full T09 (plan 28 §B2/B3): the successor continues the same task's work,
+        // so it **inherits** the plan the reviewed attempt recorded durably rather
+        // than being defaulted to `code`. Without this, a non-Git task whose review
+        // is rejected would resume under a durable code plan while its admission
+        // carries the task's real work type, and the worker's durable-vs-admission
+        // cross-check would refuse the successor with `work-type-plan-mismatch`.
+        // Absent stays absent: a legacy attempt records no plan, and `code` is the
+        // documented reading of that.
+        const reviewedAttempt = readAttempt(tx, stored.attemptId)
         const attempt: AttemptRecord = Object.freeze({
           id: command.newAttemptId ?? `A-${randomUUID()}`,
           taskId: stored.taskId,
@@ -2693,6 +2728,7 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
           // `review-reject:` prefix the continuation is found by does not move.
           operationId: `review-reject:${stored.reviewId.replace(/-/g, '').slice(0, 12)}`,
           createdAt: at,
+          ...(reviewedAttempt?.workType === undefined ? {} : { workType: reviewedAttempt.workType }),
         })
         insertAttempt(tx, attempt)
         // R-81а: the successor is registered with the checkout of the attempt it

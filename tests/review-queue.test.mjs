@@ -147,7 +147,8 @@ function fakeGit({ head = HEAD_A, diffHash = DH_A } = {}) {
 
 /**
  * Open a controller database carrying every schema the review queue writes
- * through, with the review migration at the version the **allocator** handed out.
+ * through, with the review migration and full T09's durable attempt-plan column
+ * at the versions the **allocator** handed out (§1.6, D08).
  */
 async function openQueueDatabase(clock) {
   const path = join(tempDir(), 'controller.sqlite')
@@ -159,14 +160,19 @@ async function openQueueDatabase(clock) {
   const book = await storage.openStore({ path, migrations: baseMigrations, clock: { now: () => clock.nowMs } })
   const allocator = allocatorModule.createMigrationAllocator(book, { now: () => clock.nowMs })
   const version = allocator.allocate({ key: execution.REVIEW_CLAIM_ALLOCATION_KEY })
+  // Full T09 (plan 28 §B1): the review admission reads the durable plan of the
+  // attempt, so this database carries the additive `attempt.work_type` column too.
+  // Its number, like the review migration's, is allocated and never typed here.
+  const workTypeVersion = allocator.allocate({ key: 'attempt-work-type' })
   book.close()
   const migration = execution.createReviewClaimMigration({ version })
+  const workTypeMigration = execution.createAttemptWorkTypeMigration(workTypeVersion)
   const store = await storage.openStore({
     path,
-    migrations: [...baseMigrations, migration],
+    migrations: [...baseMigrations, migration, workTypeMigration],
     clock: { now: () => clock.nowMs },
   })
-  return { store, migration, version }
+  return { store, migration, workTypeMigration, version }
 }
 
 /** Store one artifact and answer with its reference. */
@@ -218,7 +224,7 @@ function recordGatePass(store, attemptId, headSha, now) {
 }
 
 /** Insert one attempt through the package's own store helpers, and settle it when asked. */
-function insertAttempt(store, { id, state = 'created', settled = false, agentId = 'Neo-1' }, now) {
+function insertAttempt(store, { id, state = 'created', settled = false, agentId = 'Neo-1', workType }, now) {
   return store.transaction(tx => {
     const fence = execution.allocateFence(tx, 'T-1', now)
     execution.insertAttempt(tx, {
@@ -233,16 +239,19 @@ function insertAttempt(store, { id, state = 'created', settled = false, agentId 
       leaseExpiresAt: now + 60_000,
       operationId: `op-${id}`,
       createdAt: now,
+      // Full T09 (plan 28 §B2): the plan is fixed on the attempt by the INSERT that
+      // mints it. Absent keeps the documented `absent ⇒ code` back-compat.
+      ...(workType === undefined ? {} : { workType }),
     })
     if (settled) execution.settleAttempt(tx, id, state, 'completed', now + 1)
     return fence
   })
 }
 
-/** A queue wired to a fresh database, with one settled attempt and a passing gate. */
+/** A queue wired to a fresh database, with one settled attempt and (by default) a passing gate. */
 async function harness(options = {}) {
   const clock = fakeClock()
-  const { store, migration, version } = await openQueueDatabase(clock)
+  const { store, migration, workTypeMigration, version } = await openQueueDatabase(clock)
   const graph = fakeGraph(options.taskState ?? 'awaiting-review')
   const git = fakeGit()
   const queue = execution.createReviewQueue({
@@ -253,10 +262,22 @@ async function harness(options = {}) {
     git: git.port,
   })
   const attemptId = options.attemptId ?? 'A-1'
-  insertAttempt(store, { id: attemptId, state: 'running', settled: true, agentId: options.agentId ?? 'Neo-1' }, clock.nowMs)
+  insertAttempt(
+    store,
+    {
+      id: attemptId,
+      state: 'running',
+      settled: true,
+      agentId: options.agentId ?? 'Neo-1',
+      ...(options.workType === undefined ? {} : { workType: options.workType }),
+    },
+    clock.nowMs,
+  )
   const refs = evidenceRefs(store, attemptId, clock.nowMs)
-  const gate = recordGatePass(store, attemptId, HEAD_A, clock.nowMs)
-  return { clock, store, migration, version, graph, git, queue, attemptId, refs, gate }
+  // `recordGate: false` models the non-Git plan's worker, which runs no workspace
+  // gates (`worker.ts`'s `gateVerdictsFor`) and therefore stores no verdict.
+  const gate = options.recordGate === false ? undefined : recordGatePass(store, attemptId, HEAD_A, clock.nowMs)
+  return { clock, store, migration, workTypeMigration, version, graph, git, queue, attemptId, refs, gate }
 }
 
 /** The evidence input for the settled attempt of a harness. */
@@ -264,7 +285,7 @@ function evidenceInput(harness, overrides = {}) {
   return {
     reviewed: { headSha: HEAD_A, diffHash: DH_A },
     diff: harness.refs.diff,
-    gates: [harness.gate],
+    gates: harness.gate === undefined ? [] : [harness.gate],
     workerReport: harness.refs.workerReport,
     contextSnapshot: harness.refs.contextSnapshot,
     checkpoint: harness.refs.checkpoint,
@@ -465,6 +486,113 @@ test('a live worker attempt and a live review of one task are never both live', 
     assert.equal(h.queue.liveReviews('W-1').length, 1)
     assert.equal(h.queue.liveAttemptOf('T-1'), undefined)
     assert.equal(liveWorkerAttempts() + reviewAttempts(), 1)
+  } finally {
+    h.store.close()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Full T09 (plan 28 §E1; Lead-approved slice-E scope extension): the §19 gate
+// admission is the `git-merge` plan's verification. A non-Git plan runs no
+// workspace gates by design (`worker.ts`'s `gateVerdictsFor`) and is verified by
+// its own required evidence plus the work-acceptance decision, so its review is
+// admitted on an empty gate set; `code` keeps the unchanged, strict check and the
+// relaxation cannot leak to it.
+// ---------------------------------------------------------------------------
+
+test('a non-Git plan is admitted with zero gate-result evidence and the review carries no gates', async () => {
+  const h = await harness({ workType: 'research', recordGate: false })
+  try {
+    // The premise, not an assumption: the attempt really carries no verdict, which
+    // is exactly what the non-Git worker produces.
+    const gateRows = h.store.transaction(tx => tx.get("SELECT COUNT(*) AS n FROM artifacts WHERE kind = 'gate-result'").n)
+    assert.equal(gateRows, 0, 'the non-Git attempt ran no workspace gates, so no gate-result exists')
+
+    const requested = await h.queue.requestReview({
+      attemptId: h.attemptId,
+      evidence: evidenceInput(h, { gates: [] }),
+      meta: meta('op-nongit'),
+    })
+    assert.equal(requested.ok, true, requested.ok ? '' : `${requested.error.code}: ${requested.error.message}`)
+    assert.equal(requested.value.created, true)
+    assert.deepEqual([...requested.value.gates], [], 'a plan that ran no gates admits an empty gate set')
+    assert.equal(requested.value.claim.state, 'queued')
+    assert.equal(requested.value.claim.attemptId, h.attemptId)
+    // Everything else about the admission is untouched: the review is about the
+    // head and the diff the evidence package named.
+    assert.equal(requested.value.claim.headSha, HEAD_A)
+    assert.equal(requested.value.claim.diffHash, DH_A)
+    const stored = h.store.transaction(tx =>
+      tx.get('SELECT state, head_sha, diff_hash FROM review_claim WHERE review_id = ?', requested.value.claim.reviewId))
+    assert.equal(stored.state, 'queued')
+    assert.equal(stored.head_sha, HEAD_A)
+    assert.equal(stored.diff_hash, DH_A)
+
+    // The request stays idempotent: the plan-awareness did not change replay.
+    const retry = await h.queue.requestReview({
+      attemptId: h.attemptId,
+      evidence: evidenceInput(h, { gates: [] }),
+      meta: meta('op-nongit-2'),
+    })
+    assert.equal(retry.ok, true, retry.ok ? '' : retry.error.message)
+    assert.equal(retry.value.created, false, 'the same request replays the same review')
+    assert.equal(retry.value.claim.reviewId, requested.value.claim.reviewId)
+    // The idempotent-replay branch returns the admitted set too: a regression that
+    // emptied `gates` only on the fresh branch would pass every other assertion.
+    assert.deepEqual([...retry.value.gates], [], 'the replayed request reports the same empty gate set')
+
+    // Every non-Git plan is admitted the same way; the rule is the *plan's*
+    // integration, not a hard-coded type list.
+    for (const workType of ['analysis', 'document', 'manual', 'non-git-ops']) {
+      const other = await harness({ workType, recordGate: false })
+      try {
+        const admitted = await other.queue.requestReview({
+          attemptId: other.attemptId,
+          evidence: evidenceInput(other, { gates: [] }),
+          meta: meta(`op-${workType}`),
+        })
+        assert.equal(admitted.ok, true, `${workType}: ${admitted.ok ? '' : `${admitted.error.code}: ${admitted.error.message}`}`)
+        assert.deepEqual([...admitted.value.gates], [], `${workType}: no gate set`)
+      } finally {
+        other.store.close()
+      }
+    }
+  } finally {
+    h.store.close()
+  }
+})
+
+test('the strict gate admission is byte-identical for the git-merge plan, so the relaxation cannot leak to code', async () => {
+  // Negative control: both the explicit `code` plan and the absent/`NULL` legacy
+  // plan (the documented `absent ⇒ code` back-compat) keep refusing a review whose
+  // attempt has no passing gate-result — the exact pre-T09 behaviour.
+  for (const options of [{ workType: 'code', recordGate: false }, { recordGate: false }]) {
+    const h = await harness(options)
+    try {
+      const refused = await h.queue.requestReview({
+        attemptId: h.attemptId,
+        evidence: evidenceInput(h, { gates: [] }),
+        meta: meta('op-code'),
+      })
+      assert.equal(refused.ok, false, `${String(options.workType)}: the code path must refuse without gates`)
+      assert.equal(refused.error.code, 'TASK_CONFLICT')
+      assert.equal(refused.error.details.refusal, 'REVIEW_GATES_MISSING', 'the existing typed refusal is unchanged')
+      const rows = h.store.transaction(tx => tx.get('SELECT COUNT(*) AS n FROM review_claim').n)
+      assert.equal(rows, 0, 'the refusal wrote no review row')
+    } finally {
+      h.store.close()
+    }
+  }
+
+  // Positive control: an explicit `code` plan WITH the passing gate is admitted
+  // exactly as before, so the dispatch is a true no-op on the code path.
+  const h = await harness({ workType: 'code' })
+  try {
+    const requested = await h.queue.requestReview({ attemptId: h.attemptId, evidence: evidenceInput(h), meta: meta('op-code-ok') })
+    assert.equal(requested.ok, true, requested.ok ? '' : requested.error.message)
+    assert.equal(requested.value.created, true)
+    assert.equal(requested.value.gates.length, 1, 'the code plan still reports its admitted gate set')
+    assert.equal(requested.value.gates[0].id, 'unit')
   } finally {
     h.store.close()
   }
