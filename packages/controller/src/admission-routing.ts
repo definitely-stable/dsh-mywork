@@ -83,7 +83,9 @@ import type {
   TaskGraphPort,
   TaskId,
   WorkspaceId,
+  WorkType,
 } from '@dsh-mywork/contracts'
+import { isWorkType } from '@dsh-mywork/contracts'
 import { defineOperationMeta } from '@dsh-mywork/core'
 import type { SchedulerAdmitPort } from '@dsh-mywork/scheduler'
 
@@ -326,6 +328,31 @@ function revisionOf(answer: unknown, taskId: TaskId): ObservedRevision {
 }
 
 /**
+ * Read the work type out of the task the graph answered with (full T09; plan 28
+ * §B2).
+ *
+ * This route is where the §9 claim that **creates the attempt** is issued, so the
+ * plan has to be decided from the task this route already read and carried on the
+ * `ClaimCommand`; otherwise the attempt row records no plan and every non-`code`
+ * launch would mismatch the row it was minted from. Only a readable value is
+ * passed:
+ *
+ * - the projection's per-card `workTypeProblem` marker means the reserved metadata
+ *   key is unreadable, and the composed sink's launch precheck refuses that
+ *   decision before the routing runs — this route does not invent a plan for it;
+ * - absent stays absent, the documented `absent ⇒ code` rule every pre-T09 task
+ *   relies on.
+ * @param answer - what `graph.get(taskId)` answered.
+ * @returns the readable work type, or `undefined` when there is none to pass.
+ */
+function workTypeOf(answer: unknown): WorkType | undefined {
+  if (answer === null || typeof answer !== 'object') return undefined
+  const task = answer as { readonly workType?: unknown; readonly workTypeProblem?: unknown }
+  if (task.workTypeProblem !== undefined) return undefined
+  return isWorkType(task.workType) ? task.workType : undefined
+}
+
+/**
  * Read the saga's answer.
  *
  * The port is typed, but it is still a boundary: an answer this module cannot read
@@ -527,6 +554,11 @@ export function createAdmissionRouting(deps: AdmissionRoutingDeps): AdmissionRou
     }
     const observed = revisionOf(answer, admission.taskId)
     if (!observed.valid) return refused(CODE_CONTRACT_MISMATCH, observed.reason)
+    // Full T09 (plan 28 §B2): the plan is decided from the same task read this
+    // route already paid for, and travels on the claim so the attempt row records
+    // it durably. Unreadable stays unpassed: the composed precheck refuses that
+    // decision before this route is reached.
+    const workType = workTypeOf(answer)
 
     // Step 5: mint. The key is the decision (§7); the epoch is the deployment's,
     // and an absent epoch is an absent field — the saga records its own zero.
@@ -563,6 +595,11 @@ export function createAdmissionRouting(deps: AdmissionRoutingDeps): AdmissionRou
       expectedRevision: observed.revision,
       agentId: admission.agentId,
       leaseMs,
+      // Full T09 (plan 28 §B2): the durable plan of the attempt this claim creates
+      // (absent ⇒ `code`, the pre-T09 rule). The saga writes it in the same INSERT
+      // that mints the attempt, so launch/resume compare a recorded plan instead of
+      // re-deriving one from mutable task metadata.
+      ...(workType === undefined ? {} : { workType }),
       meta,
     }
     let reply: Result<ClaimOutcome>

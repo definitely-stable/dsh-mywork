@@ -32,9 +32,11 @@ import type {
   Revision,
   TaskId,
   WorkspaceId,
+  WorkType,
 } from '@dsh-mywork/contracts'
 import { isCounter } from '@dsh-mywork/core'
 
+import { assertAttemptWorkTypeSchema } from './attempt-work-type.ts'
 import { ExecutionError } from './errors.ts'
 
 /** One `claim_intent` row as SQLite returns it. */
@@ -73,6 +75,14 @@ interface AttemptRow {
   readonly operation_id: string
   readonly created_at: number
   readonly settled_at: number | null
+  /**
+   * The durable work-type plan (full T09; plan 28 §B1).
+   *
+   * Optional because the column is added by an allocated migration: a database
+   * opened without it returns no such key, and such a row reads as "no plan was
+   * recorded", which is the documented `absent ⇒ code` rule.
+   */
+  readonly work_type?: string | null
 }
 
 /** One `claim_step` row as SQLite returns it. */
@@ -121,6 +131,14 @@ function toAttempt(row: AttemptRow): AttemptRecord {
     leaseExpiresAt: Number(row.lease_expires_at),
     operationId: String(row.operation_id),
     createdAt: Number(row.created_at),
+    // Full T09 (plan 28 §B1/B2): the plan the claim fixed on the attempt. `NULL`
+    // — the value a pre-T09 row and a claim that named no work type carry — reads
+    // as absent, and absent means `code`; `workTypePlanMismatch` is where an
+    // unreadable stored value is refused rather than silently planned. The raw
+    // value is kept (not filtered here) so that refusal can see it.
+    ...(row.work_type === null || row.work_type === undefined
+      ? {}
+      : { workType: String(row.work_type) as WorkType }),
     ...(row.settled_at === null ? {} : { settledAt: Number(row.settled_at) }),
   })
 }
@@ -354,30 +372,66 @@ export function readSagaAttempt(executor: ClaimExecutor, operationId: OperationI
  * card's third acceptance criterion names: at most one authoritative execution
  * lease per task. The refusal is reported as `conflict` with the reason, not as a
  * raw SQLite error, because a caller has to be able to tell it from a bug.
+ *
+ * **The work-type plan is written by this same statement** (full T09; plan 28
+ * §B2): the plan is fixed when the attempt is created, not re-derived later. When
+ * the caller names no work type the statement is the pre-T09 one — absent means
+ * `code`, so a database opened without the additive migration keeps every accepted
+ * claim path working, and a claim that *does* name a plan gets the typed
+ * `schema-missing` of {@link assertAttemptWorkTypeSchema} instead of a raw "no such
+ * column" that the conflict wrapper would misreport as a lost lease race.
  * @param executor - transaction to write through.
  * @param attempt - the attempt to record.
  * @throws {ExecutionError} `conflict` when the task already has a live attempt.
+ * @throws {ExecutionError} `schema-missing` when a plan is named and the column is absent.
  */
 export function insertAttempt(executor: ClaimExecutor, attempt: AttemptRecord): void {
+  const workType = attempt.workType
   try {
-    executor.run(
-      `INSERT INTO attempt
-         (attempt_id, task_id, workspace_id, agent_id, state, revision, fence,
-          controller_epoch, lease_expires_at, operation_id, created_at, settled_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
-      attempt.id,
-      attempt.taskId,
-      attempt.workspaceId,
-      attempt.agentId,
-      attempt.state,
-      attempt.revision,
-      attempt.fence,
-      attempt.controllerEpoch,
-      attempt.leaseExpiresAt,
-      attempt.operationId,
-      attempt.createdAt,
-    )
+    if (workType === undefined) {
+      executor.run(
+        `INSERT INTO attempt
+           (attempt_id, task_id, workspace_id, agent_id, state, revision, fence,
+            controller_epoch, lease_expires_at, operation_id, created_at, settled_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+        attempt.id,
+        attempt.taskId,
+        attempt.workspaceId,
+        attempt.agentId,
+        attempt.state,
+        attempt.revision,
+        attempt.fence,
+        attempt.controllerEpoch,
+        attempt.leaseExpiresAt,
+        attempt.operationId,
+        attempt.createdAt,
+      )
+    } else {
+      assertAttemptWorkTypeSchema(executor)
+      executor.run(
+        `INSERT INTO attempt
+           (attempt_id, task_id, workspace_id, agent_id, state, revision, fence,
+            controller_epoch, lease_expires_at, operation_id, created_at, settled_at, work_type)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+        attempt.id,
+        attempt.taskId,
+        attempt.workspaceId,
+        attempt.agentId,
+        attempt.state,
+        attempt.revision,
+        attempt.fence,
+        attempt.controllerEpoch,
+        attempt.leaseExpiresAt,
+        attempt.operationId,
+        attempt.createdAt,
+        workType,
+      )
+    }
   } catch (error) {
+    // A typed schema refusal is the migration's answer, not a lost lease race;
+    // re-wrapping it as `conflict` would send the operator looking for a
+    // concurrent claim that does not exist.
+    if (error instanceof ExecutionError) throw error
     throw new ExecutionError(
       'conflict',
       `dsh-mywork: task "${attempt.taskId}" already holds an authoritative execution lease`,

@@ -33,6 +33,7 @@ import {
   MAX_CLAIMANT_LENGTH,
   MYWORK_ERROR_CODES,
   WORKTREE_REFUSAL_CODES,
+  isWorkType,
   resolveWorktreeRefusal,
   type AttemptId,
   type AttemptRecord,
@@ -61,6 +62,7 @@ import {
   type WorktreeRefusal,
   type WorktreeRegistration,
   type WorktreeRequest,
+  type WorkType,
 } from '@dsh-mywork/contracts'
 import {
   assertControllerEpoch,
@@ -71,6 +73,8 @@ import {
   MyWorkError,
   ok,
   reconcileClaim,
+  workTypePlanMismatch,
+  workTypePlanRefusal,
 } from '@dsh-mywork/core'
 import { appendAuditEntry, putArtifact } from '@dsh-mywork/evidence'
 import type { MyWorkStore, MyWorkTransaction } from '@dsh-mywork/storage'
@@ -413,6 +417,15 @@ function requireClaim(command: ClaimCommand): void {
     throw new ExecutionError('invalid-input', 'dsh-mywork: leaseMs must be a positive integer')
   }
   if (input['attemptId'] !== undefined) requireText(input['attemptId'], 'attemptId')
+  // Full T09 (plan 28 §B2): a claim that names a work type names one of the six
+  // ADR028 values, or it is a malformed command — never a value a plan could be
+  // resolved from. Absent stays `code`, the documented back-compatibility.
+  if (input['workType'] !== undefined && !isWorkType(input['workType'])) {
+    throw new ExecutionError(
+      'invalid-input',
+      `dsh-mywork: a claim's workType ${JSON.stringify(input['workType'])} is not one of the six work types (ADR028)`,
+    )
+  }
   requireObject(input['meta'], 'the operation identity')
 }
 
@@ -733,6 +746,7 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
     intent: ClaimIntent,
     agentId: string,
     leaseMs: number,
+    workType: WorkType | undefined,
   ): { readonly attempt: AttemptRecord; readonly superseded?: AttemptRecord } {
     const at = now()
     if (intent.attemptId !== undefined) {
@@ -781,6 +795,11 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
       leaseExpiresAt: at + leaseMs,
       operationId: intent.operationId,
       createdAt: at,
+      // Full T09 (plan 28 §B2): the plan is fixed by the same INSERT that mints
+      // the attempt, from the work type the claim named. Absent stays absent —
+      // `NULL` and "no work type named" are one documented state (⇒ `code`), so a
+      // pre-T09 caller's attempt reads exactly as it always did.
+      ...(workType === undefined ? {} : { workType }),
     })
     insertAttempt(tx, attempt)
     return Object.freeze({ attempt, ...(superseded === undefined ? {} : { superseded }) });
@@ -856,11 +875,20 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
    * crash-recovery case ("ClaimIntent exists, TaskGraph claimed, Attempt missing")
    * must run exactly the same code as the happy path — a second implementation of
    * the same steps is where a double execution would come from.
+   *
+   * `workType` is the plan the attempt is created under (full T09; plan 28 §B2).
+   * `claim` passes the value its command named; `recover` passes the task's current
+   * work type, because a recovered step 3 is the only moment that attempt's plan is
+   * decided and there is no earlier durable copy to re-read — the crash happened
+   * before the attempt row existed. A malformed value never reaches here: the
+   * callers refuse it before this function (and the INSERT's CHECK would refuse it
+   * anyway).
    */
   async function attemptAndComplete(
     intent: ClaimIntent,
     agentId: string,
     leaseMs: number,
+    workType: WorkType | undefined,
   ): Promise<Result<ClaimOutcome>> {
     const meta: OperationMeta = Object.freeze({
       operationId: intent.operationId,
@@ -909,7 +937,7 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
             details: { operationId: intent.operationId },
           })
         }
-        const created = createAttempt(tx, current, agentId, leaseMs)
+        const created = createAttempt(tx, current, agentId, leaseMs, workType)
         const steps = markStep(markStep(readSteps(tx, current.operationId), 'attempt', 'applied'), 'projection', 'pending')
         writeSteps(tx, current.operationId, steps)
         const moved = advanceIntent(tx, current.operationId, current.state, 'attempted', now(), {
@@ -1169,6 +1197,16 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
           meta,
         )
       }
+      // Full T09 (plan 28 §B2, ADR028): the plan is decided here, before §9 step 1
+      // writes anything and — the load-bearing part — before `attemptAndComplete`
+      // reaches `git.resolveHead` and `worktrees.prepare`. A plan whose execution
+      // this deployment cannot run is refused as a typed `CAPABILITY_UNSUPPORTED`,
+      // so no attempt row, no fence token, no checkout and no graph claim is
+      // created for work the deployment cannot execute. No currently declared plan
+      // is refused; the guard is what keeps "declared" from silently meaning
+      // "executed" when a later contract appends an execution plan.
+      const planRefusal = workTypePlanRefusal(command.workType)
+      if (planRefusal !== undefined) return fail(planRefusal, meta)
       const namedAttemptId = command.attemptId
       if (namedAttemptId !== undefined) {
         // R-81 precondition, checked before §9 step 1 writes anything. An intent
@@ -1342,7 +1380,7 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
         writeSteps(tx, intent.operationId, markStep(readSteps(tx, intent.operationId), 'claim', 'applied'))
       })
 
-      return attemptAndComplete(intent, command.agentId, command.leaseMs)
+      return attemptAndComplete(intent, command.agentId, command.leaseMs, command.workType)
     },
 
     async settle(command: AttemptSettlementCommand): Promise<Result<ClaimOutcome>> {
@@ -1688,6 +1726,13 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
         // and the lease window come from the recorded intent, so the recovered
         // attempt is the one the claim was admitted for; a saga that never recorded
         // them cannot have reached step 3, and is refused rather than guessed at.
+        // Full T09 (plan 28 §B2/B4): a recovered step 3 decides that attempt's
+        // plan, and there is no earlier durable copy to re-read — the crash
+        // happened before the attempt row existed. So the plan is decided from the
+        // task the recovery just observed, with the same refusals a claim uses: an
+        // unreadable work type is a typed `work-type-unreadable`, and a plan this
+        // deployment cannot run is a typed `CAPABILITY_UNSUPPORTED` — both before
+        // `attemptAndComplete` reaches the base pin and the checkout.
         if (intent.agentId === undefined || intent.leaseMs === undefined) {
           return fail(
             new MyWorkError('CONTRACT_MISMATCH', `dsh-mywork: the claim "${intent.operationId}" records no agent, so its attempt cannot be recovered`, {
@@ -1696,7 +1741,21 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
             meta,
           )
         }
-        const resumed = await attemptAndComplete(intent, intent.agentId, intent.leaseMs)
+        const recoveredWorkType = observed.task?.workType
+        const recoveredWorkTypeProblem = observed.task?.workTypeProblem
+        if (recoveredWorkTypeProblem !== undefined || (recoveredWorkType !== undefined && !isWorkType(recoveredWorkType))) {
+          // There is no durable side to compare here (the crash happened before the
+          // attempt existed), so the only question is readability: a marker or a
+          // value outside the closed six is the same typed `work-type-unreadable`
+          // the plan revalidation answers, never a silent `code`.
+          const problem = recoveredWorkTypeProblem
+            ?? `work type ${JSON.stringify(recoveredWorkType)} is not one of the six ADR028 work types`
+          const unreadable = workTypePlanMismatch(undefined, undefined, undefined, problem)
+          if (unreadable !== undefined) return fail(unreadable, meta)
+        }
+        const planRefusal = workTypePlanRefusal(recoveredWorkType)
+        if (planRefusal !== undefined) return fail(planRefusal, meta)
+        const resumed = await attemptAndComplete(intent, intent.agentId, intent.leaseMs, recoveredWorkType)
         if (!resumed.ok) return resumed
         return ok(Object.freeze({ ...resumed.value, reconciliation: decision }), meta)
       }

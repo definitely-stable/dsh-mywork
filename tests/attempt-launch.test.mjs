@@ -19,18 +19,33 @@
  */
 
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import test from 'node:test'
+import test, { after } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { adapterTesting } from './lib/fixtures.mjs'
+import { adapterTesting, contracts, evidence, execution, lease, storage } from './lib/fixtures.mjs'
 
 /** Repository root, derived from this file. */
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 /** The built controller, exactly as a consumer receives it. */
 const controller = await import(pathToFileURL(join(repoRoot, 'packages/controller/lib/index.js')).href)
+
+/** Temporary directories this suite creates, removed at the end. */
+const tempDirs = []
+
+/** A fresh temporary directory. */
+function tempDir() {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-mywork-attempt-launch-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+after(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
+})
 
 /** A clock that never moves unless a test moves it. */
 function clock() {
@@ -330,4 +345,314 @@ test('the launch names the seams a deployment did not provide', () => {
     ['isolation', 'context'],
     'the missing seams are named in the order the launch reads them',
   )
+})
+
+// ---------------------------------------------------------------------------
+// Full T09: the durable work-type plan (ADR028; plan 28 §B3/B4)
+// ---------------------------------------------------------------------------
+
+/** Open the store the plan reads go through, with every schema the launch touches. */
+async function openLaunchStore(clock) {
+  const base = [
+    ...storage.MYWORK_MIGRATIONS,
+    ...evidence.EVIDENCE_MIGRATIONS,
+    ...lease.LEASE_MIGRATIONS,
+    ...execution.CLAIM_SAGA_MIGRATIONS,
+  ]
+  const next = Math.max(...base.map(migration => migration.version)) + 1
+  return storage.openStore({
+    path: join(tempDir(), 'controller.sqlite'),
+    migrations: [...base, execution.createAttemptWorktreeMigration(next), execution.createAttemptWorkTypeMigration(next + 1)],
+    clock: { now: () => clock.now() },
+  })
+}
+
+/** One running attempt row, carrying the plan its claim recorded (absent ⇒ code). */
+function runningAttempt({ id = 'A-1', taskId = 'T-1', workType } = {}) {
+  return {
+    id,
+    taskId,
+    workspaceId: 'W-1',
+    agentId: 'Neo-1',
+    state: 'running',
+    revision: 2,
+    fence: 1,
+    controllerEpoch: 1,
+    leaseExpiresAt: 9_000,
+    operationId: `op-${id}`,
+    createdAt: 1_000,
+    ...(workType === undefined ? {} : { workType }),
+  }
+}
+
+/** One attempt↔worktree binding row for the fixture attempt. */
+function worktreeRow({ attemptId = 'A-1' } = {}) {
+  return {
+    attemptId,
+    path: join(tmpdir(), 'worktrees', attemptId),
+    branch: `mywork/${attemptId}`,
+    baseSha: 'a'.repeat(40),
+    createdAt: 1_500,
+  }
+}
+
+/** A launch over a real store, a one-task graph, and an optional wait store. */
+async function planLaunchFixture(options = {}) {
+  const fixtureClock = clock()
+  const store = await openLaunchStore(fixtureClock)
+  const task = {
+    id: 'T-1',
+    workspaceId: 'W-1',
+    title: 'Task 1',
+    description: 'Do the work',
+    state: 'assigned',
+    revision: 2,
+    dependsOn: [],
+    ...(options.task ?? {}),
+  }
+  const graphCalls = []
+  const graph = {
+    async get(id) {
+      graphCalls.push(id)
+      if (options.graphThrows === true) throw new Error('the graph is down')
+      return { ...task }
+    },
+  }
+  store.transaction(tx => {
+    for (const attempt of options.attempts ?? [runningAttempt()]) execution.insertAttempt(tx, attempt)
+    for (const row of options.worktrees ?? []) execution.insertAttemptWorktree(tx, row)
+  })
+  const workerResolutions = []
+  const built = launchWith({
+    store: () => store,
+    graph,
+    worker: () => {
+      workerResolutions.push('resolved')
+      return undefined
+    },
+    ...(options.waits === undefined ? {} : { waits: options.waits }),
+  })
+  return { ...built, store, graphCalls, workerResolutions, task }
+}
+
+/** A wait store the continuation checks pass: one resumed wait for `A-1`. */
+function resumedWaitStore(attemptId = 'A-1') {
+  const wait = {
+    attemptId,
+    decisionId: 'D-1',
+    taskId: 'T-1',
+    workspaceId: 'W-1',
+    sessionId: 'S-1',
+    state: 'resumed',
+  }
+  return { waitOf: id => (id === attemptId ? wait : undefined) }
+}
+
+test('revalidateWorkType accepts a durable plan that still agrees with the task, writing nothing', async () => {
+  const fixture = await planLaunchFixture({
+    attempts: [runningAttempt({ workType: 'research' })],
+    task: { workType: 'research' },
+  })
+  try {
+    const checked = await fixture.launch.revalidateWorkType('A-1')
+    assert.equal(checked.ok, true, checked.ok ? '' : `${checked.error.code}: ${checked.error.message}`)
+    assert.equal(checked.value.attemptId, 'A-1')
+    assert.equal(checked.value.taskId, 'T-1')
+    assert.equal(checked.value.workType, 'research')
+    assert.equal(checked.value.plan.execution, 'isolated-session')
+    assert.equal(checked.value.plan.integration, 'artifact-publish')
+    assert.equal(checked.value.plan.acceptance, 'always')
+    // Read-only: one task read, no write, and the attempt row is exactly as it was.
+    assert.deepEqual(fixture.graphCalls, ['T-1'])
+    const row = fixture.store.transaction(tx => execution.readAttempt(tx, 'A-1'))
+    assert.equal(row.state, 'running')
+    assert.equal(row.revision, 2)
+    assert.equal(row.workType, 'research')
+  } finally {
+    fixture.store.close()
+  }
+})
+
+test('revalidateWorkType refuses a changed plan and an unreadable work type with the typed shape', async () => {
+  // A recorded `code` plan against a task that now declares `research`.
+  const mismatch = await planLaunchFixture({
+    attempts: [runningAttempt({ workType: 'code' })],
+    task: { workType: 'research' },
+  })
+  try {
+    const refused = await mismatch.launch.revalidateWorkType('A-1')
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.code, 'CAPABILITY_UNSUPPORTED')
+    assert.equal(refused.error.details.reason, 'work-type-plan-mismatch')
+    assert.equal(refused.error.details.durableWorkType, 'code')
+    assert.equal(refused.error.details.observedWorkType, 'research')
+    assert.equal(refused.error.details.attemptId, 'A-1')
+    assert.equal(refused.error.details.taskId, 'T-1')
+    assert.match(refused.error.message, /does not match the task's current work type/)
+    const row = mismatch.store.transaction(tx => execution.readAttempt(tx, 'A-1'))
+    assert.equal(row.state, 'running', 'the refusal moved nothing')
+    assert.equal(row.revision, 2)
+  } finally {
+    mismatch.store.close()
+  }
+
+  // An absent durable plan means `code`, so the same task is a mismatch in the
+  // other direction — never a silent re-plan as `research`.
+  const absent = await planLaunchFixture({ task: { workType: 'research' } })
+  try {
+    const refused = await absent.launch.revalidateWorkType('A-1')
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.details.reason, 'work-type-plan-mismatch')
+    assert.equal(refused.error.details.durableWorkType, 'code')
+  } finally {
+    absent.store.close()
+  }
+
+  // The projection's per-card marker is `work-type-unreadable`, its own reason.
+  const marker = 'mw.work_type="qa" is not one of the six ADR028 work types'
+  const unreadable = await planLaunchFixture({ task: { workTypeProblem: marker } })
+  try {
+    const refused = await unreadable.launch.revalidateWorkType('A-1')
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.code, 'CAPABILITY_UNSUPPORTED')
+    assert.equal(refused.error.details.reason, 'work-type-unreadable')
+    assert.match(refused.error.message, /unreadable work type/)
+  } finally {
+    unreadable.store.close()
+  }
+
+  // A malformed value a port answered without the marker is unreadable too: no
+  // plan is resolved from it.
+  const malformed = await planLaunchFixture({ task: { workType: 'qa' } })
+  try {
+    const refused = await malformed.launch.revalidateWorkType('A-1')
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.details.reason, 'work-type-unreadable')
+  } finally {
+    malformed.store.close()
+  }
+})
+
+test('revalidateWorkType fails closed when the attempt, the graph, or the store cannot answer', async () => {
+  const missingAttempt = await planLaunchFixture({ attempts: [] })
+  try {
+    const refused = await missingAttempt.launch.revalidateWorkType('A-1')
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.code, 'CONTRACT_MISMATCH')
+  } finally {
+    missingAttempt.store.close()
+  }
+
+  const graphDown = await planLaunchFixture({ graphThrows: true })
+  try {
+    const refused = await graphDown.launch.revalidateWorkType('A-1')
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.code, 'CONTRACT_MISMATCH')
+    assert.equal(refused.error.details.reason, 'task-unreadable')
+  } finally {
+    graphDown.store.close()
+  }
+
+  const noStore = launchWith({ store: () => undefined })
+  const refused = await noStore.launch.revalidateWorkType('A-1')
+  assert.equal(refused.ok, false)
+  assert.equal(refused.error.code, 'ADAPTER_UNAVAILABLE')
+})
+
+test('resumeWaiting revalidates the durable plan before the worker and before the no-worktree refusal', async () => {
+  const request = { attemptId: 'A-1', sessionId: 'S-1', decisionId: 'D-1', decisionRevision: 1 }
+
+  // A recorded `code` plan against a task that now declares `research`.
+  const mismatch = await planLaunchFixture({
+    attempts: [runningAttempt({ workType: 'code' })],
+    task: { workType: 'research' },
+    waits: () => resumedWaitStore('A-1'),
+  })
+  try {
+    const refused = await mismatch.launch.resumeWaiting(request)
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.code, 'CAPABILITY_UNSUPPORTED')
+    assert.equal(refused.error.details.reason, 'work-type-plan-mismatch')
+    assert.equal(refused.error.details.attemptId, 'A-1')
+    assert.equal(mismatch.workerResolutions.length, 0, 'the worker was never resolved')
+    const row = mismatch.store.transaction(tx => execution.readAttempt(tx, 'A-1'))
+    assert.equal(row.state, 'running', 'the attempt is not settled or moved by the refusal')
+    assert.equal(row.revision, 2)
+    // The one task read is the revalidation's, reused by the continuation: no
+    // second read, no other port.
+    assert.deepEqual(mismatch.graphCalls, ['T-1'])
+  } finally {
+    mismatch.store.close()
+  }
+
+  // The mismatch is refused even when the attempt holds no worktree row: the plan
+  // revalidation was deliberately moved above the checkout check, so the honest
+  // reason is reported instead of a masked `no-worktree`.
+  const worktreeLess = await planLaunchFixture({
+    attempts: [runningAttempt({ workType: 'code' })],
+    task: { workType: 'research' },
+    waits: () => resumedWaitStore('A-1'),
+  })
+  try {
+    const refused = await worktreeLess.launch.resumeWaiting(request)
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.code, 'CAPABILITY_UNSUPPORTED')
+    assert.equal(refused.error.details.reason, 'work-type-plan-mismatch')
+  } finally {
+    worktreeLess.store.close()
+  }
+
+  // Positive control: an agreeing plan passes the revalidation and reaches the
+  // worker resolution (which answers `ADAPTER_UNAVAILABLE` because the fixture
+  // composes no worker) — proving the check is a gate, not a blanket refusal.
+  const agreeing = await planLaunchFixture({
+    attempts: [runningAttempt({ workType: 'research' })],
+    task: { workType: 'research' },
+    worktrees: [worktreeRow()],
+    waits: () => resumedWaitStore('A-1'),
+  })
+  try {
+    const refused = await agreeing.launch.resumeWaiting(request)
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.code, 'ADAPTER_UNAVAILABLE', 'it passed the plan gate and stopped at the missing worker')
+    assert.equal(agreeing.workerResolutions.length, 1)
+  } finally {
+    agreeing.store.close()
+  }
+})
+
+test('precheck refuses an unreadable work type and names the card an operator must repair', async () => {
+  // Slice-B review finding F5: the precheck/launch record carries only `code` and
+  // `reason`, so the refusal message must name the task — the shape the pre-plan
+  // refusal had (`details.taskId`/`details.workTypeProblem`). A malformed card is
+  // actionable only when the operator knows which card it is.
+  const marker = 'metadata "mw.work_type" = "qa" is not one of the six ADR028 work types'
+  const unreadable = launchWith({
+    graph: graphThat({ id: 'T-1', revision: 7, title: 'the task', description: 'its description', workTypeProblem: marker }),
+  })
+  const refused = await unreadable.launch.precheck(decision())
+  assert.equal(refused.ok, false, 'an unreadable work type is not claimed')
+  assert.equal(refused.code, 'CAPABILITY_UNSUPPORTED')
+  assert.match(refused.reason, /task "T-1" carries an unreadable work type/, 'the message names the card')
+  assert.match(refused.reason, /mw\.work_type/, 'and quotes the projection problem marker')
+
+  // A malformed value a port answered without the projection's marker is the same
+  // typed refusal, still naming the card and the value it cannot plan.
+  const malformed = launchWith({
+    graph: graphThat({ id: 'T-1', revision: 7, title: 'the task', description: 'its description', workType: 'qa' }),
+  })
+  const refusedMalformed = await malformed.launch.precheck(decision())
+  assert.equal(refusedMalformed.ok, false)
+  assert.equal(refusedMalformed.code, 'CAPABILITY_UNSUPPORTED')
+  assert.match(refusedMalformed.reason, /task "T-1" carries an unreadable work type/)
+  assert.match(refusedMalformed.reason, /"qa" is not one of the six ADR028 work types/)
+
+  // Negative control: every readable declared type passes the precheck (the
+  // unreadable refusal above is about readability, not about non-`code` types).
+  for (const workType of contracts.WORK_TYPES) {
+    const fine = launchWith({
+      graph: graphThat({ id: 'T-1', revision: 7, title: 'the task', description: 'its description', workType }),
+    })
+    assert.deepEqual(await fine.launch.precheck(decision()), { ok: true }, `${workType} is runnable here`)
+  }
 })

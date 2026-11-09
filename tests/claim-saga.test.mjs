@@ -24,7 +24,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
@@ -1456,4 +1456,140 @@ test('D-23: a task an operator is stopping admits no attempt, and the refusal le
   const sibling = await saga.claim(claimCommand({ taskId: 'T-2', claimant: 'worker-2', meta: meta({ operationId: 'op-sibling' }) }))
   assert.equal(sibling.ok, true, sibling.ok ? '' : JSON.stringify(sibling.error))
   assert.equal(liveCount(store, 'T-2'), 1)
+})
+
+// ---------------------------------------------------------------------------
+// H. Full T09: the durable work-type plan (ADR028; plan 28 §B2/B4)
+// ---------------------------------------------------------------------------
+
+/** The allocated plan-column migration, appended at the saga fixture's tail. */
+function planMigration() {
+  return version => execution.createAttemptWorkTypeMigration(version)
+}
+
+test('a claim fixes the named work type on the attempt it mints, and absent stays absent', async () => {
+  for (const workType of [...contracts.WORK_TYPES, undefined]) {
+    const { store, saga } = await sagaFixture({ migrations: [planMigration()] })
+    try {
+      const claimed = unwrap(await saga.claim(claimCommand(workType === undefined ? {} : { workType })))
+      assert.equal(claimed.state, 'completed')
+      const attempt = saga.attemptOf('T-1')
+      assert.ok(attempt !== undefined, 'the claim minted an attempt')
+      // The plan is written by the same INSERT that mints the attempt, so it is
+      // readable from the durable row (not re-derived from the graph).
+      assert.equal(attempt.workType, workType, `${String(workType)}: the durable plan`)
+      const row = store.transaction(tx => execution.readAttempt(tx, attempt.id))
+      assert.equal(row.workType, workType)
+    } finally {
+      store.close()
+    }
+  }
+})
+
+test('a malformed work type on a claim is invalid input, before any write', async () => {
+  const { store, saga, graph } = await sagaFixture({ migrations: [planMigration()] })
+  try {
+    await assert.rejects(
+      () => saga.claim(claimCommand({ workType: 'qa' })),
+      error => error.code === 'invalid-input' && /six work types/.test(error.message),
+      'a value outside the closed six is a malformed command, never a plan',
+    )
+    assert.equal(intentCount(store), 0, 'no intent was recorded')
+    assert.equal(liveCount(store, 'T-1'), 0)
+    assert.equal(graph.calls.some(call => call.startsWith('claim:')), false, 'the graph was never claimed')
+  } finally {
+    store.close()
+  }
+})
+
+test('the claim decides the plan before the base pin and the checkout, and recover revalidates too', () => {
+  // The refusal branch itself is unreachable through today's data — every declared
+  // plan's execution is `isolated-session`, so no plan is refused — which makes this
+  // a **placement** pin rather than a behaviour pin: the saga must refuse a plan it
+  // cannot execute before it pins a base commit or cuts a checkout, or a deployment
+  // that appends a second execution plan would create an attempt row, a fence and a
+  // worktree before refusing. The refusal's shape is unit-tested in
+  // `work-type-plan.test.mjs`. No mutation flips this deployment's runnable
+  // executions (slice-B report §5 D6: such a mutation would also break the "all six
+  // runnable" tests, so it would not isolate this branch); the placement is pinned
+  // here by source order, and the reachable unreadable refusal on recovery is
+  // behavioural (`:1566`).
+  const source = readFileSync(join(repoRoot, 'packages', 'execution', 'src', 'service.ts'), 'utf8')
+  const claimStart = source.indexOf('async claim(command: ClaimCommand)')
+  const settleStart = source.indexOf('async settle(command: AttemptSettlementCommand)')
+  assert.ok(claimStart > 0 && settleStart > claimStart, 'the claim method is where the plan is decided')
+  const claimBody = source.slice(claimStart, settleStart)
+  const refusal = claimBody.indexOf('workTypePlanRefusal(command.workType)')
+  const attemptCall = claimBody.indexOf('return attemptAndComplete(intent, command.agentId, command.leaseMs, command.workType)')
+  assert.ok(refusal > 0, 'the claim calls the plan refusal')
+  assert.ok(refusal < attemptCall, 'the plan is refused before §9 step 3 (and therefore before the base pin and checkout)')
+  assert.ok(
+    refusal < claimBody.indexOf('insertIntent(tx, intent)'),
+    'and before §9 step 1 writes the intent row: a refused plan leaves no durable residue',
+  )
+  const failAt = claimBody.indexOf('fail(planRefusal, meta)')
+  assert.ok(failAt > refusal, 'the refusal is a typed Result, not a throw')
+  // The recover path revalidates the observed plan before it recreates the attempt:
+  // a crash before step 3 has no durable plan to read, so the graph observation is
+  // the only source and must be checked before the same Git/checkout block.
+  const recoverStart = source.indexOf('async recover(request: ClaimRecoveryRequest)')
+  assert.ok(recoverStart > settleStart, 'the recover method follows the claim')
+  const recoverBody = source.slice(recoverStart)
+  const recoverCheck = recoverBody.indexOf('workTypePlanMismatch(undefined, undefined, undefined, problem)')
+  const recoverCall = recoverBody.indexOf('await attemptAndComplete(intent, intent.agentId, intent.leaseMs, recoveredWorkType)')
+  assert.ok(recoverCheck > 0, 'recover revalidates the observed work type')
+  assert.ok(recoverCheck < recoverCall, 'and does so before the attempt (and its base pin/checkout) is recreated')
+  assert.ok(
+    recoverBody.indexOf('isWorkType(recoveredWorkType)') < recoverCheck,
+    'a malformed observed value is refused as unreadable, not planned as code',
+  )
+})
+
+test('a recovered step 3 re-derives the plan from the observed task and records it', async () => {
+  // §9's crash window: the graph claim landed and its answer was lost, so the
+  // attempt does not exist yet and there is no durable plan to read. The task the
+  // recovery observes is the only source; it must be recorded on the attempt it
+  // creates, not defaulted to `code`.
+  const { store, saga } = await sagaFixture({
+    loseClaimAnswerOnce: true,
+    taskExtra: { workType: 'research' },
+    migrations: [planMigration()],
+  })
+  try {
+    const failed = await saga.claim(claimCommand())
+    assert.equal(failed.ok, false, 'the answer was lost')
+    const recovered = unwrap(await saga.recover({
+      operationId: 'op-1',
+      action: 'recover',
+      decision: { decidedBy: 'operator', reason: 'the answer was lost', at: 2_000 },
+    }))
+    assert.equal(recovered.state, 'completed')
+    assert.equal(saga.attemptOf('T-1').workType, 'research', 'the recovered attempt records the observed plan')
+  } finally {
+    store.close()
+  }
+})
+
+test('recovery refuses an unreadable work type before it creates the attempt', async () => {
+  const marker = 'mw.work_type="qa" is not one of the six ADR028 work types'
+  const { store, saga } = await sagaFixture({
+    loseClaimAnswerOnce: true,
+    taskExtra: { workTypeProblem: marker },
+    migrations: [planMigration()],
+  })
+  try {
+    assert.equal((await saga.claim(claimCommand())).ok, false, 'the answer was lost')
+    const refused = await saga.recover({
+      operationId: 'op-1',
+      action: 'recover',
+      decision: { decidedBy: 'operator', reason: 'finish the saga', at: 2_000 },
+    })
+    assert.equal(refused.ok, false, 'an unreadable plan is not silently read as code')
+    assert.equal(refused.error.code, 'CAPABILITY_UNSUPPORTED')
+    assert.equal(refused.error.details.reason, 'work-type-unreadable')
+    assert.equal(store.transaction(tx => Number(tx.get('SELECT COUNT(*) AS n FROM attempt').n)), 0, 'no attempt was created')
+    assert.equal(saga.attemptOf('T-1'), undefined)
+  } finally {
+    store.close()
+  }
 })

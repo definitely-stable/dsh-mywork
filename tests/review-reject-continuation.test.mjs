@@ -155,11 +155,19 @@ async function openQueueDatabase(clock) {
   // binding table is part of what this queue is composed with — under the version the
   // composition root allocates, never a literal.
   const worktreeVersion = allocator.allocate({ key: 'attempt-worktree' })
+  // Full T09: the successor inherits the reviewed attempt's durable work-type plan,
+  // so the plan column is part of what the reject path writes through.
+  const planVersion = allocator.allocate({ key: 'attempt-work-type' })
   book.close()
   const migration = execution.createReviewClaimMigration({ version })
   const store = await storage.openStore({
     path,
-    migrations: [...baseMigrations, migration, execution.createAttemptWorktreeMigration(worktreeVersion)],
+    migrations: [
+      ...baseMigrations,
+      migration,
+      execution.createAttemptWorktreeMigration(worktreeVersion),
+      execution.createAttemptWorkTypeMigration(planVersion),
+    ],
     clock: { now: () => clock.nowMs },
   })
   return { store, migration }
@@ -194,7 +202,7 @@ function recordGatePass(store, attemptId, headSha, now) {
   })
 }
 
-function insertAttempt(store, { id, state = 'created', settled = false, agentId = 'Neo-1' }, now) {
+function insertAttempt(store, { id, state = 'created', settled = false, agentId = 'Neo-1', workType }, now) {
   return store.transaction(tx => {
     const fence = execution.allocateFence(tx, 'T-1', now)
     execution.insertAttempt(tx, {
@@ -209,6 +217,7 @@ function insertAttempt(store, { id, state = 'created', settled = false, agentId 
       leaseExpiresAt: now + 60_000,
       operationId: `op-${id}`,
       createdAt: now,
+      ...(workType === undefined ? {} : { workType }),
     })
     if (settled) execution.settleAttempt(tx, id, state, 'completed', now + 1)
     return fence
@@ -240,7 +249,11 @@ async function baseHarness(options = {}) {
   const { store, migration } = await openQueueDatabase(clock)
   const graph = fakeGraph('awaiting-review', options.onTransition, options.refusal)
   const queue = execution.createReviewQueue({ store, graph: graph.port, clock: clock.port, migration, git: fakeGit() })
-  insertAttempt(store, { id: 'A-1', state: 'running', settled: true }, clock.nowMs)
+  insertAttempt(
+    store,
+    { id: 'A-1', state: 'running', settled: true, ...(options.reviewedWorkType === undefined ? {} : { workType: options.reviewedWorkType }) },
+    clock.nowMs,
+  )
   if (options.bound !== false) {
     store.transaction(tx =>
       execution.insertAttemptWorktree(tx, { attemptId: 'A-1', ...WRAPPED_WORKTREE, createdAt: clock.nowMs }),
@@ -647,5 +660,44 @@ test('R-79: on the retry path authenticity is decided before the package fingerp
     assert.equal(reviewRows(h), 1, 'and the one honest review is untouched')
   } finally {
     h.store.close()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Full T09: the successor continues the same work, so it inherits the plan
+// (ADR028; plan 28 §B2/B3)
+// ---------------------------------------------------------------------------
+
+test('T09: the successor inherits the reviewed attempt’s durable work type, so a non-Git continuation does not mismatch', async () => {
+  // The reject path creates the successor attempt itself (`review-queue.ts`), and a
+  // non-Git task resumes it through `AttemptLaunch.resume`. If the successor were
+  // defaulted to `code` while the admission carries the task's real work type, the
+  // worker's durable-vs-admission cross-check would refuse the continuation with
+  // `work-type-plan-mismatch`. The successor must therefore inherit the plan.
+  const h = await baseHarness({ reviewedWorkType: 'research' })
+  try {
+    const outcome = await rejectOnce(h, { attemptId: 'A-1', cycle: 1, newAttemptId: 'A-2' })
+    assert.ok(outcome.attempt !== undefined, 'the rejection registered a successor')
+    const successor = h.store.transaction(tx => execution.readAttempt(tx, outcome.attempt.id))
+    assert.equal(successor.workType, 'research', 'the successor continues the reviewed attempt’s plan')
+    // The plan revalidation the resume path runs agrees: durable research against a
+    // task that still declares research is no mismatch.
+    assert.equal(core.workTypePlanMismatch(successor.workType, undefined, 'research', undefined), undefined)
+    // And the reviewed attempt itself is unchanged: the copy is the successor's.
+    const reviewed = h.store.transaction(tx => execution.readAttempt(tx, 'A-1'))
+    assert.equal(reviewed.workType, 'research')
+  } finally {
+    h.store.close()
+  }
+
+  // Legacy rows stay legacy: a reviewed attempt that recorded no plan yields a
+  // successor with no plan (absent ⇒ code), not a guessed `code` value.
+  const legacy = await baseHarness()
+  try {
+    const outcome = await rejectOnce(legacy, { attemptId: 'A-1', cycle: 1, newAttemptId: 'A-2' })
+    const successor = legacy.store.transaction(tx => execution.readAttempt(tx, outcome.attempt.id))
+    assert.equal('workType' in successor, false, 'absent stays absent')
+  } finally {
+    legacy.store.close()
   }
 })

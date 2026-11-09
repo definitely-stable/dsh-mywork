@@ -79,9 +79,17 @@ import {
   isAttemptRunYielded,
   isWorkType,
   MYWORK_ERROR_CODES,
+  resolveWorkTypePlan,
   resolveWorktreeRefusal,
 } from '@dsh-mywork/contracts'
-import { attemptYieldRefusal, fail, MyWorkError, ok, runnableWorkTypeRefusal } from '@dsh-mywork/core'
+import {
+  attemptYieldRefusal,
+  fail,
+  MyWorkError,
+  ok,
+  workTypePlanMismatch,
+  workTypePlanRefusal,
+} from '@dsh-mywork/core'
 import type { ArtifactStore } from '@dsh-mywork/evidence'
 import type { MyWorkStore } from '@dsh-mywork/storage'
 
@@ -248,15 +256,22 @@ export interface WorkerAdmission {
   /** Task text handed to the agent; the worker adds the identity lines. */
   readonly instructions: string
   /**
-   * Work type of the task the admission is about (ADR028, plan 26 §B3, T09).
+   * Work type of the task the admission is about (ADR028, full T09; plan 28 §B3).
    *
    * The scheduler's decision carries the graph's own per-task type here so the
-   * worker can choose the work *plan* before the claim and before any worktree
+   * worker can validate the *plan* before the claim and before any worktree
    * exists. Absent means `code`, the pre-T09 behaviour: every accepted slice
    * admitted work without this field, so a composition that does not write it
-   * keeps running the code path unchanged. This build executes only `code`;
-   * every other declared type is refused with the typed capability refusal
-   * before the claim ({@link runnableWorkTypeRefusal}).
+   * keeps running the code path unchanged.
+   *
+   * The admission's value is an **observation**, not the authority: the plan this
+   * build executes is fixed on the attempt row by the claim (`attempt.work_type`,
+   * plan 28 §B2) and the worker cross-checks the two after the claim and before any
+   * session — a disagreement is a typed `CAPABILITY_UNSUPPORTED` refusal, never a
+   * silent run under a plan the task no longer declares. Every declared plan is
+   * runnable in this deployment (`isolated-session`); a plan a later contract
+   * appends is refused by {@link workTypePlanRefusal} until this deployment
+   * declares it.
    */
   readonly workType?: WorkType
   /** Operation identity of the whole admission (§9). */
@@ -886,11 +901,18 @@ export function createWorker(deps: WorkerDeps): Worker {
     input: SettlementInput,
     attempt: AttemptRecord,
   ): { readonly ref?: ArtifactRef; readonly failure?: string } {
+    // Full T09 (plan 28 §B3): the report carries the work type and the plan the
+    // attempt ran under, read from the **durable** attempt row — the same authority
+    // the gates and the settlement use, and the same value a reviewer or a receipt
+    // consumer needs to read the report without consulting mutable task metadata.
+    const plan = resolveWorkTypePlan(attempt.workType)
     const body = {
       schema: WORKER_REPORT_SCHEMA,
       attemptId: attempt.id,
       taskId: attempt.taskId,
       runId: input.runId,
+      workType: plan.workType,
+      plan,
       outcome: input.outcome,
       settledAs: TERMINAL_STATE_FOR[input.outcome],
       ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
@@ -1467,6 +1489,14 @@ export function createWorker(deps: WorkerDeps): Worker {
    * already settling as `failed` or `cancelled`, and running the workspace's gates
    * over work nobody claims is finished would only spend time and record verdicts
    * that no admission may use.
+   *
+   * Full T09 (plan 28 §B3): workspace gates run **only** for a `git-merge` plan.
+   * The build/test/boundary gates verify a code change against a checkout's head;
+   * a non-Git plan (`artifact-publish`, `manual-receipt`, `none`) verifies its
+   * result through its own required evidence and the acceptance question, so
+   * running the code gates over it would either fail it for a repository it did not
+   * change or fabricate gate evidence nothing asked for. The plan is read from the
+   * **durable** attempt row, never from the admission.
    * @param attempt - attempt that ran.
    * @param worktree - the attempt's own worktree.
    * @param headSha - head {@link attemptHead} read, when a reader is mounted.
@@ -1481,6 +1511,7 @@ export function createWorker(deps: WorkerDeps): Worker {
     meta: OperationMeta,
   ): Promise<Result<readonly ArtifactRef[]>> {
     if (outcome !== 'completed') return ok(Object.freeze([]), meta)
+    if (resolveWorkTypePlan(attempt.workType).integration !== 'git-merge') return ok(Object.freeze([]), meta)
     // `R-73` (D5) in one line: the head that was read is the pin, and a deployment
     // that mounted no reader keeps the pin of the registration.
     return collectGateVerdicts(attempt, worktree, headSha ?? worktree.headSha, meta)
@@ -1767,12 +1798,13 @@ export function createWorker(deps: WorkerDeps): Worker {
     ): Promise<Result<AttemptRunReport>> {
       requireAdmission(admission)
       const meta = admission.meta
-      // T09 (plan 26 §B5, ADR028): the work type chooses the plan **before** the
-      // claim and before any worktree or Git branch exists. This build runs the
-      // `code` path only; every other declared type is a typed capability refusal
-      // here, never a silently-executed code path. Nothing is written: the saga is
-      // not asked, so the refusal mints no attempt and releases no slot.
-      const notRunnable = runnableWorkTypeRefusal(admission.workType)
+      // Full T09 (ADR028; plan 28 §B3): the admission's plan is validated **before**
+      // the claim and before any worktree or Git branch exists. Every declared plan
+      // is runnable here (all six run `isolated-session`); the refusal exists so a
+      // plan a later contract appends is refused until this deployment declares it.
+      // Nothing is written: the saga is not asked, so the refusal mints no attempt
+      // and releases no slot.
+      const notRunnable = workTypePlanRefusal(admission.workType)
       if (notRunnable !== undefined) return fail(notRunnable, meta)
       const claimed = await call('the claim', meta, () =>
         saga.claim({
@@ -1787,6 +1819,11 @@ export function createWorker(deps: WorkerDeps): Worker {
           // `exactOptionalPropertyTypes`: an optional field is absent or present, and
           // "present but undefined" is a third thing the contract does not have.
           ...(admission.attemptId === undefined ? {} : { attemptId: admission.attemptId }),
+          // Full T09 (plan 28 §B2): the plan the claim fixes on the attempt is the
+          // admission's observed work type. The saga writes it in the same INSERT
+          // that mints the attempt, so a later launch/resume reads it back instead
+          // of re-deriving it from mutable task metadata.
+          ...(admission.workType === undefined ? {} : { workType: admission.workType }),
           expectedRevision: admission.expectedRevision,
           leaseMs: admission.leaseMs,
           meta,
@@ -1840,6 +1877,18 @@ export function createWorker(deps: WorkerDeps): Worker {
           reused: true,
         })
       }
+      // Full T09 (ADR028; plan 28 §B3): the plan the claim recorded is the
+      // authority; the admission's work type is only the launch's observation of
+      // the task. They are compared **after** the claim and **before** the
+      // worktree/session path: a disagreement means the task's metadata moved
+      // between the claim and the launch (or the adopted attempt was planned under
+      // another type), and running it would execute a plan the task no longer
+      // declares. The refusal is the core's typed `CAPABILITY_UNSUPPORTED`
+      // (`work-type-plan-mismatch` / `work-type-unreadable`). The attempt is **not**
+      // settled here: it was claimed, not run — the same rule `AttemptLaunch`
+      // states for a refused launch, and the §49 reaper owns the row from here.
+      const planMismatch = workTypePlanMismatch(attempt.workType, undefined, admission.workType, undefined)
+      if (planMismatch !== undefined) return fail(planMismatch, meta)
       const base: Omit<SettlementInput, 'outcome' | 'reused'> = {
         attemptId,
         meta,
@@ -1906,6 +1955,14 @@ export function createWorker(deps: WorkerDeps): Worker {
         )
       }
       const runId = attemptRunId(attempt.id)
+      // Full T09 (plan 28 §B3): a resume runs under the plan the attempt recorded.
+      // A durable plan whose execution this deployment cannot run is a typed
+      // capability refusal **before** the worktree is resolved or a session
+      // adopted; a plan this build declares is not refused (all six run
+      // `isolated-session`). An unreadable stored value is refused by the launch
+      // surface's revalidation, which can compare it with the task's current plan.
+      const planRefusal = workTypePlanRefusal(attempt.workType)
+      if (planRefusal !== undefined) return fail(planRefusal, meta)
       // A waiting attempt is continued only by an answer delivery that has
       // already moved it to `running`. Any other caller is refused: observing or
       // settling it here would be the automatic repeat plan §7.4 forbids.

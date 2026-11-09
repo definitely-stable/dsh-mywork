@@ -14,10 +14,11 @@
  *
  * - **Ask before taking a lease.** {@link AttemptLaunch.precheck} runs before the
  *   §9 claim and refuses a decision this deployment cannot execute — an unknown
- *   session preset, a task the graph cannot read, and a task whose work type is
- *   not runnable here or cannot be read (ADR028, T09: the refused decision mints
- *   no attempt and cuts no worktree). Claiming first would hold the task's only
- *   lease slot until the §49 reaper lapsed it, escalating work that never started.
+ *   session preset, a task the graph cannot read, and a task whose work type
+ *   cannot be read or whose plan this deployment cannot run (ADR028, full T09:
+ *   every declared type is runnable, and the refused decision mints no attempt and
+ *   cuts no worktree). Claiming first would hold the task's only lease slot until
+ *   the §49 reaper lapsed it, escalating work that never started.
  * - **The right to run is re-read, not inherited.** `admitting()` is called
  *   before the worker is resolved and before any port is touched, in both entry
  *   points: a controller that lost its lease between the claim and the launch must
@@ -69,6 +70,8 @@
 import {
   ATTEMPT_TERMINAL_STATES,
   attemptRunId,
+  isWorkType,
+  resolveWorkTypePlan,
   type ArtifactRef,
   type AttemptId,
   type AttemptRecord,
@@ -78,6 +81,7 @@ import {
   type ClockPort,
   type EpochMs,
   type FrozenRevisions,
+  type MyWorkErrorShape,
   type OperationMeta,
   type Result,
   type Revision,
@@ -88,8 +92,17 @@ import {
   type SessionId,
   type TaskGraphPort,
   type TaskId,
+  type WorkTypePlan,
 } from '@dsh-mywork/contracts'
-import { defineOperationMeta, fail, isWithinRoot, MyWorkError, ok, runnableWorkTypeRefusal } from '@dsh-mywork/core'
+import {
+  defineOperationMeta,
+  fail,
+  isWithinRoot,
+  MyWorkError,
+  ok,
+  workTypePlanMismatch,
+  workTypePlanRefusal,
+} from '@dsh-mywork/core'
 import {
   ATTEMPT_END_UNKNOWN,
   buildAttemptPrompt,
@@ -197,6 +210,28 @@ export interface AttemptLaunchRecord {
 export type AttemptLaunchPrecheck =
   | { readonly ok: true }
   | { readonly ok: false; readonly code: string; readonly reason: string }
+
+/**
+ * What a plan revalidation observed, when it passed (full T09; plan 28 §B4).
+ *
+ * The durable plan is the authority: `workType` and `plan` are read from the
+ * attempt row, and the revalidation has already proved they still agree with the
+ * plan the task graph declares now. Callers use this to *gate* a resume before it
+ * moves anything — the primary check lives in `human-wait.ts`
+ * (`createWaitContinuation.resume`, before `resumeFromHuman`), and
+ * {@link AttemptLaunch.resumeWaiting} runs the same revalidation as
+ * defense-in-depth before it hands the attempt to a worker.
+ */
+export interface AttemptWorkTypeRevalidation {
+  /** Attempt whose durable plan was revalidated. */
+  readonly attemptId: AttemptId
+  /** Task the attempt belongs to. */
+  readonly taskId: TaskId
+  /** Work type the attempt's plan was fixed with (absent ⇒ `code`, resolved). */
+  readonly workType: WorkTypePlan['workType']
+  /** The durable plan, as the contract declares it. */
+  readonly plan: WorkTypePlan
+}
 
 /**
  * The three fields every record of one launch carries, whatever became of it.
@@ -401,6 +436,21 @@ export interface AttemptLaunch {
    */
   resumeWaiting(request: AttemptWaitResumeRequest): Promise<Result<AttemptLaunchRecord>>
   /**
+   * Revalidate one attempt's **durable** work-type plan against the task's current
+   * one, without moving or settling anything (full T09; plan 28 §B4).
+   *
+   * This is the read-only gate the waiting-human continuation calls **before**
+   * `resumeFromHuman`: a mismatch or an unreadable work type on either side is the
+   * core's typed `CAPABILITY_UNSUPPORTED` (`details.reason` is
+   * `work-type-plan-mismatch` or `work-type-unreadable`), and the caller can then
+   * leave the attempt `waiting-human`, the wait `open` and the delivery `unknown`
+   * — the honest state, instead of a resumed attempt running under a plan the task
+   * no longer declares. It reads the attempt and the task and writes nothing.
+   * @param attemptId - attempt whose recorded plan is revalidated.
+   * @returns the durable plan when it still agrees with the task; a typed refusal otherwise.
+   */
+  revalidateWorkType(attemptId: AttemptId): Promise<Result<AttemptWorkTypeRevalidation>>
+  /**
    * Stop one attempt's run and say what the caller still owes (T08-C seam).
    *
    * An attempt executing in this process is stopped through the run port, then
@@ -565,6 +615,66 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
     const declared = await declaredAgents()
     if (declared === undefined) return undefined
     return declared.find(agent => agent.identity.id === agentId)
+  }
+
+  /**
+   * Revalidate one attempt's durable work-type plan against the plan its task
+   * declares now (full T09; plan 28 §B4). Reads only; never moves, settles or
+   * writes anything.
+   *
+   * Three answers, in order:
+   *
+   * 1. the **durable** plan's execution must be one this deployment runs
+   *    ({@link workTypePlanRefusal}) — a plan a later contract appends is refused
+   *    even when both sides name it;
+   * 2. the task must be readable — an unreadable graph is the absence of an
+   *    observation, and §49 forbids acting on one;
+   * 3. the two sides must resolve to the same plan ({@link workTypePlanMismatch}):
+   *    absent ⇒ `code` on both sides, a changed plan is
+   *    `work-type-plan-mismatch`, and an unreadable value on either side is
+   *    `work-type-unreadable`.
+   *
+   * The returned task is the same read the caller would otherwise repeat, so the
+   * revalidation and the continuation use one observation instead of racing two.
+   * @param attempt - attempt whose recorded plan is revalidated.
+   * @param meta - operation identity a refusal answers with.
+   */
+  async function revalidateWorkTypeAgainstTask(
+    attempt: AttemptRecord,
+    meta: OperationMeta,
+  ): Promise<Result<{ readonly task: GraphTask; readonly plan: WorkTypePlan }>> {
+    const planRefusal = workTypePlanRefusal(attempt.workType)
+    if (planRefusal !== undefined) {
+      return fail(
+        new MyWorkError(planRefusal.code, planRefusal.message, {
+          details: { ...planRefusal.details, attemptId: attempt.id, taskId: attempt.taskId },
+        }),
+        meta,
+      )
+    }
+    let task: GraphTask
+    try {
+      task = await graph.get(attempt.taskId)
+    } catch (error) {
+      return fail(
+        new MyWorkError(
+          'CONTRACT_MISMATCH',
+          `the task of attempt "${attempt.id}" could not be read, so its work-type plan cannot be revalidated: ${describe(error)}`,
+          { details: { attemptId: attempt.id, taskId: attempt.taskId, reason: 'task-unreadable' } },
+        ),
+        meta,
+      )
+    }
+    const mismatch = workTypePlanMismatch(attempt.workType, undefined, task.workType, task.workTypeProblem)
+    if (mismatch !== undefined) {
+      return fail(
+        new MyWorkError(mismatch.code, mismatch.message, {
+          details: { ...mismatch.details, attemptId: attempt.id, taskId: attempt.taskId },
+        }),
+        meta,
+      )
+    }
+    return ok(Object.freeze({ task, plan: resolveWorkTypePlan(attempt.workType) }), meta)
   }
 
   /** The preset a session is composed under, from the identity's blueprint. */
@@ -838,13 +948,14 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         record({ ...base, outcome: 'refused', code, reason })
         return { ok: false, code, reason }
       }
-      // T09 (ADR028; plan 26 §B5; T09 review F1): the work type is decided
-      // **before** the routing's §9 claim. A decision this deployment cannot run —
-      // a declared non-code type, or a task whose reserved metadata key is
-      // unreadable (review F2) — is refused here, so no attempt row is inserted,
-      // no worktree or branch is cut, and the task is not moved to `assigned`.
-      // Refusing here is the fix for the composed-path defect: the worker's own
-      // refusal remains defense-in-depth, not the first line.
+      // T09 (ADR028; plan 26 §B3): the work type is decided **before** the
+      // routing's §9 claim. Full T09 makes every declared type runnable, so what
+      // this refusal still catches is a task whose reserved metadata key is
+      // unreadable (review F2) or a plan this deployment cannot execute — refused
+      // here, so no attempt row is inserted, no worktree or branch is cut, and the
+      // task is not moved to `assigned`. Refusing here is the fix for the composed
+      // path defect: the worker's own refusal remains defense-in-depth, not the
+      // first line.
       const workTypeRefusal = workTypeClaimRefusal(task)
       if (workTypeRefusal !== undefined) {
         record({ ...base, outcome: 'refused', code: workTypeRefusal.code, reason: workTypeRefusal.message })
@@ -974,7 +1085,9 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
       // T09 review F1/F2 (race): the reserved metadata may have moved between the
       // precheck and the claim. The attempt the saga minted is left for the §49
       // reaper rather than run under a work plan nobody declared; no session is
-      // composed and the worker is never asked.
+      // composed and the worker is never asked. Full T09: every declared type is
+      // runnable, so what this line refuses is an unreadable work type or a plan
+      // this deployment cannot execute — not a non-`code` type.
       const raced = workTypeClaimRefusal(task)
       if (raced !== undefined) {
         return abandon({ ...base, outcome: 'refused', code: raced.code, reason: raced.message })
@@ -1005,10 +1118,12 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         scope: Object.freeze({ agentPreset: preset }),
         frozen: frozenRevisionsOf(identity),
         instructions: buildAttemptInstructions(task.title, task.description),
-        // T09 (ADR028; plan 26 §B3): the graph's own per-task work type travels on
-        // the admission so the worker chooses the plan *before* the claim and
-        // before any worktree exists. Absent keeps `code` — the documented
-        // back-compatibility of every pre-T09 task.
+        // T09 (ADR028; plan 26 §B3, full T09 plan 28 §B3): the graph's own
+        // per-task work type travels on the admission so the worker can compare it
+        // with the plan the claim fixed on the attempt **before** any session. The
+        // durable row is the authority; this value is the launch's observation.
+        // Absent keeps `code` — the documented back-compatibility of every
+        // pre-T09 task.
         ...(task.workType === undefined ? {} : { workType: task.workType }),
         meta,
       })
@@ -1151,7 +1266,10 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         })
       }
       // T09 review F1/F2 (race): the same second-line refusal as `launch`, for a
-      // continuation whose task metadata moved after its admission. The registered
+      // continuation whose task metadata moved after its admission. Full T09: the
+      // worker compares the admission's observed type with the attempt's durable
+      // plan, so a changed plan is refused there; this line refuses an unreadable
+      // type or an unrunnable plan before the worker is even built. The registered
       // attempt is not settled here (the worker owns settlement); it stays for the
       // §49 reaper, and no session is composed.
       const raced = workTypeClaimRefusal(task)
@@ -1207,15 +1325,50 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         scope: Object.freeze({ agentPreset: preset }),
         frozen: frozenRevisionsOf(identity),
         instructions: buildAttemptInstructions(task.title, task.description),
-        // T09 (ADR028; plan 26 §B3): the continuation carries the task's own work
-        // type exactly like the ordinary launch, so a resumed attempt of a
-        // non-runnable type is refused by the worker's capability check before it
-        // claims anything. Absent keeps `code`.
+        // T09 (ADR028; plan 26 §B3, full T09 plan 28 §B3): the continuation carries
+        // the task's current work type exactly like the ordinary launch, and the
+        // worker compares it with the plan the attempt recorded durably before it
+        // claims anything — a plan that moved is refused there, an unreadable one
+        // here. Absent keeps `code`.
         ...(task.workType === undefined ? {} : { workType: task.workType }),
         meta,
       })
 
       return await execute(runner, handle, admission, attempt, meta, base)
+    },
+
+    async revalidateWorkType(attemptId: AttemptId): Promise<Result<AttemptWorkTypeRevalidation>> {
+      const meta = defineOperationMeta({
+        operationId: `attempt-work-type:${attemptId}`,
+        correlationId: ATTEMPT_LAUNCH_CORRELATION_ID,
+      })
+      const handle = store()
+      if (handle === undefined) {
+        return fail(
+          new MyWorkError('ADAPTER_UNAVAILABLE', `the controller store is not open, so attempt "${attemptId}" cannot be revalidated`),
+          meta,
+        )
+      }
+      let attempt: AttemptRecord | undefined
+      try {
+        handle.transaction(tx => { attempt = readAttempt(tx, attemptId) })
+      } catch (error) {
+        return fail(new MyWorkError('ADAPTER_UNAVAILABLE', `the attempt row could not be read: ${describe(error)}`), meta)
+      }
+      if (attempt === undefined) {
+        return fail(new MyWorkError('CONTRACT_MISMATCH', `no attempt "${attemptId}" exists to revalidate`), meta)
+      }
+      const checked = await revalidateWorkTypeAgainstTask(attempt, meta)
+      if (!checked.ok) return checked
+      return ok(
+        Object.freeze({
+          attemptId: attempt.id,
+          taskId: attempt.taskId,
+          workType: checked.value.plan.workType,
+          plan: checked.value.plan,
+        }),
+        meta,
+      )
     },
 
     /**
@@ -1230,6 +1383,16 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
      * checkpoint, or an attempt that is not `running` is refused rather than
      * repaired: creating a session here would be the hidden create-on-resume
      * plan §T08 `:412` forbids.
+     *
+     * Full T09 (plan 28 §B4) adds the **defense-in-depth** work-type revalidation
+     * this entry point owes: before the worker is resolved and before the checkout
+     * is required, the attempt's durable plan is compared with the plan its task
+     * declares now. The primary check is
+     * `createWaitContinuation.resume` in `human-wait.ts`, which runs before
+     * `resumeFromHuman` and therefore leaves the attempt `waiting-human`; a
+     * mismatch here is the narrower race where the task metadata moved between the
+     * two, and is refused with the core's typed `CAPABILITY_UNSUPPORTED` without
+     * settling the attempt or moving the task.
      */
     async resumeWaiting(request: AttemptWaitResumeRequest): Promise<Result<AttemptLaunchRecord>> {
       const at = clock.now()
@@ -1267,6 +1430,18 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
           details: { attemptId: attempt.id, state: attempt.state, reason: 'attempt-not-resumed' },
         }), refusalMeta)
       }
+      // Full T09 (plan 28 §B4; defense-in-depth): revalidate the durable plan
+      // **before** the worker is resolved, before the checkout is required and
+      // before any port is called. The primary check is
+      // `createWaitContinuation.resume` in `human-wait.ts`, which runs it before
+      // `resumeFromHuman`; this second line covers the narrow race where the task's
+      // metadata moves between that check and this call. The task read is moved
+      // here from below the worktree check on purpose: an attempt whose plan cannot
+      // be compared must be refused for that reason, not masked by `no-worktree` —
+      // the mismatch is the fact that decides whether this attempt may run at all.
+      const revalidated = await revalidateWorkTypeAgainstTask(attempt, refusalMeta)
+      if (!revalidated.ok) return revalidated
+      const task = revalidated.value.task
       const waits = deps.waits?.()
       if (waits === undefined) {
         return fail(new MyWorkError('ADAPTER_UNAVAILABLE', 'no human-wait store is composed, so the continuation has no wait to verify'), refusalMeta)
@@ -1300,12 +1475,6 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         return fail(new MyWorkError('CONTRACT_MISMATCH', `attempt "${attempt.id}" holds no worktree row, so its continuation has no checkout`, {
           details: { attemptId: attempt.id, reason: 'no-worktree' },
         }), refusalMeta)
-      }
-      let task
-      try {
-        task = await graph.get(attempt.taskId)
-      } catch (error) {
-        return fail(new MyWorkError('CONTRACT_MISMATCH', `the task of attempt "${attempt.id}" could not be read: ${describe(error)}`), refusalMeta)
       }
       const identity = await identityByAgentId(attempt.agentId)
       const preset = presetOf(identity)
@@ -1432,37 +1601,58 @@ type GraphTask = Awaited<ReturnType<TaskGraphPort['get']>>
 
 /**
  * The typed refusal a task's work-type facts earn before an attempt is claimed or
- * launched (T09 review F1/F2; ADR028; plan 26 §B5).
+ * launched (full T09; ADR028; plan 28 §B3).
  *
- * Three facts, one answer: the reserved metadata key could not be read
- * ({@link GraphTask.workTypeProblem}, the per-card marker the Beads projection
- * writes instead of throwing), or the declared type is not runnable in this
- * deployment ({@link runnableWorkTypeRefusal}), or the task is `code`/absent and
- * the plan is the accepted one. `precheck` calls it before the §9 claim, so a
- * refused decision leaves no attempt row, no worktree and no graph transition;
- * `launch`/`resume` call it again for the narrow race where the backend metadata
- * moves between the precheck's read and the claim, and refuse the run rather than
- * execute a plan the task does not declare. The worker's own admission check
- * stays as the last line.
+ * One answer from the plan vocabulary, resolved from the task the caller already
+ * read. Two cases, in order:
+ *
+ * - the task's reserved metadata key could not be read — the projection's
+ *   {@link GraphTask.workTypeProblem} marker, or a value outside the closed six
+ *   that a port answered without a marker. There is no plan to compare, so this is
+ *   `CAPABILITY_UNSUPPORTED` with `details.reason: 'work-type-unreadable'` (the
+ *   core's {@link workTypePlanMismatch} shape);
+ * - the declared type's plan is one this deployment cannot execute
+ *   ({@link workTypePlanRefusal}). No currently declared plan is refused; the
+ *   guard is real for a plan a later contract appends.
+ *
+ * `precheck` calls it before the §9 claim, so a refused decision leaves no attempt
+ * row, no worktree and no graph transition; `launch`/`resume` call it again for
+ * the narrow race where the backend metadata moves between the precheck's read and
+ * the claim, and refuse the run rather than execute a plan the task does not
+ * declare. The worker's own admission/durable-plan cross-check stays the last line.
  * @param task - the task as the graph currently reports it.
  * @returns the typed refusal, or `undefined` when this deployment can plan the run.
  */
-function workTypeClaimRefusal(task: GraphTask):
-  | ReturnType<typeof runnableWorkTypeRefusal>
-  | { readonly code: string; readonly message: string; readonly details: Readonly<Record<string, unknown>> }
-  | undefined {
-  if (task.workTypeProblem !== undefined) {
+function workTypeClaimRefusal(task: GraphTask): MyWorkErrorShape | undefined {
+  const malformed = task.workType !== undefined && !isWorkType(task.workType)
+  if (task.workTypeProblem !== undefined || malformed) {
+    // The projection's own marker is the authority; a malformed value a port
+    // answered without one is described here so the refusal still names what was
+    // unreadable instead of inventing a plan for it.
+    const problem = task.workTypeProblem
+      ?? `work type ${JSON.stringify(task.workType)} is not one of the six ADR028 work types`
+    const unreadable = workTypePlanMismatch(undefined, undefined, undefined, problem)
+    if (unreadable === undefined) return undefined
+    // Keep the task's identity in the refusal (slice-B review finding F5): the
+    // precheck/launch records carry only `code` + `reason`, so the message must name
+    // the card an operator has to repair, and `details` (where a caller can carry
+    // it) repeats it — the shape the pre-plan refusal had (`details.taskId`,
+    // `details.workTypeProblem`).
     return Object.freeze({
-      code: 'CAPABILITY_UNSUPPORTED',
-      message: `dsh-mywork: task "${task.id}" carries an unreadable work type, so no attempt is run for it: ${task.workTypeProblem}`,
-      details: Object.freeze({
-        taskId: task.id,
-        workTypeProblem: task.workTypeProblem,
-        reason: 'work-type-unreadable',
-      }),
+      code: unreadable.code,
+      message: `dsh-mywork: task "${task.id}" carries an unreadable work type, so no attempt is run for it: ${problem}`,
+      details: Object.freeze({ ...unreadable.details, taskId: task.id, workTypeProblem: problem }),
     })
   }
-  return runnableWorkTypeRefusal(task.workType)
+  const planRefusal = workTypePlanRefusal(task.workType)
+  if (planRefusal === undefined) return undefined
+  // Same task-scoped detail on the plan-unrunnable path, so both refusals answer
+  // "which card" the same way.
+  return Object.freeze({
+    code: planRefusal.code,
+    message: planRefusal.message,
+    details: Object.freeze({ ...planRefusal.details, taskId: task.id }),
+  })
 }
 
 /** One-line description of a thrown value, for the record. */

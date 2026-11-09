@@ -133,7 +133,21 @@ test('T07-B: a deployed database is rebuilt in place — rows, children, indexes
     // Later allocations may follow; the two rebuilds come in this order.
     const position = name => journal.indexOf(name)
     assert.ok(position('attempt-waiting-human') > 0 && position('runtime-binding-waiting-human') === position('attempt-waiting-human') + 1, journal.join(','))
-    assert.deepEqual(rows(db.store, 'attempt', 'attempt_id'), before.attempt, 'every attempt row survived unchanged')
+    // Slice B's additive `attempt.work_type` column arrives with the rebuilt schema
+    // (its `attempt-work-type` migration is allocated after the rebuild): a row that
+    // predates the column records no plan, so it reads `NULL` — the documented
+    // absent ⇒ `code` rule, never a guessed value. The whole-row comparison below
+    // still proves every pre-existing column survived; the new column is asserted
+    // separately so the additive change is visible instead of normalized away.
+    const rebuiltAttempts = rows(db.store, 'attempt', 'attempt_id')
+    assert.deepEqual(
+      rebuiltAttempts,
+      before.attempt.map(row => ({ ...row, work_type: null })),
+      'every attempt row survived unchanged; slice B\'s additive plan column is NULL for a legacy row',
+    )
+    const attemptColumns = db.store.read(reader => reader.all('PRAGMA table_info(attempt)').map(row => ({ ...row })))
+    assert.equal(attemptColumns.some(column => column.name === 'work_type'), true, 'slice B\'s additive plan column is part of the rebuilt table')
+    assert.ok(rebuiltAttempts.every(row => row.work_type === null), 'a migrated legacy row records no plan')
     assert.deepEqual(rows(db.store, 'attempt_worktree', 'attempt_id'), before.worktree, 'and the child rows')
     assert.deepEqual(rows(db.store, 'runtime_binding', 'session_id'), before.binding, 'and the bindings')
     assert.deepEqual(db.store.read(reader => reader.all('PRAGMA foreign_key_check')), [])

@@ -60,6 +60,8 @@ async function openWorkerDatabase(clock) {
       ...lease.LEASE_MIGRATIONS,
       ...execution.CLAIM_SAGA_MIGRATIONS,
       execution.createAttemptWorktreeMigration(7),
+      // Full T09: the claim fixes the attempt's durable work-type plan.
+      execution.createAttemptWorkTypeMigration(8),
     ],
     clock: { now: () => clock.now() },
   })
@@ -855,4 +857,47 @@ test('a run that did not complete asks for no verdicts, and an absent port is no
   const judged = execution.assertGatesSatisfied('attempt-op-1', 'a'.repeat(40), [])
   assert.equal(judged.ok, false)
   assert.equal(judged.error.details.refusal, execution.REVIEW_ADMISSION_REFUSAL)
+})
+
+// ---------------------------------------------------------------------------
+// Full T09: the durable work-type plan chooses what the run verifies
+// ---------------------------------------------------------------------------
+
+test('a non-Git plan never runs the workspace gates, and its report carries the plan', async () => {
+  // A `git-merge` plan (code) verifies its diff with the build/test/boundary gates;
+  // an `artifact-publish` / `manual-receipt` / `none` plan verifies its result
+  // through its own required evidence and the acceptance question, so running the
+  // code gates over it would either fail it for a repository it did not change or
+  // fabricate gate evidence nothing asked for (plan 28 §B3).
+  for (const workType of ['research', 'analysis', 'document', 'manual', 'non-git-ops']) {
+    const { worker, journal, gates, artifacts, store } = await workerFixture({ gates: {} })
+    try {
+      const report = unwrap(await worker.runAttempt(admission({ workType })))
+      assert.equal(report.outcome, 'completed', `${workType}: the run completed`)
+      assert.equal(gates.requests.length, 0, `${workType}: no workspace gate ran`)
+      assert.equal(journal.includes('gates'), false, `${workType}: the gate port was never called`)
+      const attempt = store.transaction(tx => execution.readAttempt(tx, report.attemptId))
+      assert.equal(attempt.workType, workType, `${workType}: the claim recorded the plan`)
+      // The report names the plan the attempt ran under, read from the durable row.
+      const artifact = artifacts.find(execution.workerReportArtifactId(report.attemptId))
+      assert.ok(artifact !== undefined, `${workType}: the report exists`)
+      const body = JSON.parse(new TextDecoder().decode(artifact.bytes))
+      assert.equal(body.workType, workType)
+      assert.equal(body.plan.execution, 'isolated-session')
+      assert.equal(body.plan.integration, contracts.FINISH_CRITERIA[workType].integrationStrategy)
+    } finally {
+      store.close()
+    }
+  }
+
+  // Negative control: the same fixture with the `code` plan does ask the gates —
+  // the skip above is the plan's decision, not a missing composition.
+  const code = await workerFixture({ gates: {} })
+  try {
+    unwrap(await code.worker.runAttempt(admission({ workType: 'code' })))
+    assert.equal(code.gates.requests.length, 1, 'the git-merge plan still runs the workspace gates')
+    assert.equal(code.journal.includes('gates'), true)
+  } finally {
+    code.store.close()
+  }
 })

@@ -894,3 +894,73 @@ test('a composition that cannot work is refused at construction, not at the firs
   assert.throws(() => controller.createAdmissionRouting({}), TypeError, 'no dependencies at all')
   assert.throws(() => controller.createAdmissionRouting(null), TypeError, 'a null dependency object')
 })
+
+// ---------------------------------------------------------------------------
+// Full T09: the routing is where the composed §9 claim is issued, so it is where
+// the task's readable work type must reach the ClaimCommand (ADR028; plan 28 §B2;
+// slice-B review finding F2). Without this the composed claim would mint an
+// attempt with no plan (absent ⇒ `code`) and every non-Git worker admission would
+// mismatch the row it came from.
+// ---------------------------------------------------------------------------
+
+test('T09: the §9 ClaimCommand carries the task’s readable work type', async () => {
+  const claims = claimsDouble()
+  const routing = controller.createAdmissionRouting({
+    claims: () => claims,
+    graph: graphDouble(taskAnswer({ workType: 'research' })),
+    admitting: () => true,
+    clock: new adapterTesting.FakeClock(NOW),
+  })
+
+  await routing.admit.admit(admissionFixture(), planFixture())
+
+  assert.equal(routing.entries().at(-1).outcome, 'routed', 'the decision was routed to the §9 claim')
+  assert.equal(claims.commands.length, 1, 'the saga was asked exactly once')
+  const command = claims.commands[0]
+  assert.equal(command.taskId, TASK)
+  assert.equal(command.workType, 'research', 'the plan is decided from the task the routing already read')
+  // The rest of the command is unchanged: the plan is an addition, not a rewrite.
+  assert.equal(command.workspaceId, WORKSPACE)
+  assert.equal(command.claimant, AGENT)
+  assert.equal(command.expectedRevision, REVISION)
+})
+
+test('T09: an explicit code type travels, an absent type stays absent, and an unreadable marker is not passed', async () => {
+  // An explicit `code` is a readable value and travels as itself (absent and `code`
+  // resolve to the same plan, but the durable row records what was decided).
+  const codeClaims = claimsDouble()
+  const code = controller.createAdmissionRouting({
+    claims: () => codeClaims,
+    graph: graphDouble(taskAnswer({ workType: 'code' })),
+    admitting: () => true,
+    clock: new adapterTesting.FakeClock(NOW),
+  })
+  await code.admit.admit(admissionFixture(), planFixture())
+  assert.equal(codeClaims.commands[0].workType, 'code')
+
+  // No work type at all: nothing is invented — absent means `code` downstream, and
+  // the command states the absence by omitting the field.
+  const absentClaims = claimsDouble()
+  const absent = controller.createAdmissionRouting({
+    claims: () => absentClaims,
+    graph: graphDouble(taskAnswer()),
+    admitting: () => true,
+    clock: new adapterTesting.FakeClock(NOW),
+  })
+  await absent.admit.admit(admissionFixture(), planFixture())
+  assert.equal('workType' in absentClaims.commands[0], false, 'absent stays absent: no plan is invented from the default')
+
+  // An unreadable card carries the projection's per-card marker and **no** work type.
+  // The composed sink's precheck refuses that decision before the routing runs, so
+  // the routing deliberately passes nothing rather than guessing a plan for it.
+  const marker = 'metadata "mw.work_type" = "qa" is not one of the six ADR028 work types'
+  const unreadableClaims = claimsDouble()
+  const unreadable = controller.createAdmissionRouting({
+    claims: () => unreadableClaims,
+    graph: graphDouble(taskAnswer({ workTypeProblem: marker })),
+    admitting: () => true,
+    clock: new adapterTesting.FakeClock(NOW),
+  })
+  await unreadable.admit.admit(admissionFixture(), planFixture())
+  assert.equal('workType' in unreadableClaims.commands[0], false, 'the routing never guesses a plan for an unreadable card')
+})

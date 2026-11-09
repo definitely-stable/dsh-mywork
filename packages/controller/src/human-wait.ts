@@ -19,9 +19,12 @@
  *   `decision_delivery` state machine, and this surface is what the tick calls so
  *   the two halves of §7.4 ride one caller.
  * - {@link createWaitContinuation} is the seam T08-D calls after it admitted the
- *   answer's continuation: it moves the attempt `waiting-human → running` (the
- *   only such path, and the wait row's close evidence), and only then starts the
- *   worker observation that settles the continued turn.
+ *   answer's continuation: it revalidates the attempt's durable work-type plan
+ *   against the task's current plan (full T09; plan 28 §B4) **while the attempt is
+ *   still `waiting-human` and the wait still `open`**, then moves the attempt
+ *   `waiting-human → running` (the only such path, and the wait row's close
+ *   evidence), and only then starts the worker observation that settles the
+ *   continued turn.
  * - {@link createAttemptRunYieldProbe} is the durable read the run port consults
  *   to tell a yield from a completion (MASTER D-19): pending decisions of one
  *   attempt, keyed by the existing `human_decision.attempt_id` column and bounded
@@ -492,6 +495,27 @@ export function createWaitContinuation(deps: WaitContinuationDeps): DecisionDeli
           details: { attemptId: request.attemptId, decisionId: request.decisionId, reason: refusal },
         }), meta)
       }
+      // Full T09 (plan 28 §B4): revalidate the attempt's durable work-type plan
+      // against the plan its task declares now, **before** `resumeFromHuman` moves
+      // anything. This is the primary check, and its placement is the point: it is
+      // the only moment the attempt is still `waiting-human` and the wait still
+      // `open`, so a refusal leaves both exactly as they were — no settlement, no
+      // task move, no new attention reason. The delivery pass records the answer's
+      // delivery as `unknown` through its existing path (the admitted message
+      // cannot be recalled) with the existing `decision-delivery-unknown` artifact.
+      // The read is delegated to the launch surface, which owns the task graph; a
+      // launch surface that cannot answer refuses the resume rather than resuming
+      // blind.
+      let revalidated: Awaited<ReturnType<AttemptLaunch['revalidateWorkType']>>
+      try {
+        revalidated = await launch.revalidateWorkType(attempt.id)
+      } catch (error) {
+        return fail(
+          new MyWorkError('ADAPTER_UNAVAILABLE', `the work-type plan of attempt "${attempt.id}" could not be revalidated: ${describe(error)}`),
+          meta,
+        )
+      }
+      if (!revalidated.ok) return fail(revalidated.error, meta)
       const at = deps.clock.now()
       const moved = waits.resumeFromHuman({
         attemptId: request.attemptId,

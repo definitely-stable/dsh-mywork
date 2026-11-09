@@ -477,3 +477,196 @@ test('T08-C: a wait whose attempt an operator settled is closed as cancelled, no
     f.close()
   }
 })
+
+// ---------------------------------------------------------------------------
+// Full T09: the wait continuation revalidates the durable work-type plan while
+// the attempt is still `waiting-human` (ADR028; plan 28 §B4)
+// ---------------------------------------------------------------------------
+
+/** Insert one `waiting-human` attempt row for the continuation tests. */
+function insertWaitingAttempt(store, { attemptId = 'A-wait', taskId = 'T-1', revision = 7, fence = 3, epoch = 2 } = {}) {
+  store.transaction(tx => tx.run(
+    `INSERT INTO attempt (attempt_id, task_id, workspace_id, agent_id, state, revision, fence, controller_epoch,
+       lease_expires_at, operation_id, created_at, settled_at)
+     VALUES (?, ?, 'W-1', 'agent-1', 'waiting-human', ?, ?, ?, 2_000, 'op-attempt', 1_000, NULL)`,
+    attemptId, taskId, revision, fence, epoch,
+  ))
+}
+
+/** A wait store whose one wait is open and resumable, recording the resume call. */
+function continuationWaitStore({ attemptId = 'A-wait', sequence } = {}) {
+  const calls = []
+  const wait = {
+    attemptId,
+    taskId: 'T-1',
+    workspaceId: 'W-1',
+    decisionId: 'D-1',
+    sessionId: 'session-wait-1',
+    state: 'open',
+  }
+  return {
+    calls,
+    wait,
+    waitOf: id => (id === attemptId ? { ...wait } : undefined),
+    resumeFromHuman: ({ attemptId: resumedId, decisionRevision, meta: callMeta }) => {
+      calls.push({ attemptId: resumedId, decisionRevision })
+      sequence?.push('resumeFromHuman')
+      wait.state = 'resumed'
+      return core.ok('resumed', callMeta)
+    },
+  }
+}
+
+/** A decision reader answering one answered decision bound to the attempt. */
+function answeredDecisionReader() {
+  const decision = {
+    decisionId: 'D-1',
+    state: 'answered',
+    revision: 1,
+    bindings: { taskId: 'T-1', attemptId: 'A-wait' },
+  }
+  return { getDecision: id => (id === decision.decisionId ? { ...decision } : undefined) }
+}
+
+/** The delivery request the continuation is asked to resume. */
+function continuationRequest(overrides = {}) {
+  return {
+    attemptId: 'A-wait',
+    sessionId: 'session-wait-1',
+    decisionId: 'D-1',
+    decisionRevision: 1,
+    taskId: 'T-1',
+    deliveryKey: 'delivery-1',
+    ...overrides,
+  }
+}
+
+/** A stub launch surface recording the plan gate and the observer start. */
+function stubContinuationLaunch(sequence) {
+  return {
+    async revalidateWorkType(attemptId) {
+      sequence.push(`revalidate:${attemptId}`)
+      return core.ok(
+        Object.freeze({ attemptId, taskId: 'T-1', workType: 'code', plan: contracts.resolveWorkTypePlan('code') }),
+        meta('op-revalidate'),
+      )
+    },
+    async resumeWaiting(request) {
+      sequence.push(`resumeWaiting:${request.attemptId}`)
+      return core.ok({ attemptId: request.attemptId, taskId: 'T-1', at: 1_000, outcome: 'launched' }, meta('op-observe'))
+    },
+  }
+}
+
+/** A real launch surface over the fixture store and a one-task graph. */
+function realContinuationLaunch(store, clock, task = {}) {
+  const observed = {
+    id: 'T-1',
+    workspaceId: 'W-1',
+    title: 'Task 1',
+    description: 'Do the work',
+    state: 'executing',
+    revision: 2,
+    dependsOn: [],
+    ...task,
+  }
+  return controller.createAttemptLaunch({
+    worker: () => undefined,
+    store: () => store,
+    graph: { async get() { return { ...observed } } },
+    agents: async () => [],
+    admitting: () => true,
+    bindings: () => undefined,
+    leaseMs: 60_000,
+    clock,
+  })
+}
+
+/** The continuation over one store, wait store, decision reader and launch surface. */
+async function continuationFixture(options = {}) {
+  const clock = manualClock(10_000)
+  const state = await openState(tempDir())
+  insertWaitingAttempt(state.store)
+  const sequence = []
+  const waits = options.waits ?? continuationWaitStore({ sequence })
+  const launch = options.launch === undefined
+    ? stubContinuationLaunch(sequence)
+    : options.launch(state.store, clock)
+  const continuation = controller.createWaitContinuation({
+    store: () => state.store,
+    waits: () => waits,
+    decisions: () => answeredDecisionReader(),
+    launch: () => launch,
+    clock,
+  })
+  return { clock, state, waits, sequence, continuation, close: () => state.close() }
+}
+
+test('T09: the wait continuation revalidates the durable plan before it moves the attempt', async () => {
+  const f = await continuationFixture()
+  try {
+    const resumed = await f.continuation.resume(continuationRequest())
+    assert.equal(resumed.ok, true, resumed.ok ? '' : `${resumed.error.code}: ${resumed.error.message}`)
+    // The primary check runs before `resumeFromHuman` and before the observer: a
+    // plan mismatch must leave the attempt `waiting-human` and the wait `open`.
+    assert.deepEqual(f.sequence, ['revalidate:A-wait', 'resumeFromHuman', 'resumeWaiting:A-wait'])
+    assert.equal(f.waits.calls.length, 1)
+    assert.equal(f.waits.wait.state, 'resumed', 'the wait store moved it only after the plan passed')
+  } finally {
+    f.close()
+  }
+})
+
+test('T09: a plan mismatch leaves the attempt waiting-human, the wait open, and resumes nothing', async () => {
+  // The attempt recorded the `code` plan (no work type was readable at claim time);
+  // the task now declares `research` — the mismatch the revalidation exists for.
+  const f = await continuationFixture({
+    launch: (store, clock) => realContinuationLaunch(store, clock, { workType: 'research' }),
+  })
+  try {
+    const refused = await f.continuation.resume(continuationRequest())
+    assert.equal(refused.ok, false, 'the continuation must not resume under a changed plan')
+    assert.equal(refused.error.code, 'CAPABILITY_UNSUPPORTED')
+    assert.equal(refused.error.details.reason, 'work-type-plan-mismatch')
+    // The primary check's placement is the point: `resumeFromHuman` never ran, so
+    // the attempt is still `waiting-human`, the wait is still `open`, and the
+    // delivery pass will record the answer as `unknown` through its existing path.
+    assert.equal(f.waits.calls.length, 0, 'the wait was not resumed')
+    assert.equal(f.waits.wait.state, 'open', 'the wait row stays open')
+    const attempt = f.state.store.transaction(tx => execution.readAttempt(tx, 'A-wait'))
+    assert.equal(attempt.state, 'waiting-human', 'the attempt was not moved')
+    assert.equal(attempt.revision, 7, 'and was not written')
+    assert.equal(attempt.settledAt, undefined, 'the refusal never settles the attempt')
+  } finally {
+    f.close()
+  }
+})
+
+test('T09: a launch surface that cannot revalidate refuses the continuation instead of resuming blind', async () => {
+  // A surface that throws is a broken composition, not a reason to move a person's
+  // answered attempt: the continuation answers `ADAPTER_UNAVAILABLE` and touches
+  // nothing.
+  const throwing = await continuationFixture({
+    launch: () => ({ async revalidateWorkType() { throw new Error('the plan reader is gone') } }),
+  })
+  try {
+    const refused = await throwing.continuation.resume(continuationRequest())
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.code, 'ADAPTER_UNAVAILABLE')
+    assert.equal(throwing.waits.calls.length, 0, 'the wait was not resumed')
+  } finally {
+    throwing.close()
+  }
+
+  // A surface that predates the check (no method at all) must not silently skip it
+  // either: the TypeError is the same refusal.
+  const bare = await continuationFixture({ launch: () => ({}) })
+  try {
+    const refused = await bare.continuation.resume(continuationRequest())
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.code, 'ADAPTER_UNAVAILABLE')
+    assert.equal(bare.waits.calls.length, 0)
+  } finally {
+    bare.close()
+  }
+})
