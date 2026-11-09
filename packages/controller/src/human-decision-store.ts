@@ -34,6 +34,7 @@ import {
   type HumanDecision,
   type HumanDecisionCommand,
   type HumanDecisionRequest,
+  type HumanGate,
   type OperationMeta,
   type Result,
 } from '@dsh-mywork/contracts'
@@ -118,6 +119,24 @@ export interface HumanDecisionStore {
    * @param taskId - the task whose latest decision is wanted.
    */
   latestDecision(taskId: string): HumanDecision | undefined
+  /**
+   * The newest decision of one gate for a task, or `undefined` when the task has
+   * none of that gate.
+   *
+   * The gate-filtered form of {@link latestDecision}, added by full T09 for the
+   * work-acceptance projection (plan 28 §C2): a task can carry decisions of
+   * several gates at once (a `release` approval and a `work-acceptance`
+   * question), so "the task's latest decision" is the wrong question for the
+   * completion path — it must read the newest decision **of the acceptance
+   * gate**. One statement over the existing `human_decision_task` index; no
+   * migration and no new column. The ordering is newest-created-first, not the
+   * pending-first precedence of {@link latestDecision}: the acceptance reader
+   * wants the state of the newest question, and a question that is still open is
+   * the one a person is looking at.
+   * @param taskId - the task whose gate decision is wanted.
+   * @param gate - the §28 gate to filter by.
+   */
+  latestDecisionOfGate(taskId: string, gate: HumanGate): HumanDecision | undefined
   /**
    * The latest decision of each given task, in **one statement** (T10).
    *
@@ -500,6 +519,21 @@ export function createHumanDecisionStore(options: HumanDecisionStoreOptions): Hu
           ORDER BY (state = 'pending') DESC, created_at DESC, decision_id DESC
           LIMIT 1`,
         taskId,
+      )))
+    },
+
+    latestDecisionOfGate(taskId: string, gate: HumanGate): HumanDecision | undefined {
+      // The newest question of this gate, whatever its state: the acceptance
+      // projection reads where the newest question stands. A different gate's
+      // decision for the same task is never this answer — that is the whole
+      // reason the filter exists.
+      return store.read(reader => decisionOf(reader.get(
+        `SELECT * FROM ${HUMAN_DECISION_TABLE}
+          WHERE task_id = ? AND gate = ?
+          ORDER BY created_at DESC, decision_id DESC
+          LIMIT 1`,
+        taskId,
+        gate,
       )))
     },
 

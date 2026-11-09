@@ -8,12 +8,54 @@
 
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { join } from 'node:path'
 
-import { contracts, core, evidence } from './lib/fixtures.mjs'
-import { controller, manualClock, openState, tempDir } from './lib/board-state.mjs'
+import { contracts, core, evidence, storage } from './lib/fixtures.mjs'
+import { controller, manualClock, tempDir } from './lib/board-state.mjs'
 
 const OWNER = Object.freeze({ kind: 'owner', id: 'owner-1' })
 const HEAD = 'a'.repeat(40)
+
+/** The first migration's frozen gate literal, written out so an edit to it fails here. */
+const FROZEN_HUMAN_GATE_CHECK =
+  "('dependency-upgrade', 'schema-migration', 'security-change', 'release', 'production-access')"
+
+/**
+ * The canonical migration list plus the work-acceptance gate widening (full T09,
+ * slice C). When the composition root already carries the migration, it is not
+ * appended twice — the helper is stable across the campaign's slices.
+ */
+function migrationsWithAcceptanceGate(allocator) {
+  const list = [...controller.myworkDatabaseMigrations(allocator)]
+  if (!list.some(entry => entry.name === controller.WORK_ACCEPTANCE_GATE_SCHEMA_NAME)) {
+    list.push(controller.createWorkAcceptanceGateMigration(
+      allocator.allocate({ key: controller.WORK_ACCEPTANCE_GATE_ALLOCATION_KEY }),
+    ))
+  }
+  return list
+}
+
+/**
+ * Open the controller database of `dir` with the migrations this build ships: the
+ * full-T09 gate widening included, so the stored CHECK is the effective one.
+ * @param dir - the state directory.
+ */
+async function openWidenedState(dir) {
+  const book = await storage.openStore({ path: join(dir, 'registry.sqlite'), migrations: controller.MYWORK_DATABASE_MIGRATIONS })
+  const allocator = controller.createMigrationAllocator(book)
+  const migrations = migrationsWithAcceptanceGate(allocator)
+  const store = await storage.openStore({ path: join(dir, 'controller.sqlite'), migrations })
+  return {
+    store,
+    book,
+    allocator,
+    migrations,
+    close() {
+      store.close()
+      book.close()
+    },
+  }
+}
 
 /** Operation identity of one call. */
 function meta(operationId, correlationId = 'corr-decision') {
@@ -49,7 +91,7 @@ function command(overrides = {}) {
 
 /** A decision store over a fresh database, with a clock and a lease epoch the test moves. */
 async function harness(dir = tempDir()) {
-  const state = await openState(dir)
+  const state = await openWidenedState(dir)
   const clock = manualClock(10_000)
   let epoch = 3
   const store = controller.createHumanDecisionStore({ store: state.store, clock, currentEpoch: () => epoch })
@@ -100,7 +142,9 @@ test('T07: the contract is closed — four states, three terminal, and the new c
   }
   assert.equal(new Set(contracts.MYWORK_ERROR_CODES).size, contracts.MYWORK_ERROR_CODES.length)
   // HumanGate keeps its meaning: the decision names one, it does not replace the catalog.
-  assert.deepEqual([...contracts.HUMAN_GATES], ['dependency-upgrade', 'schema-migration', 'security-change', 'release', 'production-access'])
+  // `work-acceptance` is the full-T09 append (plan 28 §A3/C1); its DB CHECK is widened by
+  // the `work-acceptance-gate` migration, not by editing the first schema's literal.
+  assert.deepEqual([...contracts.HUMAN_GATES], ['dependency-upgrade', 'schema-migration', 'security-change', 'release', 'production-access', 'work-acceptance'])
   assert.ok(contracts.AUDIT_EVENT_TYPES.includes('gate.asked'))
   assert.ok(contracts.MYWORK_EVENT_TYPES.includes('gate.asked'))
   for (const from of contracts.HUMAN_DECISION_STATES) {
@@ -334,16 +378,26 @@ test('T07: retention cannot delete a decision\'s evidence while its audit entry 
   }
 })
 
-test('the gate and state CHECKs are the literals the migration shipped with, and still the contract lists', async () => {
-  // A gate or a state added to the contract needs a migration of its own.
+test('the gate CHECK is the frozen first literal, widened by its own migration, and still the contract list', async () => {
+  // A gate added to the contract needs a migration of its own: the first migration's
+  // literal is frozen, and the effective (widened) literal is the contract list.
   const list = values => `(${values.map(value => `'${value}'`).join(', ')})`
-  assert.equal(controller.HUMAN_GATE_CHECK, list(contracts.HUMAN_GATES), 'HUMAN_GATES changed: widen the CHECK in a new migration')
+  assert.equal(controller.HUMAN_GATE_CHECK, FROZEN_HUMAN_GATE_CHECK, 'the first migration literal must never be edited')
+  assert.equal(controller.HUMAN_GATE_ACCEPTANCE_CHECK, list(contracts.HUMAN_GATES), 'HUMAN_GATES changed: widen the CHECK in a new migration')
+  assert.notEqual(controller.HUMAN_GATE_ACCEPTANCE_CHECK, controller.HUMAN_GATE_CHECK)
   assert.equal(controller.HUMAN_DECISION_STATE_CHECK, list(contracts.HUMAN_DECISION_STATES), 'HUMAN_DECISION_STATES changed: widen the CHECK in a new migration')
   const h = await harness()
   try {
     const sql = h.state.store.read(reader => reader.get('SELECT sql FROM sqlite_master WHERE name = ?', controller.HUMAN_DECISION_TABLE)).sql
-    assert.ok(sql.includes(`gate IN ${controller.HUMAN_GATE_CHECK}`), sql)
+    assert.ok(sql.includes(`gate IN ${controller.HUMAN_GATE_ACCEPTANCE_CHECK}`), sql)
     assert.ok(sql.includes(`state IN ${controller.HUMAN_DECISION_STATE_CHECK}`), sql)
+    // The widening migration is the one the allocator numbered, and it is in the journal.
+    const journal = h.state.store.migrations.find(entry => entry.name === controller.WORK_ACCEPTANCE_GATE_SCHEMA_NAME)
+    assert.ok(journal, 'the gate widening is in the journal')
+    assert.equal(journal.version, h.state.allocator.allocate({ key: controller.WORK_ACCEPTANCE_GATE_ALLOCATION_KEY }))
+    // The effective CHECK admits the new gate and still refuses an undeclared one.
+    value(h.decisions.requestDecision(request({ decisionId: 'D-accept', gate: 'work-acceptance', choices: ['accept'], reasonRequired: [], bindings: { taskId: 'T-1' } }), meta('op-accept')))
+    refused(h.decisions.requestDecision(request({ decisionId: 'D-deploy', gate: 'deploy' }), meta('op-deploy')), 'CONTRACT_MISMATCH')
   } finally {
     h.close()
   }

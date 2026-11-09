@@ -72,6 +72,14 @@ export type AuditEventType =
    * reviewed; the answer continues it.
    */
   | 'attempt.suspended'
+  /**
+   * One artifact was published as immutable, versioned evidence (ADR028; full
+   * T09, plan 28 §C3). The row names the artifact; the publication ledger
+   * (`artifact_publish` in the controller database) carries the version, the
+   * replay identity and the server-established actor. Appended additively: no
+   * accepted type is reinterpreted.
+   */
+  | 'artifact.published'
 
 /** Every audit event type, in the order §34 lists them. */
 export const AUDIT_EVENT_TYPES: readonly AuditEventType[] = Object.freeze([
@@ -95,6 +103,7 @@ export const AUDIT_EVENT_TYPES: readonly AuditEventType[] = Object.freeze([
   'team.declared',
   'config.declared',
   'attempt.suspended',
+  'artifact.published',
 ])
 
 /**
