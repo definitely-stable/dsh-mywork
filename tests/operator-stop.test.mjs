@@ -631,6 +631,32 @@ test('an indeterminate integrating boundary leaves a manifest and needs attentio
   assert.equal(git.calls.length, 1)
 })
 
+test('T09-D: a stop over an unlanded non-Git operation is a pending stop with a manifest, never a cancel', async t => {
+  // Full T09/D-review F4(b): the non-Git barrier branch. An operation that has not
+  // recorded its durable publication has no Git barrier this stop can verify; the
+  // honest answer is an escalated pending stop with the manifest, not a cancellation
+  // and not a fabricated head comparison.
+  const graph = stopGraph([graphTask('T-1', 'integrating')])
+  const h = await harness(t, { graph })
+  seedIntegration(h.state.store, {
+    strategy: 'artifact-publish',
+    state: 'landing',
+    baseSha: null,
+    approvedHeadSha: null,
+    approvedDiffHash: null,
+  })
+  const engine = engineFor(h, {})
+  const request = await stopRequest(h, 'T-1')
+  const result = value(await engine.stopAndCancel(request, OWNER, meta(request.operationId)))
+  assert.equal(result.outcome, 'pending-stop')
+  assert.equal(result.reason, controller.NON_GIT_BARRIER_REASON)
+  assert.equal(result.taskState, 'needs-attention')
+  assert.equal(h.graph.transitions.some(entry => entry.to === 'cancelled'), false)
+  assert.equal(h.stopIntents.intentOf(request.operationId).phase, 'escalated')
+  assert.equal(h.state.store.read(reader => execution.readIntegrationOperation(reader, 'IOP-1')).state, 'landing')
+  assert.equal(artifactsWith(h.state.store, 'integration-cancel-manifest').length, 1, 'the manifest records the un-settleable row')
+})
+
 test('a terminal task answers already-terminal and rewrites nothing', async t => {
   const h = await harness(t, { tasks: [graphTask('T-1', 'done', { revision: 5 })] })
   const request = { operationId: 'stop-done', workspaceId: 'ws', taskId: 'T-1', expectedRevision: 5, reason: 'too late' }
@@ -774,6 +800,24 @@ test('the real integrator finalizes a landed operation the stop asked about (non
         return core.ok(Object.freeze({ present: Object.freeze(['diff', 'test-report']), acceptance: 'none' }), callMeta)
       },
     },
+    // Full T09: the two non-Git ports are required integrator dependencies. This
+    // probe is the accepted Git path, so reaching either one would be a defect.
+    acceptance: {
+      async request() {
+        throw new Error('the Git stop path must not request a work acceptance')
+      },
+      async read() {
+        throw new Error('the Git stop path must not read a work acceptance')
+      },
+    },
+    publication: {
+      async publishDeliverable() {
+        throw new Error('the Git stop path must not publish a deliverable')
+      },
+      async publicationOf() {
+        throw new Error('the Git stop path must not read a publication')
+      },
+    },
     clock: h.clock,
     integrationSchemaVersion: schemaVersion,
   })
@@ -792,6 +836,68 @@ test('the real integrator finalizes a landed operation the stop asked about (non
   assert.equal(result.taskState, 'done')
   assert.equal((await h.graph.get('T-1')).state, 'done')
   assert.equal(h.state.store.read(reader => execution.readIntegrationOperation(reader, 'IOP-1')).state, 'done')
+})
+
+test('T09-D: a landed non-Git integration waiting acceptance is not reported completed by a stop', async t => {
+  // Full T09/D-review F2: `finalize.ok` is not completion. A non-Git operation whose
+  // durable publication is recorded but whose work acceptance is still pending
+  // answers a successful **non-terminal** outcome; the stop boundary must classify on
+  // the graph state (`done`), so the operator sees a pending stop (existing escalation
+  // path) and the intent is not closed as cancelled.
+  const graph = stopGraph([graphTask('T-1', 'integrating', { revision: 4 })])
+  const h = await harness(t, { graph })
+  seedIntegration(h.state.store, {
+    state: 'landed',
+    strategy: 'artifact-publish',
+    baseSha: null,
+    approvedHeadSha: null,
+    approvedDiffHash: null,
+    decisionMarker: 'accept-1',
+  })
+  const calls = []
+  const integration = {
+    integrate: async () => { throw new Error('the stop suite never integrates') },
+    finalize: async command => {
+      calls.push(command)
+      return {
+        ok: true,
+        meta: command.meta,
+        value: {
+          operationId: 'IOP-1',
+          taskId: 'T-1',
+          attemptId: 'A-IOP',
+          workspaceId: 'ws',
+          state: 'landed',
+          strategy: 'artifact-publish',
+          baseSha: null,
+          approvedHeadSha: null,
+          approvedDiffHash: null,
+          landedHeadSha: null,
+          commitSha: null,
+          graphRevision: null,
+          gates: [],
+          escalation: null,
+          approval: null,
+          acceptance: { decisionId: 'accept-1', state: 'pending' },
+          at: 10_000,
+        },
+      }
+    },
+    operation: () => undefined,
+    entries: () => [],
+    stats: () => ({}),
+  }
+  const engine = engineFor(h, { integration })
+  const request = await stopRequest(h, 'T-1')
+  const result = value(await engine.stopAndCancel(request, OWNER, meta(request.operationId)))
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].meta.operationId, 'IOP-1', 'finalize names the ledger operation')
+  assert.equal(result.outcome, 'pending-stop', 'ok-but-not-done is never already-completed')
+  assert.equal(result.reason, 'integration-finalize-incomplete:integrating')
+  assert.equal(result.taskState, 'needs-attention', 'the existing escalation path moved the task')
+  assert.equal(h.graph.transitions.some(entry => entry.to === 'cancelled'), false)
+  assert.equal(h.stopIntents.intentOf(request.operationId).phase, 'escalated', 'the stop intent is honoured, not closed as cancelled')
+  assert.equal(h.state.store.read(reader => execution.readIntegrationOperation(reader, 'IOP-1')).state, 'landed')
 })
 
 test('recovery continues a requested stop after the task revision moved (BC §5.3)', async t => {

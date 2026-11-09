@@ -424,6 +424,18 @@ export function createIntegrationContinuation(deps: IntegrationContinuationDeps)
       })
       return
     }
+    // Full T09 (plan 28 §D1): a non-Git operation waits for its separate work
+    // acceptance instead of the release approval. It is the same kind of wait —
+    // successful and non-terminal, the row stays open and the pass keeps resuming
+    // it — so it is reported as `waiting` and named by the acceptance decision.
+    if (outcome.acceptance?.state === 'pending') {
+      emit(pass, {
+        ...base,
+        outcome: 'waiting',
+        reason: `waiting for work acceptance${outcome.acceptance.decisionId === undefined ? '' : ` "${outcome.acceptance.decisionId}"`}`,
+      })
+      return
+    }
     if (outcome.state === 'done') {
       emit(pass, {
         ...base,

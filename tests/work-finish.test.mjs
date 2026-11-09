@@ -18,14 +18,20 @@
  * - **B4 done gating.** The integrator asks a required `FinishCriteriaPort` in
  *   `finalizeRow` immediately before `integrating → done`; a refusal writes
  *   nothing, moves nothing, and leaves the task `integrating` for a retry.
- * - **B5 runnable capabilities.** Only `code` runs. The other five declared types
- *   are refused by the worker *before* the claim and by the integration admission
- *   *before* any Git read or ledger write — never a silently-executed code path.
+ * - **B5 runnable capabilities (full T09).** All six declared types run the one
+ *   `isolated-session` execution plan; what differs between them is the plan's
+ *   integration, acceptance and required evidence. The plan is fixed on the
+ *   attempt durably (`attempt.work_type`) by the §9 claim that mints it, and a
+ *   resumed/launched attempt is revalidated against the task's current plan — a
+ *   mismatch or an unreadable work type is a typed `CAPABILITY_UNSUPPORTED`, never
+ *   a silently-executed code path.
  *
- * The boundary is asserted as data, not as prose: `RUNNABLE_WORK_TYPES` is exactly
- * `['code']`, and the non-code rows' evidence kinds are ones this runtime never
- * produces. Full T09 (non-Git integrators, publish/receipt runtime,
- * work-acceptance `HumanDecision` + its migration) remains open.
+ * The boundary is asserted as data, not as prose: `RUNNABLE_WORK_TYPES` is all six,
+ * and since slice D the integrator dispatches on the recorded plan — the section E
+ * fixture proves the publication admission, the pending/answered acceptance and the
+ * plan-mismatch refusal at the integrator seam. The composed six-type E2E matrix
+ * remains slice E's file (`tests/work-types-e2e.test.mjs`); this suite does not
+ * claim it.
  */
 
 import assert from 'node:assert/strict'
@@ -303,25 +309,38 @@ test('every work type evaluates its own criteria through the same pure function'
   }
 })
 
-test('only code is runnable; every other declared type has a typed capability refusal', () => {
-  assert.deepEqual([...core.RUNNABLE_WORK_TYPES], ['code'])
+test('all six declared work types are runnable; malformed values are refused by plan revalidation', () => {
+  // Full T09 (plan 28 §A5/B3): every ADR028 type runs the one `isolated-session`
+  // execution plan this deployment declares. What remains refused is a *plan* this
+  // deployment cannot execute (a later contract append) and an unreadable value —
+  // neither is a declared type, and neither may silently run as `code`.
+  assert.deepEqual([...core.RUNNABLE_WORK_TYPES], [...contracts.WORK_TYPES], 'all six ADR028 types, in ADR order')
+  assert.deepEqual([...core.RUNNABLE_WORK_TYPE_EXECUTIONS], ['isolated-session'])
   assert.equal(core.isRunnableWorkType(undefined), true, 'absent means code')
-  assert.equal(core.isRunnableWorkType('code'), true)
-  for (const workType of ['research', 'analysis', 'document', 'manual', 'non-git-ops']) {
-    assert.equal(core.isRunnableWorkType(workType), false)
-    const refusal = core.runnableWorkTypeRefusal(workType)
-    assert.equal(refusal.code, 'CAPABILITY_UNSUPPORTED', `${workType} is refused with a typed code`)
-    assert.equal(refusal.details.reason, 'work-type-not-runnable')
-    assert.equal(refusal.details.workType, workType)
-    assert.deepEqual(refusal.details.runnable, ['code'])
-    assert.match(refusal.message, /not runnable in this deployment/)
+  for (const workType of contracts.WORK_TYPES) {
+    assert.equal(core.isRunnableWorkType(workType), true, `${workType} is runnable`)
+    assert.equal(core.workTypePlanRefusal(workType), undefined, `${workType}: its plan runs here`)
   }
-  assert.equal(core.runnableWorkTypeRefusal(undefined), undefined)
-  assert.equal(core.runnableWorkTypeRefusal('code'), undefined)
+  assert.equal(core.isRunnableWorkType('qa'), false, 'malformed is not runnable')
+  const unreadable = core.workTypePlanMismatch(
+    undefined, undefined, undefined,
+    'metadata "mw.work_type" = "qa" is not one of the six ADR028 work types',
+  )
+  assert.equal(unreadable.code, 'CAPABILITY_UNSUPPORTED')
+  assert.equal(unreadable.details.reason, 'work-type-unreadable')
+  // The plan table adds only the execution axis: integration, acceptance and
+  // evidence are still the criteria row's own values.
+  for (const workType of contracts.WORK_TYPES) {
+    const plan = contracts.resolveWorkTypePlan(workType)
+    assert.equal(plan.workType, workType)
+    assert.equal(plan.execution, 'isolated-session')
+    assert.deepEqual([...plan.requiredEvidence], [...contracts.FINISH_CRITERIA[workType].requiredEvidence])
+  }
 })
 
 // ---------------------------------------------------------------------------
-// C. B3/B5: the worker admission — non-code is refused before the claim
+// C. B3/B5: the worker admission — all six types run the isolated-session plan,
+//    the plan is recorded durably, and only unreadable/unrunnable plans refuse
 // ---------------------------------------------------------------------------
 
 /** What one worker fixture created. */
@@ -435,14 +454,18 @@ function workerFakes() {
 /** A worker over fresh fakes and a real store. */
 async function workerFixture() {
   const fakes = workerFakes()
+  const baseMigrations = [
+    ...storage.MYWORK_MIGRATIONS,
+    ...evidence.EVIDENCE_MIGRATIONS,
+    ...lease.LEASE_MIGRATIONS,
+    ...execution.CLAIM_SAGA_MIGRATIONS,
+  ]
+  // Full T09: the claim records the attempt's durable plan, so the fixture store
+  // carries the allocated `attempt-work-type` migration at the allocator's tail.
+  const planVersion = Math.max(...baseMigrations.map(migration => migration.version)) + 1
   const store = await storage.openStore({
     path: join(tempDir(), 'controller.sqlite'),
-    migrations: [
-      ...storage.MYWORK_MIGRATIONS,
-      ...evidence.EVIDENCE_MIGRATIONS,
-      ...lease.LEASE_MIGRATIONS,
-      ...execution.CLAIM_SAGA_MIGRATIONS,
-    ],
+    migrations: [...baseMigrations, execution.createAttemptWorkTypeMigration(planVersion)],
     clock: { now: () => fakes.clock.now() },
   })
   const saga = execution.createClaimSaga({ store, graph: fakes.graph.port, clock: fakes.clock })
@@ -477,26 +500,85 @@ function admission(overrides = {}) {
   }
 }
 
-/** A non-code run is refused by the worker itself: no claim, no worktree, no run. */
-test('a non-code work type is refused with the typed refusal before the claim is made', async () => {
+/**
+ * Full T09 (plan 28 §B3): a non-`code` type runs the same `isolated-session`
+ * execution plan as `code` — it is *runnable*, and what differs is the plan's
+ * integration/acceptance/evidence, which the completion path consumes. The plan is
+ * fixed on the attempt by the claim (durably) and carried by the worker report.
+ */
+test('a non-code work type runs the isolated-session plan, and the plan is recorded on the attempt and the report', async () => {
   for (const workType of ['research', 'analysis', 'document', 'manual', 'non-git-ops']) {
     const fixture = await workerFixture()
     try {
-      const refused = await fixture.worker.runAttempt(admission({ workType }))
-      assert.equal(refused.ok, false, `${workType} must be refused`)
-      assert.equal(refused.error.code, 'CAPABILITY_UNSUPPORTED', `${workType}: typed capability code`)
-      assert.equal(refused.error.details.reason, 'work-type-not-runnable')
-      assert.equal(refused.error.details.workType, workType)
-      // Nothing was started: the saga never claimed, so no attempt row exists; no
-      // worktree was prepared, so no branch was cut; the runtime never ran.
-      assert.equal(fixture.store.transaction(tx => Number(tx.get('SELECT COUNT(*) AS n FROM attempt').n)), 0, `${workType}: no attempt`)
-      assert.equal(fixture.worktrees.prepareCalls, 0, `${workType}: no worktree`)
-      assert.equal(fixture.runtime.runs, 0, `${workType}: no session`)
-      assert.deepEqual(fixture.graph.transitions, [], `${workType}: no graph transition`)
-      assert.equal(fixture.artifacts.find(execution.workerReportArtifactId('attempt-op-1')), undefined, `${workType}: no report`)
+      const report = await fixture.worker.runAttempt(admission({ workType }))
+      assert.equal(report.ok, true, report.ok ? '' : `${workType}: ${report.error.code}: ${report.error.message}`)
+      assert.equal(report.value.outcome, 'completed', `${workType}: the run completed`)
+      // The existing execution path ran once: one claim, one checkout, one session.
+      assert.equal(fixture.runtime.runs, 1, `${workType}: the session ran`)
+      assert.equal(fixture.worktrees.prepareCalls, 1, `${workType}: the checkout was cut`)
+      const attemptId = report.value.attemptId
+      const row = fixture.store.transaction(tx => execution.readAttempt(tx, attemptId))
+      assert.equal(row.workType, workType, `${workType}: the claim fixed the plan on the attempt durably`)
+      assert.equal(row.state, 'completed', `${workType}: the attempt settled as the run reported`)
+      // The worker report carries the work type and the plan, read from the durable
+      // attempt row — a consumer never has to consult mutable task metadata.
+      const artifact = fixture.artifacts.find(execution.workerReportArtifactId(attemptId))
+      assert.ok(artifact !== undefined, `${workType}: the report was written`)
+      const body = JSON.parse(new TextDecoder().decode(artifact.bytes))
+      assert.equal(body.workType, workType, `${workType}: the report names the work type`)
+      assert.equal(body.plan.workType, workType)
+      assert.equal(body.plan.execution, 'isolated-session')
+      assert.equal(body.plan.integration, contracts.FINISH_CRITERIA[workType].integrationStrategy)
+      assert.deepEqual([...body.plan.requiredEvidence], [...contracts.FINISH_CRITERIA[workType].requiredEvidence])
     } finally {
       fixture.store.close()
     }
+  }
+})
+
+/**
+ * Full T09 (plan 28 §B3, the durable-plan half): the plan the claim recorded is the
+ * authority; the admission's work type is only the launch's observation. They are
+ * compared after the claim and before any worktree/session, so a task whose
+ * metadata moved between the claim and the launch is refused with the core's typed
+ * mismatch instead of being run under a plan the task no longer declares.
+ */
+test('a plan mismatch between the durable attempt and the admission is refused before the session', async () => {
+  const fixture = await workerFixture()
+  try {
+    // The claim recorded `code` (the pre-T09 attempt plan).
+    const claimed = await fixture.saga.claim({
+      taskId: 'T-1',
+      workspaceId: 'W-1',
+      claimant: 'worker-1',
+      agentId: 'Neo-1',
+      expectedRevision: 1,
+      leaseMs: 5_000,
+      workType: 'code',
+      meta: admission().meta,
+    })
+    assert.equal(claimed.ok, true, claimed.ok ? '' : `${claimed.error.code}: ${claimed.error.message}`)
+    const claimedAttemptId = claimed.value.attemptId
+    const transitionsAfterClaim = [...fixture.graph.transitions]
+
+    // The launch observed `research` on the same task — the metadata moved.
+    const refused = await fixture.worker.runAttempt(admission({ workType: 'research' }))
+    assert.equal(refused.ok, false, 'the worker must not run under a changed plan')
+    assert.equal(refused.error.code, 'CAPABILITY_UNSUPPORTED')
+    assert.equal(refused.error.details.reason, 'work-type-plan-mismatch')
+    assert.equal(refused.error.details.durableWorkType, 'code')
+    assert.equal(refused.error.details.observedWorkType, 'research')
+    // Nothing started: no checkout, no session, no report, and the attempt was not
+    // settled here (a claimed-but-not-run attempt is the §49 reaper's to reclaim).
+    assert.equal(fixture.worktrees.prepareCalls, 0, 'no checkout was cut')
+    assert.equal(fixture.runtime.runs, 0, 'no session ran')
+    assert.equal(fixture.artifacts.find(execution.workerReportArtifactId(claimedAttemptId)), undefined, 'no report')
+    const row = fixture.store.transaction(tx => execution.readAttempt(tx, claimedAttemptId))
+    assert.equal(row.state, 'leased', 'the attempt keeps its claimed state')
+    assert.equal(row.settledAt, undefined, 'the refusal did not settle it')
+    assert.deepEqual(fixture.graph.transitions, transitionsAfterClaim, 'the refusal moved nothing')
+  } finally {
+    fixture.store.close()
   }
 })
 
@@ -510,6 +592,10 @@ test('code and an absent work type both run the unchanged code path', async () =
       assert.equal(fixture.runtime.runs, 1)
       assert.equal(fixture.worktrees.prepareCalls, 1)
       assert.equal(fixture.store.transaction(tx => Number(tx.get('SELECT COUNT(*) AS n FROM attempt').n)), 1)
+      // The explicit plan is recorded; the absent one stays absent (`code` is its
+      // documented reading), so a pre-T09 caller's attempt reads exactly as before.
+      const row = fixture.store.transaction(tx => execution.readAttempt(tx, report.value.attemptId))
+      assert.equal(row.workType, workType, `${String(workType)}: durable plan`)
     } finally {
       fixture.store.close()
     }
@@ -656,18 +742,27 @@ async function integrationFixture(options = {}) {
     ],
   })
   const finishCriteria = options.finishCriteria ?? ledger.fakeFinishCriteria()
+  // Full T09 (slice D): the two non-Git ports are required integrator dependencies.
+  // The default fakes are inert on the accepted Git path; a non-Git scenario passes
+  // its own state so it can assert the publication record and move the acceptance.
+  const records = options.records ?? ledger.fakeRecords()
+  const acceptance = options.acceptance ?? ledger.fakeAcceptance()
+  const publication = options.publication ?? ledger.fakePublication()
   const integrator = ledger.buildIntegrator({
     store,
     git,
     graph,
+    records,
     gates: ledger.fakeGates(git),
     escalation: ledger.fakeEscalation(),
     approval,
     finishCriteria,
+    acceptance,
+    publication,
     clock,
     controllerEpoch: () => EPOCH,
   })
-  return { store, clock, git, graph, approval, finishCriteria, integrator }
+  return { store, clock, git, graph, approval, finishCriteria, records, acceptance, publication, integrator }
 }
 
 /** The integrate command of the fixture. */
@@ -745,26 +840,83 @@ test('a port failure is propagated as its typed refusal and cannot complete the 
   }
 })
 
-test('a non-code work type is refused at the integration admission before any Git effect', async () => {
+test('a non-Git work type is admitted on its publication plan: no Git call, publication recorded, acceptance pends', async () => {
+  // Full T09 (plan 28 §D1, slice D): the five non-Git plans no longer stop at the
+  // admission. The approved result of `research` is published as an immutable
+  // `worker-report` deliverable, the ledger records the plan and no Git fields, and
+  // the task stays `integrating` until the separate work acceptance is answered.
+  const acceptance = ledger.fakeAcceptance({ state: 'pending' })
+  const publication = ledger.fakePublication()
   const fixture = await integrationFixture({
     taskOverrides: { workType: 'research' },
     finishCriteria: ledger.fakeFinishCriteria({
       present: ['worker-report', 'review-verdict'],
       acceptance: 'answered',
     }),
+    records: ledger.fakeRecords({ subject: ledger.publicationSubject('research', 'artifact-publish') }),
+    acceptance,
+    publication,
+    operationId: 'op-research-1',
   })
   try {
-    const refused = await fixture.integrator.integrate(integrateCommand())
+    const command = integrateCommand({
+      meta: ledger.meta({ operationId: 'op-research-1' }),
+    })
+    const first = await fixture.integrator.integrate(command)
+    assert.equal(first.ok, true, first.ok ? '' : `${first.error.code}: ${first.error.message}`)
+    assert.equal(first.value.state, 'landed', 'the published result is durable, not done: the acceptance is open')
+    assert.equal(first.value.acceptance?.state, 'pending')
+    assert.equal(first.value.strategy, 'artifact-publish')
+    assert.equal(first.value.baseSha, null)
+    assert.equal((await fixture.graph.get(ledger.TASK_ID)).state, 'integrating',
+      'the task stays integrating while the acceptance is pending')
+    // No Git call happened at all: no Git subject checkout, no guards, no landing.
+    assert.deepEqual(fixture.git.calls, [], 'the non-Git path makes no Git call')
+    assert.deepEqual(fixture.approval.calls, [], 'the non-Git path files no release approval')
+    const row = fixture.integrator.operation('op-research-1')
+    assert.equal(row.strategy, 'artifact-publish')
+    assert.equal(row.baseSha, null)
+    assert.equal(row.approvedHeadSha, null)
+    assert.equal(row.approvedDiffHash, null)
+    assert.equal(ledger.ledgerCount(fixture.store), 1)
+    assert.equal(publication.calls.length, 1, 'the approved deliverable was published once')
+    assert.equal(publication.calls[0].kind, 'worker-report')
+
+    // The answered acceptance lets the same operation finish: the finalize re-reads
+    // the publication idempotently and moves the task to `done`.
+    acceptance.setState('answered')
+    const second = await fixture.integrator.integrate(command)
+    assert.equal(second.ok, true, second.ok ? '' : `${second.error.code}: ${second.error.message}`)
+    assert.equal(second.value.state, 'done')
+    assert.equal(second.value.acceptance?.state, 'answered')
+    assert.equal((await fixture.graph.get(ledger.TASK_ID)).state, 'done')
+    assert.equal(fixture.integrator.operation('op-research-1').state, 'done')
+    assert.deepEqual(fixture.git.calls, [], 'the completion still made no Git call')
+  } finally {
+    fixture.store.close()
+  }
+})
+
+test('an unsuitable integration mode is a typed refusal before any ledger row or Git call', async () => {
+  // Full T09 (plan 28 §D1): a caller that names a Git landing strategy for a plan
+  // that publishes is refused with the plan vocabulary — never silently ignored, and
+  // never a ledger row that records a mode nobody ran.
+  const fixture = await integrationFixture({
+    taskOverrides: { workType: 'research' },
+    records: ledger.fakeRecords({ subject: ledger.publicationSubject('research', 'artifact-publish') }),
+  })
+  try {
+    const refused = await fixture.integrator.integrate(integrateCommand({
+      strategy: 'merge-no-ff',
+      meta: ledger.meta({ operationId: 'op-wrong-mode' }),
+    }))
     assert.equal(refused.ok, false)
-    assert.equal(refused.error.code, 'CAPABILITY_UNSUPPORTED', 'the type is not runnable in this deployment')
-    assert.equal(refused.error.details.reason, 'work-type-not-runnable')
-    assert.equal(refused.error.details.workType, 'research')
-    // Nothing happened: the admission refused before landing, so no repository call
-    // and no ledger row exists. A silently-executed code path would have both.
-    assert.deepEqual(fixture.git.calls, [], 'no Git call for a work type that is not runnable')
-    assert.equal(ledger.ledgerCount(fixture.store), 0, 'no integration ledger row')
+    assert.equal(refused.error.code, 'CAPABILITY_UNSUPPORTED')
+    assert.equal(refused.error.details.reason, 'integration-mode-mismatch')
+    assert.deepEqual(fixture.git.calls, [], 'no Git call for an unsuitable mode')
+    assert.equal(ledger.ledgerCount(fixture.store), 0, 'the refusal happens before the ledger row')
     assert.deepEqual(fixture.finishCriteria.calls, [], 'the finish-criteria port was never reached')
-    assert.equal((await fixture.graph.get(ledger.TASK_ID)).state, 'approved', 'the task still waits')
+    assert.equal((await fixture.graph.get(ledger.TASK_ID)).state, 'approved')
   } finally {
     fixture.store.close()
   }
@@ -872,8 +1024,10 @@ test('finalize refuses a non-code finalize and a missing-evidence finalize, and 
     missingFixture.store.close()
   }
 
-  // (c) a declared non-code type never gets `done`, even with all eight pre-T09
-  // checks satisfied — the capability refusal, not the code path.
+  // (c) a Git-shape ledger row cannot finish a task whose plan publishes: the
+  // recorded strategy is the dispatch (slice D), so the plan mismatch is the typed
+  // capability refusal — the pre-D "non-code is not runnable" pin flipped, not
+  // weakened.
   const nonCodeFixture = await landedFixture({
     taskOverrides: { workType: 'manual' },
     finishCriteria: ledger.fakeFinishCriteria({ present: ['manual-receipt'], acceptance: 'answered' }),
@@ -882,10 +1036,13 @@ test('finalize refuses a non-code finalize and a missing-evidence finalize, and 
     const refused = await nonCodeFixture.integrator.finalize({ expectedRevision: 4, meta: ledger.meta({ operationId: 'cmd-finalize' }) })
     assert.equal(refused.ok, false)
     assert.equal(refused.error.code, 'CAPABILITY_UNSUPPORTED')
-    assert.equal(refused.error.details.workType, 'manual')
+    assert.equal(refused.error.details.reason, 'work-type-plan-mismatch')
+    assert.equal(refused.error.details.recordedIntegration, 'merge-no-ff')
+    assert.equal(refused.error.details.observedIntegration, 'manual-receipt')
     assert.equal((await nonCodeFixture.graph.get(ledger.TASK_ID)).state, 'integrating')
     assert.equal(nonCodeFixture.graph.transitions.includes(`${ledger.TASK_ID}->done`), false)
     assert.equal(ledger.readRow(nonCodeFixture.store, 'cmd-finalize').state, 'landed')
+    assert.deepEqual(nonCodeFixture.git.calls.filter(call => call.op === 'land'), [], 'nothing landed for the mismatched plan')
   } finally {
     nonCodeFixture.store.close()
   }
@@ -1055,11 +1212,17 @@ test('the production application always composes the evidence-backed finish-crit
   // like `attention`/`approval` — or a deployment could integrate without ever
   // being able to honestly finish.
   const source = readFileSync(join(repoRoot, 'packages', 'controller', 'src', 'app.ts'), 'utf8')
-  const wiring = source
-    .split(/\r?\n/)
-    .filter(line => line.includes('finishCriteria: createEvidenceFinishCriteria'))
-  assert.equal(wiring.length, 1, 'app.ts passes the provider to the integration composition exactly once')
-  assert.match(wiring[0], /store:\s*\(\)\s*=>\s*controller/)
+  const lines = source.split(/\r?\n/)
+  const wiringLines = lines.filter(line => line.includes('finishCriteria: createEvidenceFinishCriteria'))
+  assert.equal(wiringLines.length, 1, 'app.ts passes the provider to the integration composition exactly once')
+  // Full T09 (slice D) builds the provider over its store resolver **and** the new
+  // acceptance decision reader, so the wiring is a small block rather than one
+  // line: the assertion checks the block, not the formatting.
+  const at = lines.findIndex(line => line.includes('finishCriteria: createEvidenceFinishCriteria'))
+  const wiring = lines.slice(at, at + 12).join('\n')
+  assert.match(wiring, /store:\s*\(\)\s*=>\s*controller/, 'the provider reads the current controller store per call')
+  assert.match(wiring, /decisions:\s*store\s*=>\s*createHumanDecisionStore/, 'the acceptance projection is wired through the decision store')
+  assert.match(wiring, /clock,/, 'the provider can project a past-deadline pending acceptance as expired')
   // And the composition itself refuses to be built without it, so an omission is a
   // wiring failure rather than a silent "eight checks are enough" path.
   const compositionSource = readFileSync(join(repoRoot, 'packages', 'controller', 'src', 'integration.ts'), 'utf8')
@@ -1171,7 +1334,7 @@ function composedSources() {
 }
 
 /** A graph with exactly one `ready` card, optionally carrying a work-type fact. */
-function composedGraph(taskOverrides = {}) {
+function composedGraph(taskOverrides = {}, options = {}) {
   let task = {
     id: 'T-1',
     workspaceId: COMPOSED_WORKSPACE,
@@ -1183,6 +1346,12 @@ function composedGraph(taskOverrides = {}) {
     ...taskOverrides,
   }
   const transitions = []
+  // Full T09 plan-mismatch regression: the reserved metadata is mutable, so a
+  // fixture can make it move **after** the §9 claim (which is exactly the race the
+  // durable plan exists to catch). `claim` is the boundary between the routing's
+  // read and the launch's, so flipping here models a backend writer that changed
+  // the card in that window.
+  let claimed = false
   return {
     task: () => ({ ...task }),
     transitions,
@@ -1190,8 +1359,14 @@ function composedGraph(taskOverrides = {}) {
       capabilities: async () => ({}),
       ready: async () => (task.state === 'ready' ? [{ id: task.id }] : []),
       blocked: async () => [],
-      get: async () => ({ ...task }),
-      claim: async () => ({ won: true }),
+      get: async () => ({
+        ...task,
+        ...(claimed && options.workTypeAfterClaim !== undefined ? { workType: options.workTypeAfterClaim } : {}),
+      }),
+      claim: async () => {
+        claimed = true
+        return { won: true }
+      },
       transition: async command => {
         transitions.push(`${command.id}->${command.to}`)
         task = { ...task, state: command.to, revision: task.revision + 1 }
@@ -1236,7 +1411,7 @@ function rawCount(app, table) {
 async function mountedApplication(options = {}) {
   const clock = new adapterTesting.FakeClock(1_000)
   const home = tempHome()
-  const graph = composedGraph(options.task ?? {})
+  const graph = composedGraph(options.task ?? {}, options.graphOptions ?? {})
   const fakes = createAttemptFakes({ worktreeRoot: tempDir() })
   const app = controller.createMyWorkApplication({
     dshHome: home,
@@ -1255,33 +1430,38 @@ async function mountedApplication(options = {}) {
   return { app, graph, fakes }
 }
 
-test('composed admission refuses a non-code task before the claim mints an attempt or cuts a worktree', async () => {
-  // The defect (F1 of the T09 review): the only non-code refusal used to be inside
-  // `worker.runAttempt`, so the composed path first claimed the task through the
-  // §9 saga — inserting an attempt row, cutting a real worktree/branch and moving
-  // the task `ready → assigned` — and only then refused.
-  const { app, graph, fakes } = await mountedApplication({ task: { workType: 'research' } })
+test('composed plan revalidation: a work type that moves after the claim is refused before any session', async () => {
+  // Full T09 F1 (plan 28 §B2/B3, the durable-plan half): the plan is decided at the
+  // §9 claim and fixed on the attempt row, so the composed path can no longer run an
+  // attempt under a plan the task no longer declares. The fixture flips the card's
+  // reserved metadata between the routing's read and the launch's read — the exact
+  // window the mutable-metadata race lives in.
+  const { app, graph, fakes } = await mountedApplication({
+    graphOptions: { workTypeAfterClaim: 'research' },
+  })
 
-  // The refusal is the typed capability refusal, recorded on the launch surface.
-  // The application's startup tick and the explicit kick each see the task still
-  // `ready` (a refusal moves nothing, by design), so every record must be the same
-  // refusal rather than a claim.
-  const refusals = app.attempts.entries().filter(entry => entry.outcome === 'refused')
-  assert.ok(refusals.length >= 1, 'the decision was refused by the precheck')
-  assert.ok(refusals.every(entry => entry.code === 'CAPABILITY_UNSUPPORTED'), 'every record is the capability refusal')
-  assert.match(refusals.at(-1).reason, /not runnable in this deployment/)
+  // The claim happened under the code plan (no work type was readable at claim
+  // time); the launch observed `research`. The worker compares the two and refuses.
+  const failed = app.attempts.entries().filter(entry => entry.outcome === 'failed')
+  assert.equal(failed.length, 1, 'exactly one launch record: the decision was claimed once and refused once')
+  assert.equal(failed[0].code, 'CAPABILITY_UNSUPPORTED', 'the mismatch is the typed capability refusal')
+  assert.match(failed[0].reason, /does not match the task's current work type/, 'the reason names the plan mismatch')
+  assert.match(failed[0].reason, /recorded on the attempt \("code"\)/, 'the durable side was absent ⇒ code, never re-derived as research')
 
-  // Nothing was minted: no claim intent, no attempt row, no worktree row, no
-  // checkout asked for, no session, no graph transition, no routed decision.
-  assert.equal(rawCount(app, 'claim_intent'), 0, 'the §9 saga wrote no intent')
-  assert.equal(rawCount(app, 'attempt'), 0, 'no attempt row was inserted')
-  assert.equal(rawCount(app, 'attempt_worktree'), 0, 'no worktree binding was written')
-  assert.equal(fakes.prepareRequests.length, 0, 'the isolation port was never asked to cut a checkout')
-  assert.equal(fakes.runRequests.length, 0, 'no session was handed the task')
-  assert.deepEqual(graph.transitions, [], 'the task was never moved')
-  assert.equal(graph.task().state, 'ready')
-  assert.equal(graph.task().revision, 1)
-  assert.equal(app.admissionRouting.entries().length, 0, 'the routing never claimed the decision')
+  // The claim did its job — one attempt row, one checkout, the task moved — but the
+  // mismatch was caught **before** the session, so nothing ran and nothing settled.
+  assert.equal(rawCount(app, 'claim_intent'), 1, 'the §9 claim recorded one intent')
+  assert.equal(rawCount(app, 'attempt'), 1, 'the claim minted one attempt')
+  assert.equal(rawCount(app, 'attempt_worktree'), 1, 'the claim cut one checkout')
+  assert.equal(fakes.runRequests.length, 0, 'no session was started under the changed plan')
+  assert.equal(app.attempts.entries().filter(entry => entry.outcome === 'launched').length, 0, 'no run was launched')
+  const attempt = app.store.read(reader => reader.get('SELECT state, settled_at FROM attempt'))
+  assert.equal(attempt.state, 'leased', 'the refused attempt keeps the state the claim gave it')
+  assert.equal(attempt.settled_at, null, 'the refusal did not settle it; the §49 reaper owns the row')
+  // The task was moved to `assigned` by the claim's projection and not beyond: the
+  // refusal neither settles the attempt nor moves the task again.
+  assert.deepEqual(graph.transitions, ['T-1->assigned'])
+  assert.equal(graph.task().state, 'assigned')
 })
 
 test('composed admission refuses a malformed work-type marker as a typed refusal, not a code fallback', async () => {

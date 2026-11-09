@@ -56,6 +56,7 @@ import {
 import { canTransitionTask, fail, MyWorkError, ok } from '@dsh-mywork/core'
 import {
   advanceIntegrationOperation,
+  isNonGitIntegrationStrategy,
   listOpenIntegrationOperations,
   readAttempt,
   readLiveAttempt,
@@ -98,6 +99,18 @@ export const ABORT_OBSERVATION_REASON: NeedsAttentionReason = 'attempt-recovery-
 
 /** Short code an indeterminate integrating boundary escalates under. */
 export const RECONCILIATION_DIVERGENCE_REASON: NeedsAttentionReason = 'reconciliation-divergence'
+
+/**
+ * Reason a stop over an in-flight non-Git integration is left pending (full T09).
+ *
+ * A non-Git operation that has not recorded its durable publication has no Git
+ * barrier a stop could verify: there is no commit or target head to compare, and
+ * an immutable publication cannot be rolled back by a stop. The boundary is
+ * therefore stated as what it is — unverifiable by Git — instead of comparing a
+ * head that does not exist and claiming a divergence. The manifest records the
+ * exact record; a human finishes or compensates it.
+ */
+export const NON_GIT_BARRIER_REASON = 'non-git-publication-unverifiable'
 
 /** Launch book of this process, read only to tell an in-flight worker from a detached attempt. */
 export interface AttemptLaunchLiveness {
@@ -877,7 +890,49 @@ export function createTaskStopEngine(deps: TaskStopDeps): TaskStopEngine {
           reason: `integration-finalize-refused:${finalized.error.code}`,
         }), meta)
       }
-      return ok(Object.freeze({ outcome: 'already-completed' as const, operationId: operation.operationId }), meta)
+      // Full T09/D-review F2: an `ok` finalize is completion only when the graph
+      // actually reached `done`. The Git path cannot answer `ok` without that
+      // transition, but a non-Git operation can — a pending work acceptance is a
+      // successful **non-terminal** outcome (row open, task `integrating`). The
+      // boundary therefore reads the task after the finalize instead of trusting
+      // `ok`: anything short of `done` is a pending stop on the existing escalation
+      // path, never `already-completed` and never a closed stop intent.
+      let after: Task
+      try {
+        after = await readTask(seams, task.id)
+      } catch (error) {
+        return ok(Object.freeze({
+          outcome: 'pending-stop' as const,
+          operationId: operation.operationId,
+          reason: `integration-finalize-unreadable:${String((error as { readonly code?: unknown })?.code ?? 'error')}`,
+        }), meta)
+      }
+      if (after.state === 'done') {
+        return ok(Object.freeze({ outcome: 'already-completed' as const, operationId: operation.operationId }), meta)
+      }
+      return ok(Object.freeze({
+        outcome: 'pending-stop' as const,
+        operationId: operation.operationId,
+        reason: `integration-finalize-incomplete:${after.state}`,
+      }), meta)
+    }
+    // Full T09 (plan 28 §D1): a non-Git operation that has not recorded its
+    // publication-ledger `landed` state has no Git barrier this stop can verify —
+    // there is no commit and no target head to compare, and an immutable
+    // publication is not something a stop may "roll back". Rather than compare a
+    // head that does not exist and call the result a divergence, the boundary is
+    // stated honestly: the stop is left pending for the operator, with the manifest
+    // recording the exact record it could not settle (no claimed rollback, no
+    // silent cancellation, no fabricated Git effect). The same operation is later
+    // finished by the ordinary continuation pass if it reaches its durable state.
+    if (isNonGitIntegrationStrategy(operation.strategy)) {
+      const manifestId = writeIntegrationManifest(seams, intent, operation, undefined, now())
+      return ok(Object.freeze({
+        outcome: 'pending-stop' as const,
+        operationId: operation.operationId,
+        reason: NON_GIT_BARRIER_REASON,
+        manifestId,
+      }), meta)
     }
     // `landing` with no commit: the barrier decides. Equal heads mean the landing
     // never happened and the ledger may be withdrawn; different or unreadable

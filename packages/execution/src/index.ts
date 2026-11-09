@@ -52,6 +52,15 @@ export {
   FENCE_NOT_MONOTONIC_MARKER,
 } from './schema.ts'
 export {
+  ATTEMPT_WORK_TYPE_CHECK,
+  ATTEMPT_WORK_TYPE_COLUMN,
+  ATTEMPT_WORK_TYPE_DDL,
+  ATTEMPT_WORK_TYPE_SCHEMA_NAME,
+  ATTEMPT_WORK_TYPE_TABLE,
+  assertAttemptWorkTypeSchema,
+  createAttemptWorkTypeMigration,
+} from './attempt-work-type.ts'
+export {
   advanceIntent,
   allocateFence,
   assertClaimSchema,
@@ -101,7 +110,7 @@ export { evidenceIdentifier } from '@dsh-mywork/evidence'
 export { composeAttemptPrompt, renderContextSnapshot, CONTEXT_PAYLOAD_HEADER, CONTEXT_PAYLOAD_MAX_BYTES, type ContextPayloadRecord, type RenderedContext } from './context-payload.ts'
 export { ATTEMPT_END_UNKNOWN, ATTEMPT_SETTLED_REPORT, ATTEMPT_WAIT_REPORT, buildAttemptPrompt, contextSnapshotArtifactId, createWorker, gateResultArtifactId, isAttemptWaitReport, workerReportArtifactId, CONTEXT_SNAPSHOT_ARTIFACT_PREFIX, GATE_RESULT_ARTIFACT_PREFIX, WORKER_REPORT_ARTIFACT_PREFIX, WORKER_REPORT_SCHEMA, type AttemptContextPort, type AttemptContextRequest, type AttemptRunReport, type AttemptSettledReport, type AttemptWaitReport, type Worker, type WorkerAdmission, type WorkerDeps, type WorkerResumeRequest, type WorkerRunOptions } from './worker.ts'
 export { assertGatesSatisfied, readGateResults, REVIEW_ADMISSION_REFUSAL, type GateAdmission, type GateAdmissionOptions } from './gates-admission.ts'
-export { INTEGRATION_OPERATION_DDL, INTEGRATION_OPERATION_INDEX_DDL, INTEGRATION_SCHEMA_NAME, INTEGRATION_STATES, INTEGRATION_TERMINAL_STATES, INTEGRATION_STATE_CHECK, INTEGRATION_CANCELLED_STATE_CHECK, advanceIntegrationOperation, createIntegrationMigration, insertIntegrationOperation, isIntegrationTerminal, latestIntegrationOperationsForTasks, listOpenIntegrationOperations, readIntegrationOperation, type IntegrationOperationPatch, type IntegrationOperationRecord, type IntegrationState } from './integration-schema.ts'
+export { INTEGRATION_OPERATION_DDL, INTEGRATION_OPERATION_INDEX_DDL, INTEGRATION_SCHEMA_NAME, INTEGRATION_STATES, INTEGRATION_TERMINAL_STATES, INTEGRATION_STATE_CHECK, INTEGRATION_CANCELLED_STATE_CHECK, INTEGRATION_STRATEGY_CHECK, INTEGRATION_WORK_TYPES_STRATEGY_CHECK, INTEGRATION_GIT_BINDING_REWRITES, NON_GIT_INTEGRATION_STRATEGIES, advanceIntegrationOperation, createIntegrationMigration, gitBoundIntegrationOperation, insertIntegrationOperation, isGitLandingStrategy, isIntegrationTerminal, isNonGitIntegrationStrategy, latestIntegrationOperationsForTasks, listOpenIntegrationOperations, readIntegrationOperation, type GitBoundIntegrationOperationRecord, type IntegrationLedgerStrategy, type IntegrationOperationPatch, type IntegrationOperationRecord, type IntegrationState, type NonGitIntegrationStrategy } from './integration-schema.ts'
 export { TASK_STOP_INTENT_SCHEMA_NAME, TASK_STOP_INTENT_TABLE, TASK_STOP_PHASE_CHECK, TASK_STOP_OPEN_PHASES_CHECK, assertTaskStopIntentSchema, createTaskStopIntentMigration } from './stop-schema.ts'
 export {
   TASK_STOP_PHASES,

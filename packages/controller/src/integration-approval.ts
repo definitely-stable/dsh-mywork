@@ -381,6 +381,17 @@ export function createIntegrationApproval(deps: IntegrationApprovalDeps): Integr
     ): Promise<Result<string>> {
       const opened = openStore(meta)
       if (!opened.ok) return opened
+      // Full T09 (plan 28 §D1): the release approval is the Git path's human gate. A
+      // non-Git operation records no Git head to bind a release decision to; the
+      // integrator never asks for one on that path (the human gate there is the work
+      // acceptance), and a caller that does is refused here instead of filing a
+      // decision whose `headSha` binding would have to be `null`.
+      if (operation.approvedHeadSha === null) {
+        return refusal('TASK_CONFLICT', `integration "${operation.operationId}" records no Git head, so it has no release approval to file`, {
+          operationId: operation.operationId,
+          reason: 'non-git-release-gate',
+        }, meta)
+      }
       // The request is a durable write: only the lease holder may file it.
       const lease = leaseRefusal(meta)
       if (lease !== undefined) return lease
@@ -459,6 +470,14 @@ export function createIntegrationApproval(deps: IntegrationApprovalDeps): Integr
     ): Promise<Result<IntegrationApproval>> {
       const opened = openStore(meta)
       if (!opened.ok) return opened
+      // Full T09 (plan 28 §D1): a non-Git operation has no release approval, and
+      // reading one returns the same typed refusal the request path answers with.
+      if (operation.approvedHeadSha === null) {
+        return refusal('TASK_CONFLICT', `integration "${operation.operationId}" records no Git head, so it has no release approval to read`, {
+          operationId: operation.operationId,
+          reason: 'non-git-release-gate',
+        }, meta)
+      }
       const decisions = decisionsOf(opened.value)
       const decisionId = operation.decisionMarker === null || operation.decisionMarker === ''
         ? integrationApprovalDecisionId(operation.operationId)

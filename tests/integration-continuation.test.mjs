@@ -317,6 +317,65 @@ test('T05-D2a: an admission hold stops starts but still resumes open operations'
   }
 })
 
+test('T09-D: a continuation pass reports a non-Git work-acceptance wait as waiting and keeps the row open', async () => {
+  // Full T09/D-review F4(c): the non-Git acceptance wait is a successful
+  // non-terminal outcome, and the continuation pass must report it as `waiting`
+  // (not `resumed`/`integrated`) so an operator sees the open question. Without this
+  // test the branch in `run()` could be removed and the suite would stay green.
+  const operationId = 'integrate-nongit-acceptance'
+  const record = operationRecord({
+    operationId,
+    state: 'landed',
+    strategy: 'artifact-publish',
+    baseSha: null,
+    approvedHeadSha: null,
+    approvedDiffHash: null,
+  })
+  const calls = []
+  const integration = {
+    calls,
+    operation: id => (id === operationId ? record : undefined),
+    async integrate(command) {
+      calls.push(command)
+      return core.ok(Object.freeze({
+        operationId,
+        taskId: 'T-1',
+        attemptId: 'A-1',
+        workspaceId: WORKSPACE,
+        state: 'landed',
+        strategy: 'artifact-publish',
+        baseSha: null,
+        approvedHeadSha: null,
+        approvedDiffHash: null,
+        landedHeadSha: null,
+        commitSha: null,
+        graphRevision: null,
+        gates: [],
+        escalation: null,
+        approval: null,
+        acceptance: Object.freeze({ decisionId: 'accept-1', state: 'pending' }),
+        at: 10_000,
+      }), command.meta)
+    },
+  }
+  const h = await harness({ ledger: [[operationId, record]], integration, taskState: 'integrating' })
+  try {
+    const pass = await h.continuation.reconcile({ admitting: false })
+    assert.equal(pass.resumed, 1, 'the open non-Git row is resumed by the same pass')
+    assert.equal(pass.waiting, 1, 'a pending acceptance is a wait, not an integration')
+    assert.equal(pass.integrated, 0)
+    const waiting = pass.records.find(entry => entry.outcome === 'waiting')
+    assert.notEqual(waiting, undefined)
+    assert.equal(waiting.reason, 'waiting for work acceptance "accept-1"')
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].meta.operationId, operationId)
+    // The row is still open at the durable step, so the next pass resumes it again.
+    assert.equal(h.state.store.read(reader => execution.readIntegrationOperation(reader, operationId)).state, 'landed')
+  } finally {
+    h.close()
+  }
+})
+
 test('T05-D2a: a settled operation is never resumed and never started twice', async () => {
   const operationId = controller.integrationOperationId('R-1')
   const settled = operationRecord({ operationId, state: 'done', landedHeadSha: 'd'.repeat(40) })

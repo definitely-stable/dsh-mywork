@@ -61,6 +61,27 @@ export const CONTROLLER_EPOCH = 7
 /** Version this harness hands the integration migration. */
 export const INTEGRATION_VERSION = 100
 
+/**
+ * Version this harness hands the `integration-work-types` rebuild.
+ *
+ * Full T09: the ledger rebuild widens `strategy` and makes the Git binding
+ * nullable, so the harness that seeds non-Git rows must apply it. It is a real
+ * rebuild on a real SQLite database, exactly as the production allocator applies
+ * it after the create migration.
+ */
+export const INTEGRATION_WORK_TYPES_VERSION = 101
+
+/**
+ * The `integration-work-types` migration, imported from its source module.
+ *
+ * Loaded by path (like the approval carrier below) because the controller's
+ * barrel pulls far more of the composition than this harness needs; the module
+ * itself imports only the execution literals and the storage rebuild helpers.
+ */
+export const integrationWorkTypesCarrier = await import(
+  pathToFileURL(join(repoRoot, 'packages', 'controller', 'src', 'integration-strategies-schema.ts')).href
+)
+
 /** Schema id of the artifact a resume records. */
 export const RESUME_SCHEMA = 'mywork.integration-resume/v1'
 
@@ -114,6 +135,7 @@ export async function openLedgerStore() {
       ...lease.LEASE_MIGRATIONS,
       ...execution.CLAIM_SAGA_MIGRATIONS,
       execution.createIntegrationMigration(INTEGRATION_VERSION),
+      integrationWorkTypesCarrier.createIntegrationWorkTypesMigration(INTEGRATION_WORK_TYPES_VERSION),
     ],
   })
   stores.push(store)
@@ -168,18 +190,39 @@ export const APPROVED_REVIEW = Object.freeze({
   artifact: Object.freeze({ headSha: APPROVED_HEAD, diffHash: APPROVED_DIFF }),
 })
 
-/** The attempt/subject the integrator reads. */
+/** The attempt/subject the integrator reads (the accepted Git path). */
 export function subjectView() {
   return {
     taskId: TASK_ID,
     attemptId: ATTEMPT_ID,
     workspaceId: WORKSPACE,
+    workType: 'code',
+    integration: 'git-merge',
     targetPath: CHECKOUT,
     attemptPath: ATTEMPT_PATH,
     baseSha: BASE_SHA,
     headSha: APPROVED_HEAD,
     diffHash: APPROVED_DIFF,
     targetHeadSha: BASE_SHA,
+  }
+}
+
+/**
+ * The non-Git subject the integrator reads for a publication plan (full T09).
+ *
+ * It carries the durable plan's work type and integration strategy and **no**
+ * checkout/base/head/diff: a non-Git attempt has none, and the native subject
+ * shape is what proves the integrator never invents one.
+ * @param workType - the durable work type the attempt recorded.
+ * @param integration - the plan's integration strategy.
+ */
+export function publicationSubject(workType = 'document', integration = 'artifact-publish') {
+  return {
+    taskId: TASK_ID,
+    attemptId: ATTEMPT_ID,
+    workspaceId: WORKSPACE,
+    workType,
+    integration,
   }
 }
 
@@ -351,9 +394,21 @@ export function recordingGraph(initial = [taskView()]) {
         if (!moved.ok) throw moved.error
         next = moved.value.task
       }
+      // The production projection keeps the task's reserved work-type metadata
+      // across a state move; the pure transition rebuilds a `Task` from its known
+      // fields and drops the optional tail, so the fake re-attaches exactly what
+      // its input carried. Without this, a non-Git task would read as `code` (the
+      // documented absent rule) after approved → integrating and the integration
+      // admission would refuse it as a plan mismatch — the silent code path this
+      // slice exists to prevent).
+      const movedTask = {
+        ...next,
+        ...(current.workType === undefined ? {} : { workType: current.workType }),
+        ...(current.workTypeProblem === undefined ? {} : { workTypeProblem: current.workTypeProblem }),
+      }
       graph.transitions.push({ id: command.id, to: command.to })
-      byId.set(command.id, { ...next })
-      return { ...next }
+      byId.set(command.id, { ...movedTask })
+      return { ...movedTask }
     },
     put(entry) {
       byId.set(entry.id, { ...entry })
@@ -398,7 +453,7 @@ export function fakeRecords(options = {}) {
     calls,
     async read(attemptId, meta) {
       calls.push({ op: 'read', attemptId })
-      return core.ok(subjectView())
+      return core.ok(options.subject ?? subjectView())
     },
     async reviewOf(attemptId, meta) {
       calls.push({ op: 'reviewOf', attemptId })
@@ -406,11 +461,11 @@ export function fakeRecords(options = {}) {
     },
     async liveAttempts(taskId, meta) {
       calls.push({ op: 'liveAttempts', taskId })
-      return core.ok([])
+      return core.ok(options.liveAttempts ?? [])
     },
     async openReviews(taskId, meta) {
       calls.push({ op: 'openReviews', taskId })
-      return core.ok([])
+      return core.ok(options.openReviews ?? [])
     },
   }
 }
@@ -495,6 +550,86 @@ export function answer(approval, decisionId, state = 'approved') {
 }
 
 /**
+ * In-memory work-acceptance port (full T09, plan 28 §D1).
+ *
+ * The state is the test's to move: a pending decision keeps the operation open and
+ * the task `integrating`, an answered one lets the finalize complete, and an
+ * expired one must be refused by the existing finish-criteria gate. Requests are
+ * idempotent per attempt like the production carrier (same decision id), and the
+ * calls are recorded so a test can prove the integrator asked after the durable
+ * publication.
+ */
+export function fakeAcceptance(options = {}) {
+  const calls = []
+  let state = options.state ?? 'pending'
+  const decisionId = options.decisionId ?? 'accept-test-decision'
+  return {
+    calls,
+    decisionId,
+    state: () => state,
+    setState(next) {
+      state = next
+    },
+    async request(taskId, attemptId, workType, meta) {
+      calls.push({ op: 'request', taskId, attemptId, workType })
+      return core.ok({ decisionId, state })
+    },
+    async read(taskId, attemptId, meta) {
+      calls.push({ op: 'read', taskId, attemptId })
+      return core.ok({ decisionId, state })
+    },
+  }
+}
+
+/**
+ * In-memory artifact-publication port (full T09, plan 28 §D1).
+ *
+ * Idempotent by operation id, exactly as the production ledger's
+ * `operation_id UNIQUE` makes it: a re-publish answers the same record instead of
+ * minting a second version. The returned publication is what the integrator treats
+ * as the fact (the production port may reuse an operator's content-unique row, so
+ * `publicationOf(integrationOperationId)` is deliberately not the assertion).
+ *
+ * `options.overrideKind` (and `options.overrideTaskId`) let a test answer a record
+ * that does **not** name the request — the D-review F3 negative control proving the
+ * integrator verifies the returned record instead of trusting `ok`.
+ */
+export function fakePublication(options = {}) {
+  const calls = []
+  const publications = new Map()
+  let versions = 0
+  return {
+    calls,
+    publications,
+    async publishDeliverable(request, meta) {
+      calls.push({ op: 'publishDeliverable', ...request })
+      const existing = publications.get(request.operationId)
+      if (existing !== undefined) return core.ok(existing)
+      versions += 1
+      const publication = Object.freeze({
+        publishId: `publish:${request.operationId}`,
+        operationId: request.operationId,
+        taskId: options.overrideTaskId ?? request.taskId,
+        attemptId: request.attemptId,
+        kind: options.overrideKind ?? request.kind,
+        artifactId: `artifact-${versions}`,
+        hash: 'a'.repeat(64),
+        version: versions,
+        taskRevision: options.taskRevision ?? 4,
+        actor: Object.freeze({ kind: 'owner', id: 'owner' }),
+        createdAt: 1_000,
+      })
+      publications.set(request.operationId, publication)
+      return core.ok(publication)
+    },
+    async publicationOf(operationId, meta) {
+      calls.push({ op: 'publicationOf', operationId })
+      return core.ok(publications.get(operationId))
+    },
+  }
+}
+
+/**
  * A finish-criteria port that reports the `code` evidence present (T09, ADR028).
  *
  * The port is a required integrator dependency, so every harness composes one; a
@@ -535,6 +670,8 @@ export function buildIntegrator(deps) {
     escalation: deps.escalation ?? fakeEscalation(),
     approval: deps.approval,
     finishCriteria: deps.finishCriteria ?? fakeFinishCriteria(),
+    acceptance: deps.acceptance ?? fakeAcceptance(),
+    publication: deps.publication ?? fakePublication(),
     clock: deps.clock,
     integrationSchemaVersion: INTEGRATION_VERSION,
   })

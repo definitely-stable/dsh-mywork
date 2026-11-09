@@ -67,8 +67,11 @@ import {
 } from '@dsh-mywork/core'
 import { appendAuditEntry, evidenceIdentifier, isEvidenceError, putArtifact } from '@dsh-mywork/evidence'
 import {
+  gitBoundIntegrationOperation,
   integrationResumeOperationId,
+  isNonGitIntegrationStrategy,
   readIntegrationOperation,
+  type GitBoundIntegrationOperationRecord,
   type IntegrationApprovalPort,
   type IntegrationOperationRecord,
   type IntegrationOutcome,
@@ -441,7 +444,7 @@ function resumedOutcome(
  * exist, so the projection carries exactly the fields the port reads.
  */
 function approvalView(
-  previous: IntegrationOperationRecord,
+  previous: GitBoundIntegrationOperationRecord,
   resumeOperationId: string,
   decisionId: string,
   reading: JournalReading,
@@ -675,7 +678,7 @@ export function createIntegrationResume(deps: IntegrationResumeDeps): Integratio
    * `journal-unreadable` rather than guessing (documented limit).
    */
   async function readJournal(
-    previous: IntegrationOperationRecord,
+    previous: GitBoundIntegrationOperationRecord,
     meta: OperationMeta,
   ): Promise<Result<JournalReading>> {
     const target = await readGit('the target head', git => git.resolveHead(deps.checkout, meta), meta)
@@ -812,7 +815,7 @@ export function createIntegrationResume(deps: IntegrationResumeDeps): Integratio
    */
   function recordProvenance(
     command: IntegrationResumeCommand,
-    previous: IntegrationOperationRecord,
+    previous: GitBoundIntegrationOperationRecord,
     resumeOperationId: string,
     decisionId: string,
     reading: JournalReading,
@@ -977,13 +980,36 @@ export function createIntegrationResume(deps: IntegrationResumeDeps): Integratio
           operationId: previousOperationId,
         }, meta)
       }
-      const record = previous.value
-      if (record.taskId !== taskId) {
-        return refusal('CONTRACT_MISMATCH', `integration "${previousOperationId}" is about task "${record.taskId}", not "${taskId}"`, {
+      const raw = previous.value
+      if (raw.taskId !== taskId) {
+        return refusal('CONTRACT_MISMATCH', `integration "${previousOperationId}" is about task "${raw.taskId}", not "${taskId}"`, {
           reason: 'foreign-integration-record',
           operationId: previousOperationId,
-          recordedTaskId: record.taskId,
+          recordedTaskId: raw.taskId,
           expectedTaskId: taskId,
+        }, meta)
+      }
+      // Full T09 (plan 28 §D1): the recovery journal is Git-shaped, and this
+      // deployment states that boundary instead of silently taking a Git path for a
+      // non-Git operation. A non-Git operation has no target head to classify
+      // against; it is recovered by the ordinary continuation pass, which resumes
+      // its publication/finalize idempotently. The integrator refuses the same case
+      // in its own resume verb as defence in depth.
+      if (isNonGitIntegrationStrategy(raw.strategy)) {
+        return refusal('CAPABILITY_UNSUPPORTED', `integration "${previousOperationId}" uses the non-Git "${raw.strategy}" strategy, and the recovery journal of this deployment is Git-shaped; resuming it is not supported`, {
+          reason: 'non-git-recovery-unsupported',
+          operationId: previousOperationId,
+          strategy: raw.strategy,
+        }, meta)
+      }
+      // The Git branch below reads the binding; a Git-strategy row without it is a
+      // corrupt record, never a row to read `null` from.
+      const record = gitBoundIntegrationOperation(raw)
+      if (record === undefined) {
+        return refusal('CONTRACT_MISMATCH', `integration "${previousOperationId}" records the Git landing strategy "${raw.strategy}" without a base/head/diff binding`, {
+          reason: 'integration-record-incomplete',
+          operationId: previousOperationId,
+          strategy: raw.strategy,
         }, meta)
       }
 

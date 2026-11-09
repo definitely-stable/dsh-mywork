@@ -38,6 +38,7 @@ import {
 import {
   RESOURCE_STATE_CHARGES,
   type AgentRuntimePort,
+  type ArtifactPublishPort,
   type AttemptGatePort,
   type AttemptRunPort,
   type AttemptState,
@@ -48,6 +49,8 @@ import {
   type HumanDecision,
   type ModelCatalogPort,
   type OperationMeta,
+  type PublishEvidenceCommand,
+  type PublishedEvidence,
   type Result,
   type SchedulerAgent,
   type SessionId,
@@ -56,6 +59,7 @@ import {
   type TaskId,
   type TaskStopAndCancelRequest,
   type TaskStopAndCancelResult,
+  type WorkAcceptancePort,
   type WorkspaceId,
   type WorktreePort,
 } from '@dsh-mywork/contracts'
@@ -79,6 +83,7 @@ import {
 import {
   ATTEMPT_WAIT_RECORD_SCHEMA_NAME,
   ATTEMPT_WORKTREE_SCHEMA_NAME,
+  ATTEMPT_WORK_TYPE_SCHEMA_NAME,
   CLAIM_SAGA_MIGRATIONS,
   DEFAULT_STALL_AFTER_MS,
   INTEGRATION_SCHEMA_NAME,
@@ -88,6 +93,7 @@ import {
   createAttemptWaitRecordMigration,
   createAttemptWaitStore,
   createAttemptWorktreeMigration,
+  createAttemptWorkTypeMigration,
   createClaimSaga,
   createIntegrationMigration,
   createReconciler,
@@ -292,6 +298,23 @@ import { createAttentionReader } from './board-attention.ts'
 import { createBoardFactsReader } from './board-facts.ts'
 import { createHumanDecisionStore } from './human-decision-store.ts'
 import { INTEGRATION_CANCEL_SCHEMA_NAME, createIntegrationCancelledMigration } from './integration-cancel-schema.ts'
+import {
+  ARTIFACT_PUBLISH_ALLOCATION_KEY,
+  ARTIFACT_PUBLISH_SCHEMA_NAME,
+  createArtifactPublishMigration,
+} from './artifact-publish-schema.ts'
+import {
+  INTEGRATION_WORK_TYPES_ALLOCATION_KEY,
+  INTEGRATION_WORK_TYPES_SCHEMA_NAME,
+  createIntegrationWorkTypesMigration,
+} from './integration-strategies-schema.ts'
+import { createArtifactPublication, createEvidencePublisher, type EvidencePublisher } from './publish.ts'
+import { createWorkAcceptance } from './work-acceptance.ts'
+import {
+  WORK_ACCEPTANCE_GATE_ALLOCATION_KEY,
+  WORK_ACCEPTANCE_GATE_SCHEMA_NAME,
+  createWorkAcceptanceGateMigration,
+} from './work-acceptance-gate-schema.ts'
 import {
   DECISION_DELIVERY_ALLOCATION_KEY,
   DECISION_DELIVERY_SCHEMA_NAME,
@@ -542,6 +565,36 @@ const ALLOCATED_MIGRATIONS: readonly {
     key: MODEL_REQUEST_CALL_ALLOCATION_KEY,
     journalName: MODEL_REQUEST_CALL_SCHEMA_NAME,
     create: (version: number) => createModelRequestCallMigration(version),
+  }),
+  // Full T09 (plan 28 §D3): the four migrations the non-Git completion path needs,
+  // appended at the tail in one fixed order so a deployed database gains them on
+  // its next open and keeps every version it already recorded:
+  // 1. `attempt.work_type` — the durable plan B writes;
+  // 2. `work-acceptance-gate` — the widened human-decision gate C files the
+  //    acceptance under;
+  // 3. `artifact-publish` — the immutable publication ledger C records through;
+  // 4. `integration-work-types` — the ledger rebuild that admits the non-Git
+  //    strategies and the nullable Git binding (D-D1: a git-merge operation keeps
+  //    its landing strategy values).
+  Object.freeze({
+    key: 'attempt-work-type',
+    journalName: ATTEMPT_WORK_TYPE_SCHEMA_NAME,
+    create: (version: number) => createAttemptWorkTypeMigration(version),
+  }),
+  Object.freeze({
+    key: WORK_ACCEPTANCE_GATE_ALLOCATION_KEY,
+    journalName: WORK_ACCEPTANCE_GATE_SCHEMA_NAME,
+    create: (version: number) => createWorkAcceptanceGateMigration(version),
+  }),
+  Object.freeze({
+    key: ARTIFACT_PUBLISH_ALLOCATION_KEY,
+    journalName: ARTIFACT_PUBLISH_SCHEMA_NAME,
+    create: (version: number) => createArtifactPublishMigration(version),
+  }),
+  Object.freeze({
+    key: INTEGRATION_WORK_TYPES_ALLOCATION_KEY,
+    journalName: INTEGRATION_WORK_TYPES_SCHEMA_NAME,
+    create: (version: number) => createIntegrationWorkTypesMigration(version),
   }),
 ])
 
@@ -1215,6 +1268,26 @@ export interface MyWorkApplication {
    */
   readonly integration: MyWorkIntegrationSurface
   /**
+   * The evidence/receipt publish application command (full T09, plan 28 §C3/§D3).
+   *
+   * Publishes one operator-attested deliverable — a design document, a manual
+   * receipt, a command receipt, or a cited source — as an immutable, versioned
+   * `artifact_publish` row. **T09 adds no transport surface**: this is the
+   * application command an operator route (T17) or a test calls, not an HTTP route.
+   * The server establishes the owner actor, so the command carries none; replay is
+   * by `operationId` (the same operation answers the same publication, a different
+   * request under it is a typed conflict, and the same bytes for the same
+   * task/kind answer the first record). The body is the contract's carrier: the
+   * UTF-8 JSON of the kind's typed payload, and exactly the bytes stored.
+   * @param command - operation, task/attempt, kind, media type and the payload body.
+   * @param meta - operation identity carried by the answer.
+   * @returns the stored artifact and its publication, or the typed refusal.
+   */
+  readonly publishEvidence: (
+    command: PublishEvidenceCommand,
+    meta: OperationMeta,
+  ) => Promise<Result<PublishedEvidence>>
+  /**
    * Step 7: the production review path — a settled attempt becomes a queued
    * review, and a ruling becomes an approval or a rejection.
    */
@@ -1857,6 +1930,47 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     }))
     return resolved.ok ? resolved.value.configRevision : undefined
   }
+  /**
+   * The server-established owner identity this root stamps (full T09; plan 28 §C3).
+   *
+   * The embedded deployment has one operator identity (`{kind:'owner', id:'owner'}`,
+   * the shape the attention/decision routes stamp and the integration-resume
+   * provenance records). The publish command carries no actor of its own — the
+   * contract's carrier rule forbids one — so this composition establishes it here and
+   * the payload must carry the same identity or the publisher refuses it.
+   */
+  const EVIDENCE_PUBLISH_ACTOR: DecisionActor = Object.freeze({ kind: 'owner', id: 'owner' })
+  /**
+   * Full T09 (plan 28 §D2): the two non-Git ports and the publish application
+   * command, composed unconditionally over resolvers.
+   *
+   * They are built once per application, like the integration gate pair, because
+   * each reads the current store through its resolver: the store exists only while
+   * this controller leads, and a captured instance would keep writing a database
+   * the next leadership already closed. Wiring them unconditionally is the point —
+   * a deployment that can integrate must be able to publish and accept, so their
+   * absence is a composition mistake (both carriers throw at construction), never a
+   * `done` nobody can justify.
+   */
+  const workAcceptance: WorkAcceptancePort = createWorkAcceptance({
+    store: () => controller,
+    graph: () => graph,
+    clock,
+    currentEpoch: integrationGateEpoch,
+  })
+  const artifactPublication: ArtifactPublishPort = createArtifactPublication({
+    store: () => controller,
+    graph: () => graph,
+    clock,
+    currentEpoch: integrationGateEpoch,
+    publisher: EVIDENCE_PUBLISH_ACTOR,
+  })
+  const evidencePublisher: EvidencePublisher = createEvidencePublisher({
+    store: () => controller,
+    graph: () => graph,
+    clock,
+    currentEpoch: integrationGateEpoch,
+  })
   const productionIntegrationAttention: IntegrationAttentionWriter | undefined = integrationGateInjected
     ? undefined
     : createIntegrationAttention({
@@ -2796,6 +2910,18 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
           ? surfaceNotComposed<IntegrationOutcome>('integration', integrationMissingSeams[0], integrationMissingSeams, command.meta)
           : await integration.finalize(command),
     }),
+    /**
+     * Full T09 (plan 28 §C3/§D3): the publish application command.
+     *
+     * Delegates to the publisher composed above; the actor is this root's
+     * server-established owner identity, never a command field. A deployment that is
+     * not leading answers the publisher's own `ADAPTER_UNAVAILABLE` (the store
+     * resolver answers nothing), never a silent no-op.
+     */
+    publishEvidence: async (
+      command: PublishEvidenceCommand,
+      meta: OperationMeta,
+    ): Promise<Result<PublishedEvidence>> => evidencePublisher.publishEvidence(command, EVIDENCE_PUBLISH_ACTOR, meta),
     reviewPath: Object.freeze({
       get composed() {
         return reviewLaunch !== undefined && reviewPathMissingSeams.length === 0
@@ -3097,7 +3223,26 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                     // Omitting it would be a composition that can integrate but
                     // never honestly finish, so it is passed unconditionally rather
                     // than behind the optional seams above.
-                    finishCriteria: createEvidenceFinishCriteria({ store: () => controller }),
+                    finishCriteria: createEvidenceFinishCriteria({
+                      store: () => controller,
+                      // Full T09 (plan 28 §D2): the acceptance projection reads the
+                      // task's newest `work-acceptance` decision through the T07-C
+                      // decision store, and the clock makes a past-deadline pending
+                      // decision report `expired` before the expiry sweep writes it.
+                      decisions: store => createHumanDecisionStore({
+                        store,
+                        clock,
+                        currentEpoch: integrationGateEpoch,
+                      }),
+                      clock,
+                    }),
+                    // Full T09 (plan 28 §D1/D2): the non-Git completion path's two
+                    // ports, composed unconditionally and asserted where they are
+                    // wired. The acceptance is the separate human question of an
+                    // `always` work type; the publication is the immutable effect the
+                    // finalize re-reads. Both resolve the store per call.
+                    acceptance: workAcceptance,
+                    publication: artifactPublication,
                     clock,
                     // The number the allocator handed this schema in this database,
                     // read back rather than typed: the migration list above is what

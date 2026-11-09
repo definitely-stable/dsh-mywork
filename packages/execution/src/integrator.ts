@@ -52,6 +52,9 @@ import { createHash } from 'node:crypto'
 import {
   GIT_LANDING_STRATEGIES,
   MYWORK_ERROR_CODES,
+  isPublishContentHash,
+  resolveWorkTypePlan,
+  type ArtifactPublishPort,
   type AttemptId,
   type ClockPort,
   type ControllerEpoch,
@@ -74,20 +77,39 @@ import {
   type Task,
   type TaskGraphPort,
   type TaskId,
+  type WorkAcceptancePort,
+  type WorkAcceptanceState,
+  type WorkType,
+  type WorkTypePlan,
   type WorkspaceId,
 } from '@dsh-mywork/contracts'
-import { assertRevision, evaluateFinishCriteria, fail, isReviewApprovalCurrent, MyWorkError, ok, runnableWorkTypeRefusal } from '@dsh-mywork/core'
+import {
+  assertRevision,
+  deliverableKindFor,
+  evaluateFinishCriteria,
+  fail,
+  isReviewApprovalCurrent,
+  MyWorkError,
+  ok,
+  workTypePlanMismatch,
+  workTypePlanRefusal,
+} from '@dsh-mywork/core'
 import type { MyWorkStore, SqlExecutor } from '@dsh-mywork/storage'
 
 import { ExecutionError } from './errors.ts'
 import {
   INTEGRATION_SCHEMA_NAME,
   advanceIntegrationOperation,
+  gitBoundIntegrationOperation,
   insertIntegrationOperation,
   isIntegrationTerminal,
+  isNonGitIntegrationStrategy,
   readIntegrationOperation,
+  type GitBoundIntegrationOperationRecord,
+  type IntegrationLedgerStrategy,
   type IntegrationOperationRecord,
   type IntegrationState,
+  type NonGitIntegrationStrategy,
 } from './integration-schema.ts'
 import { CLAIM_SAGA_SCHEMA_NAME, CLAIM_SAGA_SCHEMA_VERSION } from './schema.ts'
 import { assertClaimSchema, requireCounter, requireObject, requireText } from './store.ts'
@@ -299,14 +321,37 @@ export const INTEGRATION_RESUME_RECONCILIATIONS: readonly IntegrationResumeRecon
   'nothing-landed',
 ])
 
-/** What the integrator must know about an attempt before it may land it. */
-export interface IntegrationSubject {
+/** What every integration subject says about the work, whatever path integrates it. */
+export interface IntegrationSubjectBase {
   /** Task the attempt belongs to. */
   readonly taskId: TaskId
   /** Attempt whose approved result is integrated. */
   readonly attemptId: AttemptId
   /** Workspace the task belongs to. */
   readonly workspaceId: WorkspaceId
+  /**
+   * The work type the attempt's durable plan recorded; `null` means absent ⇒
+   * `code` (the documented back-compatibility rule). The admission compares it
+   * with the task graph's current work type and refuses a mismatch.
+   */
+  readonly workType: WorkType | null
+  /**
+   * How this approved result reaches the workspace: the durable plan's
+   * integration strategy. The membership of this field is the dispatch — a
+   * `git-merge` subject is the accepted Git path, a non-Git strategy is the
+   * publication path, and the ledger records the same value so a resume reaches
+   * the same branch it was admitted on.
+   */
+  readonly integration: 'git-merge' | NonGitIntegrationStrategy
+}
+
+/**
+ * The Git-bound subject: what the integrator must know about an attempt before it
+ * may land it (the accepted code path).
+ */
+export interface GitIntegrationSubject extends IntegrationSubjectBase {
+  /** The code path: an approved diff is brought in through Git. */
+  readonly integration: 'git-merge'
   /** Checkout of the branch the result is integrated into. */
   readonly targetPath: string
   /** Worktree holding the attempt. */
@@ -331,6 +376,31 @@ export interface IntegrationSubject {
    */
   readonly targetHeadSha: string
 }
+
+/**
+ * The publication subject: a non-Git plan's approved result.
+ *
+ * It carries no checkout, no base, no head, and no diff — because the non-Git
+ * paths do not make one (plan 28 §D1: "первая запись/Git-эффект отсутствуют до
+ * публикации"). What the completion path proves instead is the immutable
+ * publication (`ArtifactPublishPort`) and the work type's finish criteria. The
+ * honest replacement for the Git head/diff currency checks is stated at the
+ * admission: the approved review names this attempt on this task revision, and
+ * the durable package the reviewer approved travels through the evidence store.
+ */
+export interface PublicationIntegrationSubject extends IntegrationSubjectBase {
+  /** One of the three non-Git integration strategies. */
+  readonly integration: NonGitIntegrationStrategy
+}
+
+/**
+ * What the integrator must know about an attempt before it may integrate it.
+ *
+ * A discriminated union on {@link IntegrationSubjectBase.integration}: the Git
+ * path keeps every field it always had (the accepted code path is unchanged),
+ * and the non-Git paths carry the durable plan instead.
+ */
+export type IntegrationSubject = GitIntegrationSubject | PublicationIntegrationSubject
 
 /**
  * What the integrator reads about an attempt, its review, and its task.
@@ -582,14 +652,14 @@ export interface IntegrationOutcome {
   readonly workspaceId: WorkspaceId
   /** Where the operation stopped. */
   readonly state: IntegrationState
-  /** How the revision was brought in. */
-  readonly strategy: GitLandingStrategy
-  /** Revision the attempt started from. */
-  readonly baseSha: string
-  /** Head the approval was bound to. */
-  readonly approvedHeadSha: string
-  /** Diff hash the approval was bound to. */
-  readonly approvedDiffHash: string
+  /** How the revision was brought in (the recorded ledger strategy). */
+  readonly strategy: IntegrationLedgerStrategy
+  /** Revision the attempt started from; `null` for a non-Git integration. */
+  readonly baseSha: string | null
+  /** Head the approval was bound to; `null` for a non-Git integration. */
+  readonly approvedHeadSha: string | null
+  /** Diff hash the approval was bound to; `null` for a non-Git integration. */
+  readonly approvedDiffHash: string | null
   /** Head after the integrator's commit; `null` when nothing landed. */
   readonly landedHeadSha: string | null
   /** Commit the integrator created, carrying the trailer. */
@@ -608,6 +678,17 @@ export interface IntegrationOutcome {
    * pending one in a waiting outcome, the approved one in a finished outcome.
    */
   readonly approval: IntegrationApproval | null
+  /**
+   * Where the separate work acceptance of a non-Git plan stands (full T09).
+   *
+   * Additive and absent on the Git path: `code`'s acceptance *is* the integration
+   * approval, so reporting a second, empty acceptance state would be noise. A
+   * non-Git run that reached its acceptance step reports it — `pending` in a
+   * non-terminal waiting outcome (row open, task `integrating`), `answered` in a
+   * completed one, `expired` in a refusal. The existing fields are unchanged, so
+   * a recorded Git outcome keeps its exact shape.
+   */
+  readonly acceptance?: WorkAcceptanceState
   /** Clock reading of the last write of the operation. */
   readonly at: EpochMs
 }
@@ -647,6 +728,28 @@ export interface IntegratorDeps {
    * implementation; a test composes a fake that states the facts it wants.
    */
   readonly finishCriteria: FinishCriteriaPort
+  /**
+   * Where the integrator asks for, and reads back, a non-Git plan's separate
+   * human acceptance (ADR028's `always` types; plan 28 §D1).
+   *
+   * Required, not optional, for the same reason {@link approval} and
+   * {@link finishCriteria} are: every non-Git plan in this build needs its own
+   * answered acceptance before `done`, so a composition that forgot the port must
+   * fail where it is wired instead of publishing work nobody can accept or
+   * finishing on the integration approval alone. The Git path never calls it —
+   * `code`'s acceptance is {@link approval} — but it is required for all plans.
+   */
+  readonly acceptance: WorkAcceptancePort
+  /**
+   * Where a non-Git plan publishes its approved deliverable, and reads the
+   * publication back (ADR028's `artifact-publish`/`manual-receipt` strategies).
+   *
+   * Required for the same reason every other integration dependency is: the
+   * approved result of a non-Git plan is an immutable, versioned publication, and
+   * an integrator that cannot record one must fail at wiring rather than at
+   * `done` with no durable effect. The Git path never calls it.
+   */
+  readonly publication: ArtifactPublishPort
   /** Time source; a fake clock keeps the integrator deterministic in tests. */
   readonly clock: ClockPort
   /**
@@ -819,6 +922,54 @@ function assertFinishCriteriaPort(port: unknown): asserts port is FinishCriteria
 }
 
 /**
+ * Assert that the work-acceptance port can ask and read the one question it
+ * exists for.
+ *
+ * Structural rather than `instanceof`, for the same bundling reason as the rest
+ * of this module: a composition's port object is not an instance of a class this
+ * bundle would export.
+ * @param port - value the composition supplied as `IntegratorDeps.acceptance`.
+ * @throws {ExecutionError} `invalid-input` when the port cannot request and read.
+ */
+function assertAcceptancePort(port: unknown): asserts port is WorkAcceptancePort {
+  const usable =
+    typeof port === 'object'
+    && port !== null
+    && typeof (port as { readonly request?: unknown }).request === 'function'
+    && typeof (port as { readonly read?: unknown }).read === 'function'
+  if (!usable) {
+    throw new ExecutionError(
+      'invalid-input',
+      'dsh-mywork: an integrator needs a work-acceptance port with request() and read()',
+      { details: { port: port === null ? 'null' : typeof port } },
+    )
+  }
+}
+
+/**
+ * Assert that the publication port can publish a deliverable and read one back.
+ *
+ * Structural rather than `instanceof`, for the same bundling reason as the rest
+ * of this module.
+ * @param port - value the composition supplied as `IntegratorDeps.publication`.
+ * @throws {ExecutionError} `invalid-input` when the port cannot publish or read.
+ */
+function assertPublicationPort(port: unknown): asserts port is ArtifactPublishPort {
+  const usable =
+    typeof port === 'object'
+    && port !== null
+    && typeof (port as { readonly publishDeliverable?: unknown }).publishDeliverable === 'function'
+    && typeof (port as { readonly publicationOf?: unknown }).publicationOf === 'function'
+  if (!usable) {
+    throw new ExecutionError(
+      'invalid-input',
+      'dsh-mywork: an integrator needs an artifact-publication port with publishDeliverable() and publicationOf()',
+      { details: { port: port === null ? 'null' : typeof port } },
+    )
+  }
+}
+
+/**
  * Build the integrator over one store, one repository, and one task graph.
  * @param deps - store, ports, clock, and the allocated schema version.
  * @throws {ExecutionError} `schema-missing` when the store lacks a schema this layer writes through.
@@ -827,10 +978,12 @@ function assertFinishCriteriaPort(port: unknown): asserts port is FinishCriteria
 export function createIntegrator(deps: IntegratorDeps): Integrator {
   assertApprovalPort(deps.approval)
   assertFinishCriteriaPort(deps.finishCriteria)
+  assertAcceptancePort(deps.acceptance)
+  assertPublicationPort(deps.publication)
   if (typeof deps.controllerEpoch !== 'function') {
     throw new ExecutionError('invalid-input', 'dsh-mywork: an integrator needs controllerEpoch()')
   }
-  const { store, git, graph, records, gates, escalation, approval, finishCriteria } = deps
+  const { store, git, graph, records, gates, escalation, approval, finishCriteria, acceptance, publication } = deps
   store.transaction(tx =>
     assertClaimSchema(tx, [
       { version: CLAIM_SAGA_SCHEMA_VERSION, name: CLAIM_SAGA_SCHEMA_NAME },
@@ -933,6 +1086,7 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
   function toOutcome(
     record: IntegrationOperationRecord,
     approval: IntegrationApproval | null = null,
+    workAcceptance?: WorkAcceptanceState,
   ): IntegrationOutcome {
     const escalationState =
       record.attentionReason === null || record.attentionMarker === null
@@ -958,6 +1112,7 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
       gates: parseGates(record.gates) ?? Object.freeze([]),
       escalation: escalationState,
       approval,
+      ...(workAcceptance === undefined ? {} : { acceptance: workAcceptance }),
       at: record.updatedAt,
     })
   }
@@ -979,6 +1134,258 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     return ok(toOutcome(record), meta)
   }
 
+  /**
+   * Narrow a ledger row to its Git binding, refusing a corrupt Git-path row.
+   *
+   * The table's Git-binding columns are nullable for the non-Git plans, so the Git
+   * code path cannot assume them: a row that records a Git landing strategy but
+   * lost its base/head/diff is a corrupt ledger row, and refusing it as a conflict
+   * is the only honest answer — reading `null` as a SHA would be worse.
+   */
+  function requireGitBound(record: IntegrationOperationRecord): GitBoundIntegrationOperationRecord {
+    const bound = gitBoundIntegrationOperation(record)
+    if (bound === undefined) {
+      throw new ExecutionError(
+        'conflict',
+        `dsh-mywork: the integration "${record.operationId}" records the Git landing strategy "${record.strategy}" without a base/head/diff binding`,
+        { details: { operationId: record.operationId, strategy: record.strategy } },
+      )
+    }
+    return bound
+  }
+
+  /**
+   * The typed refusal of an operation whose recorded plan and observed plan differ.
+   *
+   * Used where the exact work types are not both available (the ledger records the
+   * strategy, not the work type): the refusal keeps the same
+   * `CAPABILITY_UNSUPPORTED` / `work-type-plan-mismatch` vocabulary the launch and
+   * resume revalidation use, so a caller branches on one reason for one situation.
+   */
+  function planRefusal<T = never>(
+    record: IntegrationOperationRecord,
+    observedIntegration: string,
+    detail: string,
+    meta: OperationMeta,
+  ): Result<T> {
+    return fail(
+      new MyWorkError(
+        'CAPABILITY_UNSUPPORTED',
+        `dsh-mywork: ${detail}; refusing to integrate the attempt under a plan the task no longer declares`,
+        {
+          details: Object.freeze({
+            reason: 'work-type-plan-mismatch',
+            operationId: record.operationId,
+            recordedIntegration: record.strategy,
+            observedIntegration,
+          }),
+        },
+      ),
+      meta,
+    )
+  }
+
+  /**
+   * Re-read the approved review of one attempt and enforce the review-approved
+   * invariant.
+   *
+   * A shared guard for the non-Git paths: the review must exist and be `approved`.
+   * Unlike the Git path, no head/diff currency is re-derived — a non-Git attempt
+   * has no checkout diff, and the durable evidence the reviewer approved is read
+   * again by the publication and criteria steps.
+   */
+  async function requireApprovedReview(attemptId: AttemptId, meta: OperationMeta): Promise<Result<Review>> {
+    const review = await records.reviewOf(attemptId, meta)
+    if (!review.ok) return fail(review.error, meta)
+    if (review.value === undefined || review.value.state !== 'approved') {
+      return refuse(
+        'review-not-approved',
+        `attempt "${attemptId}" has no approved review (state: ${review.value?.state ?? 'none'})`,
+        { reviewId: review.value?.id ?? null, state: review.value?.state ?? null },
+        meta,
+      )
+    }
+    return ok(review.value, meta)
+  }
+
+  /**
+   * Read the task of a non-Git operation and resolve the plan it must run under.
+   *
+   * The same T09 guards the admission applies — an unreadable work-type marker and
+   * a non-runnable execution plan are typed refusals, never a `code` fallback —
+   * stated once for the resume/finalize paths, which do not re-run the admission.
+   */
+  async function planTaskOf(
+    record: IntegrationOperationRecord,
+    meta: OperationMeta,
+  ): Promise<Result<{ readonly task: Task; readonly plan: WorkTypePlan }>> {
+    const task = await readTask(record.taskId, meta)
+    if (!task.ok) return fail(task.error, meta)
+    if (task.value.workTypeProblem !== undefined) {
+      return fail(
+        new MyWorkError(
+          'CAPABILITY_UNSUPPORTED',
+          `dsh-mywork: task "${task.value.id}" carries an unreadable work type, so it cannot finish: ${task.value.workTypeProblem}`,
+          {
+            details: {
+              taskId: task.value.id,
+              workTypeProblem: task.value.workTypeProblem,
+              reason: 'work-type-unreadable',
+            },
+          },
+        ),
+        meta,
+      )
+    }
+    const unrunnable = workTypePlanRefusal(task.value.workType)
+    if (unrunnable !== undefined) return fail(unrunnable, meta)
+    return ok(Object.freeze({ task: task.value, plan: resolveWorkTypePlan(task.value.workType) }), meta)
+  }
+
+  /**
+   * Ensure the approved non-Git result is durable and the ledger says `landed`.
+   *
+   * For `artifact-publish`/`manual-receipt` this is the idempotent publication:
+   * the port publishes the deliverable through its operation id, so a retry (or a
+   * crash between the publish transaction and the ledger write) re-publishes to
+   * the same record instead of minting a second version. For `none` no publication
+   * exists and the durable effect is the recorded approval itself. The ledger
+   * transition is still a state-guarded write: a row that moved under this call is
+   * a conflict, exactly as the Git landing's advance is.
+   */
+  async function ensurePublished(
+    record: IntegrationOperationRecord,
+    plan: WorkTypePlan,
+    meta: OperationMeta,
+  ): Promise<Result<IntegrationOperationRecord>> {
+    if (plan.integration !== 'none') {
+      const kind = deliverableKindFor(plan.workType)
+      if (kind === undefined || kind === 'diff') {
+        return fail(
+          new MyWorkError('CONTRACT_MISMATCH', `dsh-mywork: the "${plan.integration}" plan of "${plan.workType}" names no publishable deliverable kind`, {
+            details: Object.freeze({
+              reason: 'deliverable-kind-unrepresentable',
+              workType: plan.workType,
+              integration: plan.integration,
+              kind: kind ?? null,
+            }),
+          }),
+          meta,
+        )
+      }
+      const published = await publication.publishDeliverable(
+        {
+          operationId: record.operationId,
+          taskId: record.taskId,
+          attemptId: record.attemptId,
+          workspaceId: record.workspaceId,
+          kind,
+        },
+        meta,
+      )
+      if (!published.ok) {
+        // The publication is the first durable effect of a non-Git integration and
+        // the ledger row is still `landing`: record the refusal for an operator and
+        // leave the row open, exactly as a failed Git landing does.
+        noteRefusal(record, published.error, meta)
+        return fail(published.error, meta)
+      }
+      // Full T09 (C-review F1, D-review F3): the publication **returned** by the
+      // idempotent call is the fact this run stands behind — never a blind `ok` and
+      // never `publicationOf(integrationOperationId)` (the port may answer the
+      // operator's content-unique row). The record is therefore read and verified
+      // against what this operation asked to publish: it must name this task and the
+      // plan's deliverable kind, and carry a well-formed publication identity
+      // (publish id, artifact id, lowercase SHA-256, version, owner actor). Its
+      // `operationId` is deliberately *not* required to be this operation's id: a
+      // content-idempotent reuse answers the first record, whose operation may be the
+      // operator's publish. A record that fails this check is a typed refusal on the
+      // open row — the integrator does not accept "some publication" as the approved
+      // deliverable.
+      const recordedPublication = published.value
+      const problems: string[] = []
+      if (recordedPublication.kind !== kind) problems.push(`kind:${String(recordedPublication.kind)}`)
+      if (recordedPublication.taskId !== record.taskId) problems.push(`taskId:${String(recordedPublication.taskId)}`)
+      if (typeof recordedPublication.publishId !== 'string' || recordedPublication.publishId === '') problems.push('publishId')
+      if (typeof recordedPublication.operationId !== 'string' || recordedPublication.operationId === '') problems.push('operationId')
+      if (typeof recordedPublication.artifactId !== 'string' || recordedPublication.artifactId === '') problems.push('artifactId')
+      if (!isPublishContentHash(recordedPublication.hash)) problems.push('hash')
+      if (!Number.isSafeInteger(recordedPublication.version) || recordedPublication.version < 1) problems.push('version')
+      if (
+        recordedPublication.actor === null
+        || typeof recordedPublication.actor !== 'object'
+        || recordedPublication.actor.kind !== 'owner'
+        || typeof recordedPublication.actor.id !== 'string'
+        || recordedPublication.actor.id === ''
+      ) {
+        problems.push('actor')
+      }
+      if (problems.length > 0) {
+        const error = new MyWorkError(
+          'CONTRACT_MISMATCH',
+          `dsh-mywork: the publication returned for integration "${record.operationId}" is not the approved ${kind} deliverable of task "${record.taskId}": ${problems.join(', ')}`,
+          {
+            details: Object.freeze({
+              reason: 'publication-unverified',
+              operationId: record.operationId,
+              taskId: record.taskId,
+              expectedKind: kind,
+              problems: Object.freeze(problems),
+            }),
+          },
+        )
+        noteRefusal(record, error, meta)
+        return fail(error, meta)
+      }
+    }
+    let current = record
+    if (current.state === 'landing') {
+      const stored = write(meta, tx =>
+        advanceIntegrationOperation(tx, current.operationId, 'landing', { state: 'landed', at: now() }),
+      )
+      if (!stored) {
+        throw new ExecutionError(
+          'conflict',
+          `dsh-mywork: the integration operation "${current.operationId}" moved while recording its publication`,
+          { details: { operationId: current.operationId } },
+        )
+      }
+      const next = readRow(current.operationId)
+      if (next === undefined) {
+        throw new ExecutionError('not-found', `dsh-mywork: the integration operation "${current.operationId}" disappeared`, {
+          details: { operationId: current.operationId },
+        })
+      }
+      current = next
+    } else if (current.state !== 'landed') {
+      throw new ExecutionError(
+        'conflict',
+        `dsh-mywork: the non-Git integration "${current.operationId}" is "${current.state}", not "landing" or "landed"`,
+        { details: { operationId: current.operationId, state: current.state } },
+      )
+    }
+    return ok(current, meta)
+  }
+
+  /**
+   * Ask for the plan's separate human acceptance, idempotently.
+   *
+   * `code`'s acceptance is the integration approval and no request is made. Every
+   * non-Git plan in this build is `always`: the port files exactly one question per
+   * attempt (deterministic id), so a retried finalize re-reads the same decision
+   * instead of filling a person's inbox twice.
+   */
+  async function ensureAcceptance(
+    record: IntegrationOperationRecord,
+    plan: WorkTypePlan,
+    meta: OperationMeta,
+  ): Promise<Result<WorkAcceptanceState | undefined>> {
+    if (plan.acceptance !== 'always') return ok(undefined, meta)
+    const requested = await acceptance.request(record.taskId, record.attemptId, plan.workType, meta)
+    if (!requested.ok) return fail(requested.error, meta)
+    return requested
+  }
+
   /** Read the attempt, its review, and the task; refuse unless the approval is current. */
   async function admit(
     command: IntegrationCommand,
@@ -991,13 +1398,15 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     const task = await readTask(subject.value.taskId, meta)
     if (!task.ok) return fail(task.error, meta)
 
-    // T09 (plan 26 §B5): the work type chooses the integration plan **before**
-    // anything is read from Git or written into the ledger. This build has one
-    // runnable path (`code`); every other declared type answers with the typed
-    // capability refusal here instead of silently landing a Git commit for work
-    // whose path does not exist yet. Absent means `code` (documented back-compat).
-    // A task whose work-type marker is unreadable (T09 review F2) is refused the
-    // same way, and never falls back to `code`.
+    // T09 (plan 26 §B5) + full T09 (plan 28 §A5/D1): the work type chooses the
+    // integration plan **before** anything is read from Git or written into the
+    // ledger, and every declared plan (all six) is runnable in this deployment. The
+    // plan-aware refusal below therefore refuses only an unreadable value or a plan
+    // whose execution this build does not declare — never a declared non-Git type
+    // merely because it is non-Git. Absent (`undefined`, SQLite `NULL`, `''`) means
+    // `code` (documented back-compat); the dispatch below then picks the recorded
+    // plan's integration strategy. A task whose work-type marker is unreadable (T09
+    // review F2) is refused here, and never falls back to `code`.
     if (task.value.workTypeProblem !== undefined) {
       return fail(
         new MyWorkError(
@@ -1014,8 +1423,21 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
         meta,
       )
     }
-    const notRunnable = runnableWorkTypeRefusal(task.value.workType)
-    if (notRunnable !== undefined) return fail(notRunnable, meta)
+    const unrunnable = workTypePlanRefusal(task.value.workType)
+    if (unrunnable !== undefined) return fail(unrunnable, meta)
+
+    // Full T09 (plan 28 §D1): the durable plan recorded on the attempt decides how
+    // its approved result is integrated, and the task graph's current plan must
+    // still be that same plan. A disagreement is the typed capability refusal the
+    // launch/resume revalidation already answers with — never a silent dispatch
+    // under whichever of the two values happens to be read last.
+    const planMismatch = workTypePlanMismatch(
+      subject.value.workType,
+      undefined,
+      task.value.workType,
+      task.value.workTypeProblem,
+    )
+    if (planMismatch !== undefined) return fail(planMismatch, meta)
 
     if (task.value.state !== 'approved') {
       return refuse(
@@ -1037,57 +1459,69 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
       )
     }
 
-    // The recorded artifact of the attempt must be the one the reviewer approved.
-    const recorded: ReviewedArtifact = Object.freeze({
-      headSha: subject.value.headSha,
-      diffHash: subject.value.diffHash,
-    })
-    if (!isReviewApprovalCurrent(review.value, recorded)) {
-      return refuse(
-        'stale-approval',
-        `review "${review.value.id}" does not approve the artifact of attempt "${command.attemptId}"`,
-        { reviewId: review.value.id, reviewed: review.value.artifact ?? null, current: recorded },
-        meta,
-      )
-    }
+    // The review-approved invariant is the one guard every plan keeps: an approved
+    // review of this attempt is required, whatever the integration strategy. The
+    // Git branch additionally proves that the review still describes the artifact
+    // in front of the integrator (guards 6–10 of the accepted code path, unchanged
+    // and in the same order); the non-Git branches skip those reads **because
+    // there is no checkout or diff to re-derive**, never because the review
+    // requirement is relaxed. See {@link PublicationIntegrationSubject} for the
+    // honest replacement: the review names this attempt on this task revision, the
+    // durable evidence it approved is read again by the publication and criteria
+    // steps, and a non-Git operation never reaches the code path's Git effect.
+    if (subject.value.integration === 'git-merge') {
+      // The recorded artifact of the attempt must be the one the reviewer approved.
+      const recorded: ReviewedArtifact = Object.freeze({
+        headSha: subject.value.headSha,
+        diffHash: subject.value.diffHash,
+      })
+      if (!isReviewApprovalCurrent(review.value, recorded)) {
+        return refuse(
+          'stale-approval',
+          `review "${review.value.id}" does not approve the artifact of attempt "${command.attemptId}"`,
+          { reviewId: review.value.id, reviewed: review.value.artifact ?? null, current: recorded },
+          meta,
+        )
+      }
 
-    // The repository must still show that artifact, and the target must not have moved.
-    const clean = await git.isClean(subject.value.targetPath, meta)
-    if (!clean.ok) return fail(clean.error, meta)
-    if (!clean.value) {
-      return refuse('target-dirty', `the target checkout "${subject.value.targetPath}" has uncommitted changes`, {
-        targetPath: subject.value.targetPath,
-      }, meta)
-    }
-    const targetHead = await git.resolveHead(subject.value.targetPath, meta)
-    if (!targetHead.ok) return fail(targetHead.error, meta)
-    if (targetHead.value !== subject.value.targetHeadSha) {
-      return refuse(
-        'stale-base',
-        `the target branch is at "${targetHead.value}" while the integration was decided on "${subject.value.targetHeadSha}"`,
-        { targetHead: targetHead.value, observedTargetHead: subject.value.targetHeadSha, baseSha: subject.value.baseSha },
-        meta,
-      )
-    }
-    const attemptHead = await git.resolveHead(subject.value.attemptPath, meta)
-    if (!attemptHead.ok) return fail(attemptHead.error, meta)
-    if (attemptHead.value !== subject.value.headSha) {
-      return refuse(
-        'stale-approval',
-        `attempt "${command.attemptId}" moved from "${subject.value.headSha}" to "${attemptHead.value}" after the approval`,
-        { reviewed: subject.value.headSha, current: attemptHead.value },
-        meta,
-      )
-    }
-    const diffNow = await git.diffHash(subject.value.attemptPath, subject.value.baseSha, attemptHead.value, meta)
-    if (!diffNow.ok) return fail(diffNow.error, meta)
-    if (diffNow.value !== recorded.diffHash || diffNow.value !== review.value.artifact?.diffHash) {
-      return refuse(
-        'stale-approval',
-        `the diff of attempt "${command.attemptId}" is "${diffNow.value}", not the approved "${String(review.value.artifact?.diffHash)}"`,
-        { reviewed: review.value.artifact?.diffHash ?? null, current: diffNow.value },
-        meta,
-      )
+      // The repository must still show that artifact, and the target must not have moved.
+      const clean = await git.isClean(subject.value.targetPath, meta)
+      if (!clean.ok) return fail(clean.error, meta)
+      if (!clean.value) {
+        return refuse('target-dirty', `the target checkout "${subject.value.targetPath}" has uncommitted changes`, {
+          targetPath: subject.value.targetPath,
+        }, meta)
+      }
+      const targetHead = await git.resolveHead(subject.value.targetPath, meta)
+      if (!targetHead.ok) return fail(targetHead.error, meta)
+      if (targetHead.value !== subject.value.targetHeadSha) {
+        return refuse(
+          'stale-base',
+          `the target branch is at "${targetHead.value}" while the integration was decided on "${subject.value.targetHeadSha}"`,
+          { targetHead: targetHead.value, observedTargetHead: subject.value.targetHeadSha, baseSha: subject.value.baseSha },
+          meta,
+        )
+      }
+      const attemptHead = await git.resolveHead(subject.value.attemptPath, meta)
+      if (!attemptHead.ok) return fail(attemptHead.error, meta)
+      if (attemptHead.value !== subject.value.headSha) {
+        return refuse(
+          'stale-approval',
+          `attempt "${command.attemptId}" moved from "${subject.value.headSha}" to "${attemptHead.value}" after the approval`,
+          { reviewed: subject.value.headSha, current: attemptHead.value },
+          meta,
+        )
+      }
+      const diffNow = await git.diffHash(subject.value.attemptPath, subject.value.baseSha, attemptHead.value, meta)
+      if (!diffNow.ok) return fail(diffNow.error, meta)
+      if (diffNow.value !== recorded.diffHash || diffNow.value !== review.value.artifact?.diffHash) {
+        return refuse(
+          'stale-approval',
+          `the diff of attempt "${command.attemptId}" is "${diffNow.value}", not the approved "${String(review.value.artifact?.diffHash)}"`,
+          { reviewed: review.value.artifact?.diffHash ?? null, current: diffNow.value },
+          meta,
+        )
+      }
     }
     return ok(subject.value, meta)
   }
@@ -1147,10 +1581,10 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
    * exactly as it was.
    */
   async function revalidateApprovedSubstrate(
-    record: IntegrationOperationRecord,
-    subject: IntegrationSubject,
+    record: GitBoundIntegrationOperationRecord,
+    subject: GitIntegrationSubject,
     meta: OperationMeta,
-  ): Promise<Result<IntegrationSubject>> {
+  ): Promise<Result<GitIntegrationSubject>> {
     const review = await records.reviewOf(record.attemptId, meta)
     if (!review.ok) return fail(review.error, meta)
     if (review.value === undefined || review.value.state !== 'approved') {
@@ -1226,8 +1660,8 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
    * trailer, and the trailer is derived from the task id and never varies.
    */
   async function land(
-    record: IntegrationOperationRecord,
-    subject: IntegrationSubject,
+    record: GitBoundIntegrationOperationRecord,
+    subject: GitIntegrationSubject,
     meta: OperationMeta,
     summary?: string,
   ): Promise<Result<IntegrationOperationRecord>> {
@@ -1309,7 +1743,7 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
   /** Abort a conflicted landing, ask a human, and settle the operation. */
   async function conflict(
     record: IntegrationOperationRecord,
-    subject: IntegrationSubject,
+    subject: GitIntegrationSubject,
     conflictedPaths: readonly string[],
     meta: OperationMeta,
   ): Promise<Result<IntegrationOperationRecord>> {
@@ -1327,8 +1761,8 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
 
   /** Escalate a landed head that does not carry the approved patch. */
   async function mismatch(
-    record: IntegrationOperationRecord,
-    subject: IntegrationSubject,
+    record: GitBoundIntegrationOperationRecord,
+    subject: GitIntegrationSubject,
     landedHead: string,
     landedDiff: string,
     meta: OperationMeta,
@@ -1538,8 +1972,8 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
 
   /** Run the workspace's gates against the integrated head. */
   async function runGates(
-    record: IntegrationOperationRecord,
-    subject: IntegrationSubject,
+    record: GitBoundIntegrationOperationRecord,
+    subject: GitIntegrationSubject,
     meta: OperationMeta,
   ): Promise<Result<IntegrationOperationRecord>> {
     if (record.landedHeadSha === null) {
@@ -1611,6 +2045,26 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
   ): Promise<Result<IntegrationOutcome>> {
     const replayed = replay(record, meta)
     if (replayed !== undefined) return replayed
+    // Full T09 (plan 28 §D1): one ledger, two completion paths. The recorded
+    // strategy is the dispatch — a Git landing strategy takes the accepted path
+    // unchanged; the three non-Git strategies take the publication path.
+    if (isNonGitIntegrationStrategy(record.strategy)) {
+      return finalizePublished(record, expectedRevision, meta)
+    }
+    return finalizeGit(requireGitBound(record), expectedRevision, meta)
+  }
+
+  /**
+   * The accepted Git finalize: the eight pre-T09 checks, then the T09 criteria.
+   *
+   * The replay is the dispatcher's; everything below is the accepted code path,
+   * unchanged except that the row is narrowed to its Git binding.
+   */
+  async function finalizeGit(
+    record: GitBoundIntegrationOperationRecord,
+    expectedRevision: Revision,
+    meta: OperationMeta,
+  ): Promise<Result<IntegrationOutcome>> {
     if (record.landedHeadSha === null) {
       return refuse('integration-not-landed', `integration "${record.operationId}" has no landed head`, {
         operationId: record.operationId,
@@ -1716,8 +2170,21 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
         meta,
       )
     }
-    const notRunnable = runnableWorkTypeRefusal(finishTask.value.workType)
-    if (notRunnable !== undefined) return fail(notRunnable, meta)
+    const unrunnable = workTypePlanRefusal(finishTask.value.workType)
+    if (unrunnable !== undefined) return fail(unrunnable, meta)
+    // Full T09 (plan 28 §D1): the recorded strategy is the dispatch, so a Git-bound
+    // operation may only finish a task whose plan still integrates through the Git
+    // merge. A task that now declares a publication plan under a Git-shape ledger
+    // row is the plan-mismatch refusal — never a `done` carrying a plan nobody ran.
+    const finishPlan = resolveWorkTypePlan(finishTask.value.workType)
+    if (finishPlan.integration !== 'git-merge') {
+      return planRefusal(
+        record,
+        finishPlan.integration,
+        `integration "${record.operationId}" records a Git landing strategy while the task's plan integrates through "${finishPlan.integration}"`,
+        meta,
+      )
+    }
     const finishFacts = await finishCriteria.factsFor(record.taskId, record.attemptId, meta)
     if (!finishFacts.ok) return fail(finishFacts.error, meta)
     const finishVerdict = evaluateFinishCriteria(finishTask.value.workType, finishFacts.value, meta)
@@ -1772,8 +2239,34 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
   ): Promise<Result<IntegrationOutcome>> {
     const replayed = replay(record, meta)
     if (replayed !== undefined) return replayed
+    // Full T09 (plan 28 §D1): the recorded strategy dispatches, so a crash or a
+    // human wait resumes the path the operation was admitted on. The non-Git
+    // branch reads no Git subject, files no release approval, and lands no commit.
+    if (isNonGitIntegrationStrategy(record.strategy)) return resumePublished(record, meta)
+    return resumeGit(requireGitBound(record), meta, summary)
+  }
+
+  /**
+   * The accepted Git resume: subject read, release approval, landing, gates, done.
+   *
+   * Unchanged from the accepted code path except that it is entered through the
+   * strategy dispatch above and the row arrives narrowed to its Git binding.
+   */
+  async function resumeGit(
+    record: GitBoundIntegrationOperationRecord,
+    meta: OperationMeta,
+    summary?: string,
+  ): Promise<Result<IntegrationOutcome>> {
     const subject = await records.read(record.attemptId, meta)
     if (!subject.ok) return fail(subject.error, meta)
+    if (subject.value.integration !== 'git-merge') {
+      return planRefusal(
+        record,
+        subject.value.integration,
+        `integration "${record.operationId}" was admitted as a Git merge but the attempt's durable plan is "${subject.value.integration}"`,
+        meta,
+      )
+    }
 
     const verdict = await ensureApproval(record, meta)
     if (!verdict.ok) {
@@ -1837,13 +2330,211 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     if (current.landedHeadSha === null) {
       const landed = await land(current, revalidated.value, meta, summary)
       if (!landed.ok) return fail(landed.error, meta)
-      current = landed.value
+      current = requireGitBound(landed.value)
     }
     const gated = await runGates(current, revalidated.value, meta)
     if (!gated.ok) return fail(gated.error, meta)
     const finalized = await finalizeRow(gated.value, observed.value, meta)
     if (!finalized.ok) return fail(finalized.error, meta)
     return ok(Object.freeze({ ...finalized.value, approval: verdict.value }), meta)
+  }
+
+  /**
+   * The non-Git finalize: durable publication, answered acceptance, criteria.
+   *
+   * The Git checks are replaced one by one rather than tolerated (plan 28 §D1):
+   *
+   * - "did it land?" is "is the approved result published?" — the publication is
+   *   ensured idempotently for `artifact-publish`/`manual-receipt` and is the
+   *   recorded approval itself for `none`;
+   * - the review must still be approved, but no head/diff currency is re-derived:
+   *   a non-Git attempt has no checkout diff, and the durable evidence package the
+   *   reviewer approved is read again by the publication and criteria steps;
+   * - the release approval and the gate run do not exist on this path: the human
+   *   gate is the work acceptance, asked here **after** the result is durable and
+   *   **before** `done`; a pending acceptance is a successful non-terminal outcome
+   *   (the ledger row stays open and the task stays `integrating`);
+   * - the T09 criteria still run over the facts the finish-criteria port proves.
+   *   An expired acceptance is refused by the same criterion (the existing
+   *   `FINISH_CRITERIA_UNMET`); re-requesting an expired acceptance is a named
+   *   remainder of plan 28 and deliberately not invented here.
+   */
+  async function finalizePublished(
+    record: IntegrationOperationRecord,
+    expectedRevision: Revision,
+    meta: OperationMeta,
+  ): Promise<Result<IntegrationOutcome>> {
+    const subject = await records.read(record.attemptId, meta)
+    if (!subject.ok) return fail(subject.error, meta)
+    if (subject.value.integration === 'git-merge') {
+      return planRefusal(
+        record,
+        subject.value.integration,
+        `integration "${record.operationId}" records the non-Git strategy "${record.strategy}" but the attempt's durable plan is the Git merge`,
+        meta,
+      )
+    }
+    const planTask = await planTaskOf(record, meta)
+    if (!planTask.ok) return fail(planTask.error, meta)
+    const { task, plan } = planTask.value
+    const taskMismatch = workTypePlanMismatch(subject.value.workType, undefined, task.workType, task.workTypeProblem)
+    if (taskMismatch !== undefined) return fail(taskMismatch, meta)
+    if (subject.value.integration !== record.strategy || plan.integration !== record.strategy) {
+      return planRefusal(
+        record,
+        subject.value.integration,
+        `integration "${record.operationId}" was admitted as "${record.strategy}", while the attempt/task plan now resolves "${plan.integration}"`,
+        meta,
+      )
+    }
+
+    // 1. The review-approved invariant first, without the Git head/diff currency:
+    //    nothing is published for a review that was withdrawn after admission.
+    const review = await requireApprovedReview(record.attemptId, meta)
+    if (!review.ok) return fail(review.error, meta)
+
+    // 2. The approved result must be durable before a human is asked to accept it.
+    const published = await ensurePublished(record, plan, meta)
+    if (!published.ok) return fail(published.error, meta)
+    const current = published.value
+
+    // 3. No live attempt and no open review — the accepted checks, shared with the
+    //    Git path because they answer "is this result final?" for every plan.
+    const live = await records.liveAttempts(current.taskId, meta)
+    if (!live.ok) return fail(live.error, meta)
+    if (live.value.length > 0) {
+      return refuse('live-attempt', `task "${current.taskId}" still has a live attempt`, {
+        taskId: current.taskId,
+        attempts: [...live.value],
+      }, meta)
+    }
+    const open = await records.openReviews(current.taskId, meta)
+    if (!open.ok) return fail(open.error, meta)
+    if (open.value.length > 0) {
+      return refuse('open-review', `task "${current.taskId}" still has an open review`, {
+        taskId: current.taskId,
+        reviews: [...open.value],
+      }, meta)
+    }
+
+    // 4. The separate human acceptance: asked after the durable result, before `done`.
+    const acceptanceState = await ensureAcceptance(current, plan, meta)
+    if (!acceptanceState.ok) return fail(acceptanceState.error, meta)
+    const acceptance = acceptanceState.value
+    // Full T09/D-review F1: only a genuinely **pending** question waits. `none` is
+    // the projection of "no acceptance record" — including a decision the deployment
+    // cancelled (core maps `cancelled → none`; the stop engine withdraws a task's
+    // pending decisions before its boundary) — so it must fall through to the T09
+    // criteria, which refuse an `always` work type with FINISH_CRITERIA_UNMET.
+    // Waiting on anything that is not `answered`/`expired` turned that into a silent
+    // non-terminal success forever: no `done`, no refusal, row open.
+    if (acceptance !== undefined && acceptance.state === 'pending') {
+      // A pending acceptance is a successful, non-terminal outcome: the operation
+      // row stays `landed`, the task stays `integrating`, and the continuation
+      // pass re-reads the same decision (the request is idempotent per attempt).
+      return ok(Object.freeze({ ...toOutcome(current, null, acceptance) }), meta)
+    }
+
+    // 5. The T09 completion gate. An expired acceptance is refused by the existing
+    //    criterion rather than by a second refusal vocabulary (plan 28 §D1: no new
+    //    attention reason).
+    const finishFacts = await finishCriteria.factsFor(current.taskId, current.attemptId, meta)
+    if (!finishFacts.ok) return fail(finishFacts.error, meta)
+    const facts = acceptance !== undefined && acceptance.state === 'expired'
+      ? Object.freeze({ present: finishFacts.value.present, acceptance: 'expired' as const })
+      : finishFacts.value
+    const finishVerdict = evaluateFinishCriteria(task.workType, facts, meta)
+    if (!finishVerdict.ok) return fail(finishVerdict.error, meta)
+
+    const moved = await transition(current.taskId, 'done', expectedRevision, meta)
+    if (!moved.ok) {
+      noteRefusal(current, moved.error, meta)
+      return fail(moved.error, meta)
+    }
+    const stored = write(meta, tx =>
+      advanceIntegrationOperation(tx, current.operationId, current.state, {
+        state: 'done',
+        graphRevision: moved.value.revision,
+        at: now(),
+      }),
+    )
+    if (!stored) {
+      throw new ExecutionError(
+        'conflict',
+        `dsh-mywork: the integration operation "${current.operationId}" moved while recording its completion`,
+        { details: { operationId: current.operationId } },
+      )
+    }
+    const next = readRow(current.operationId)
+    if (next === undefined) {
+      throw new ExecutionError('not-found', `dsh-mywork: the integration operation "${current.operationId}" disappeared`, {
+        details: { operationId: current.operationId },
+      })
+    }
+    return ok(Object.freeze({ ...toOutcome(next, null, acceptance) }), meta)
+  }
+
+  /**
+   * The non-Git resume: re-verify the plan and the review, then reach the same
+   * finalize the first pass would have reached.
+   *
+   * The shape is read → effect → re-verify → guard, with the effect being the
+   * idempotent publication inside {@link finalizePublished}: a crash after the
+   * publish, or a wait for the acceptance, resumes to the same operation id, so a
+   * retry re-publishes to the same record and re-reads the same decision instead
+   * of minting a second version or a second question. Nothing here touches Git and
+   * nothing here asks the release approval: the human gate of this path is the
+   * work acceptance, which the finalize asks after the durable result.
+   */
+  async function resumePublished(
+    record: IntegrationOperationRecord,
+    meta: OperationMeta,
+  ): Promise<Result<IntegrationOutcome>> {
+    const subject = await records.read(record.attemptId, meta)
+    if (!subject.ok) return fail(subject.error, meta)
+    if (subject.value.integration === 'git-merge') {
+      return planRefusal(
+        record,
+        subject.value.integration,
+        `integration "${record.operationId}" records the non-Git strategy "${record.strategy}" but the attempt's durable plan is the Git merge`,
+        meta,
+      )
+    }
+    const planTask = await planTaskOf(record, meta)
+    if (!planTask.ok) return fail(planTask.error, meta)
+    const { task, plan } = planTask.value
+    const taskMismatch = workTypePlanMismatch(subject.value.workType, undefined, task.workType, task.workTypeProblem)
+    if (taskMismatch !== undefined) return fail(taskMismatch, meta)
+    if (subject.value.integration !== record.strategy || plan.integration !== record.strategy) {
+      return planRefusal(
+        record,
+        subject.value.integration,
+        `integration "${record.operationId}" was admitted as "${record.strategy}", while the attempt/task plan now resolves "${plan.integration}"`,
+        meta,
+      )
+    }
+    const observed = await ensureIntegrating(record, meta)
+    if (!observed.ok) return fail(observed.error, meta)
+    // The graph may already carry `done` while the ledger still owes the last
+    // write: finish the book rather than integrate a second time — the accepted
+    // crash-window branch, kept for the non-Git path.
+    const taskNow = await readTask(record.taskId, meta)
+    if (!taskNow.ok) return fail(taskNow.error, meta)
+    if (taskNow.value.state === 'done') {
+      if (record.state !== 'done') {
+        write(meta, tx =>
+          advanceIntegrationOperation(tx, record.operationId, record.state, {
+            state: 'done',
+            graphRevision: taskNow.value.revision,
+            at: now(),
+          }),
+        )
+        const settled = readRow(record.operationId)
+        if (settled !== undefined) return ok(toOutcome(settled), meta)
+      }
+      return ok(toOutcome(record), meta)
+    }
+    return finalizeRow(record, observed.value, meta)
   }
 
   /**
@@ -1903,6 +2594,26 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
     if (previous.state === 'done') {
       const replayed = replay(previous, meta)
       if (replayed !== undefined) return replayed
+    }
+    // Full T09 (plan 28 §D1): the recovery command's journal is Git-shaped, and
+    // this deployment does not pretend otherwise for a non-Git operation. The
+    // surface (`integration-resume.ts`) refuses the same case with the same reason;
+    // this is the integrator's own defence in depth.
+    if (isNonGitIntegrationStrategy(previous.strategy)) {
+      return fail(
+        new MyWorkError(
+          'CAPABILITY_UNSUPPORTED',
+          `dsh-mywork: integration "${previous.operationId}" uses the non-Git "${previous.strategy}" strategy, and the recovery journal of this deployment is Git-shaped; resuming it is not supported`,
+          {
+            details: Object.freeze({
+              reason: 'non-git-recovery-unsupported',
+              operationId: previous.operationId,
+              strategy: previous.strategy,
+            }),
+          },
+        ),
+        meta,
+      )
     }
     if (previous.state !== 'needs-attention') {
       return refuse(
@@ -1983,33 +2694,89 @@ export function createIntegrator(deps: IntegratorDeps): Integrator {
 
         const admitted = await admit(command, meta)
         if (!admitted.ok) return fail(admitted.error, meta)
+        const subject = admitted.value
 
-        const strategy = command.strategy ?? DEFAULT_LANDING_STRATEGY
-        if (!(GIT_LANDING_STRATEGIES as readonly string[]).includes(strategy)) {
-          throw new ExecutionError('invalid-input', `dsh-mywork: unknown landing strategy "${String(strategy)}"`)
-        }
+        // Full T09 (plan 28 §D1): the integration strategy is the plan's, and the
+        // ledger records it. The Git path keeps its accepted command-level landing
+        // strategy byte-identically (`merge-no-ff`/`rebase`) because that is the
+        // value `git.land` consumes on a crash retry; a command that names a Git
+        // landing strategy for a non-Git plan is an unsuitable integration mode and
+        // is refused **before any ledger row exists**, never silently ignored.
         const at = now()
-        const record: IntegrationOperationRecord = Object.freeze({
-          operationId: meta.operationId,
-          taskId: admitted.value.taskId,
-          attemptId: admitted.value.attemptId,
-          workspaceId: admitted.value.workspaceId,
-          state: 'landing',
-          strategy,
-          baseSha: admitted.value.baseSha,
-          approvedHeadSha: admitted.value.headSha,
-          approvedDiffHash: admitted.value.diffHash,
-          landedHeadSha: null,
-          commitSha: null,
-          graphRevision: null,
-          gates: null,
-          refusal: null,
-          attentionReason: null,
-          attentionMarker: null,
-          decisionMarker: null,
-          createdAt: at,
-          updatedAt: at,
-        })
+        let strategy: IntegrationLedgerStrategy
+        let record: IntegrationOperationRecord
+        if (subject.integration === 'git-merge') {
+          const landing = command.strategy ?? DEFAULT_LANDING_STRATEGY
+          if (!(GIT_LANDING_STRATEGIES as readonly string[]).includes(landing)) {
+            throw new ExecutionError('invalid-input', `dsh-mywork: unknown landing strategy "${String(landing)}"`)
+          }
+          strategy = landing
+          record = Object.freeze({
+            operationId: meta.operationId,
+            taskId: subject.taskId,
+            attemptId: subject.attemptId,
+            workspaceId: subject.workspaceId,
+            state: 'landing',
+            strategy,
+            baseSha: subject.baseSha,
+            approvedHeadSha: subject.headSha,
+            approvedDiffHash: subject.diffHash,
+            landedHeadSha: null,
+            commitSha: null,
+            graphRevision: null,
+            gates: null,
+            refusal: null,
+            attentionReason: null,
+            attentionMarker: null,
+            decisionMarker: null,
+            createdAt: at,
+            updatedAt: at,
+          })
+        } else {
+          if (command.strategy !== undefined) {
+            return fail(
+              new MyWorkError(
+                'CAPABILITY_UNSUPPORTED',
+                `dsh-mywork: the task's plan integrates through "${subject.integration}", not through the Git landing strategy "${String(command.strategy)}"; no Git landing is performed for this work type`,
+                {
+                  details: Object.freeze({
+                    reason: 'integration-mode-mismatch',
+                    integration: subject.integration,
+                    requestedStrategy: command.strategy,
+                  }),
+                },
+              ),
+              meta,
+            )
+          }
+          strategy = subject.integration
+          // A non-Git operation has no base, head, or diff: the approved review
+          // names this attempt on this task revision, and the durable effect is the
+          // publication the resume/finalize path records. The columns are `null` on
+          // purpose (the integration-work-types migration makes them nullable) —
+          // never a stand-in SHA that would read like a Git binding.
+          record = Object.freeze({
+            operationId: meta.operationId,
+            taskId: subject.taskId,
+            attemptId: subject.attemptId,
+            workspaceId: subject.workspaceId,
+            state: 'landing',
+            strategy,
+            baseSha: null,
+            approvedHeadSha: null,
+            approvedDiffHash: null,
+            landedHeadSha: null,
+            commitSha: null,
+            graphRevision: null,
+            gates: null,
+            refusal: null,
+            attentionReason: null,
+            attentionMarker: null,
+            decisionMarker: null,
+            createdAt: at,
+            updatedAt: at,
+          })
+        }
         const created = write(meta, tx => insertIntegrationOperation(tx, record))
         if (!created) {
           return refuse('integration-in-progress', `integration "${meta.operationId}" is already in progress`, {

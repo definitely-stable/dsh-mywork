@@ -340,7 +340,7 @@ test('an already-deployed database gains the table by migration instead of being
     )
 
     // The database as it exists before this slice: everything the deployment runs
-    // today, minus the migrations this build adds. Twenty-one have been added since
+    // today, minus the migrations this build adds. Twenty-five have been added since
     // the instance binding — the binding itself, the attempt-worktree schema that
     // step 6 allocated, the integration-operation schema step 7 allocated, the
     // board-projection schema of stage 5 (B-12), the human-decision schema (T07),
@@ -349,8 +349,11 @@ test('an already-deployed database gains the table by migration instead of being
     // request-book migrations (T05-C), the request pricing migration (T05-C tails),
     // the review-run book (T05-D1), its escalation acknowledgement (T05-D2b review
     // fix), the durable wait record (T08-C), the stop intent (T08-B), the
-    // integration-cancelled rebuild (T08-B) the decision-delivery table (T08-D), and cache accounting/call lifecycle (T05-C)
-    // — so all twenty-one are withheld from the deployed set and all twenty-one are
+    // integration-cancelled rebuild (T08-B) the decision-delivery table (T08-D),
+    // cache accounting/call lifecycle (T05-C), and the full-T09 quartet: the
+    // durable `attempt.work_type` column, the `work-acceptance` gate rebuild, the
+    // `artifact_publish` ledger, and the `integration-work-types` ledger rebuild.
+    // All twenty-five are withheld from the deployed set and all twenty-five are
     // expected to appear, by migration, in the upgrade below.
     const without = new Set([
       controller.INSTANCE_BINDING_SCHEMA_NAME,
@@ -374,11 +377,15 @@ test('an already-deployed database gains the table by migration instead of being
       controller.TASK_STOP_INTENT_SCHEMA_NAME,
       controller.INTEGRATION_CANCEL_SCHEMA_NAME,
       controller.DECISION_DELIVERY_SCHEMA_NAME,
+      'attempt-work-type',
+      controller.WORK_ACCEPTANCE_GATE_SCHEMA_NAME,
+      controller.ARTIFACT_PUBLISH_SCHEMA_NAME,
+      controller.INTEGRATION_WORK_TYPES_SCHEMA_NAME,
     ])
     const deployed = storage.canonicalMigrations([
       full.filter(migration => !without.has(migration.name)),
     ])
-    assert.equal(deployed.length, full.length - 21)
+    assert.equal(deployed.length, full.length - 25)
     assert.deepEqual(
       deployed.slice(controller.MYWORK_DATABASE_MIGRATIONS.length).map(migration => migration.name),
       ['background-job', 'artifact-retention', 'review-claim', 'team-state'],
@@ -432,6 +439,30 @@ test('an already-deployed database gains the table by migration instead of being
         true,
         'and the board-projection schema of stage 5 was applied by the same upgrade',
       )
+      // Full T09 (plan 28 §D3): the same upgrade carries the four non-Git
+      // migrations, and their effects are visible in the upgraded database.
+      assert.equal(
+        after.read(reader => {
+          const attempt = reader.get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'attempt'")
+          return attempt !== undefined && String(attempt['sql']).includes('work_type')
+        }),
+        true,
+        'the durable attempt.work_type column the launched attempt carries was added by the upgrade',
+      )
+      assert.equal(
+        after.read(reader => reader.get(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'artifact_publish'`,
+        )) !== undefined,
+        true,
+        'and the artifact_publish ledger was created by the upgrade',
+      )
+      const humanDecisionSql = after.read(reader =>
+        String(reader.get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'human_decision'")?.['sql'] ?? ''))
+      assert.match(humanDecisionSql, /'work-acceptance'/, 'the human-decision gate CHECK was widened on the upgraded table')
+      const integrationSql = after.read(reader =>
+        String(reader.get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'integration_operation'")?.['sql'] ?? ''))
+      assert.match(integrationSql, /'artifact-publish'/, 'the integration ledger admits the non-Git strategies on the upgraded table')
+      assert.match(integrationSql, /base_sha\s+TEXT(?![^,]*NOT NULL)/, 'and its Git binding is nullable for a non-Git operation')
       const journal = after.migrations.filter(row => row.name === controller.INSTANCE_BINDING_SCHEMA_NAME)
       assert.equal(journal.length, 1, 'exactly one binding migration is recorded')
       assert.equal(journal[0].version, bindingVersion, 'at the number the allocator handed out, under the schema name')

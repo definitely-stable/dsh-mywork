@@ -89,20 +89,20 @@ test('the database is at the canonical version, journalled, and closed by stop()
   const allocated = app.migrations.allocated()
   assert.deepEqual(
     allocated.map(allocation => allocation.key),
-    ['background_job', 'artifact-retention', 'review_claim', 'team-state', 'instance-binding', 'attempt-worktree', 'integration-operation', 'board-projection', 'human-decision', 'memory-records', 'attempt-waiting-human', 'runtime-binding-waiting-human', 'team-declaration', 'config-layer', 'model-request', 'model-request-events', 'review-run', 'review-run-escalation', 'attempt-wait-record', 'task-stop-intent', 'integration-cancelled', 'decision-delivery', 'model-request-pricing', 'model-request-accounting', 'model-request-call'],
+    ['background_job', 'artifact-retention', 'review_claim', 'team-state', 'instance-binding', 'attempt-worktree', 'integration-operation', 'board-projection', 'human-decision', 'memory-records', 'attempt-waiting-human', 'runtime-binding-waiting-human', 'team-declaration', 'config-layer', 'model-request', 'model-request-events', 'review-run', 'review-run-escalation', 'attempt-wait-record', 'task-stop-intent', 'integration-cancelled', 'decision-delivery', 'model-request-pricing', 'model-request-accounting', 'model-request-call', 'attempt-work-type', 'work-acceptance-gate', 'artifact-publish', 'integration-work-types'],
   )
-  assert.equal(new Set(allocated.map(allocation => allocation.version)).size, 25)
+  assert.equal(new Set(allocated.map(allocation => allocation.version)).size, 29)
   assert.equal(
     store.schemaVersion,
     store.migrations.at(-1).version,
     'the schema stamp is the last canonical migration, not a separately maintained literal',
   )
   assert.deepEqual(
-    store.migrations.slice(-25).map(migration => migration.name),
-    ['background-job', 'artifact-retention', 'review-claim', 'team-state', 'instance-binding', 'attempt-worktree', 'integration-operation', 'board-projection', 'human-decision', 'memory-records', 'attempt-waiting-human', 'runtime-binding-waiting-human', 'team-declaration', 'config-layer', 'model-request', 'model-request-events', 'review-run', 'review-run-escalation', 'attempt-wait-record', 'task-stop-intent', 'integration-cancelled', 'decision-delivery', 'model-request-pricing', 'model-request-accounting', 'model-request-call'],
+    store.migrations.slice(-29).map(migration => migration.name),
+    ['background-job', 'artifact-retention', 'review-claim', 'team-state', 'instance-binding', 'attempt-worktree', 'integration-operation', 'board-projection', 'human-decision', 'memory-records', 'attempt-waiting-human', 'runtime-binding-waiting-human', 'team-declaration', 'config-layer', 'model-request', 'model-request-events', 'review-run', 'review-run-escalation', 'attempt-wait-record', 'task-stop-intent', 'integration-cancelled', 'decision-delivery', 'model-request-pricing', 'model-request-accounting', 'model-request-call', 'attempt-work-type', 'work-acceptance-gate', 'artifact-publish', 'integration-work-types'],
   )
   assert.deepEqual(
-    store.migrations.slice(-25).map(migration => migration.version),
+    store.migrations.slice(-29).map(migration => migration.version),
     allocated.map(allocation => allocation.version),
     'the allocator book and controller migration journal use the same versions',
   )

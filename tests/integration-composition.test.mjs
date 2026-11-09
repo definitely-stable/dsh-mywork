@@ -459,6 +459,25 @@ async function scenario(options = {}) {
   const gates = gatesPort(options.gates)
   const attention = attentionWriter(options.attention)
   const approval = approvalPort()
+  // Full T09: the two non-Git ports are required composition dependencies, but
+  // this suite proves the accepted Git path, so they must never be called. A throw
+  // is the strongest statement that the code path did not leak into them.
+  const acceptance = {
+    async request() {
+      throw new Error('the code composition must not request a work acceptance')
+    },
+    async read() {
+      throw new Error('the code composition must not read a work acceptance')
+    },
+  }
+  const publication = {
+    async publishDeliverable() {
+      throw new Error('the code composition must not publish a deliverable')
+    },
+    async publicationOf() {
+      throw new Error('the code composition must not read a publication')
+    },
+  }
   const composition = controller.createIntegrationComposition({
     controllerEpoch: () => 1,
     store: () => store,
@@ -476,13 +495,19 @@ async function scenario(options = {}) {
         return core.ok(Object.freeze({ present: Object.freeze(['diff', 'test-report']), acceptance: 'none' }), callMeta)
       },
     },
+    // Full T09 (plan 28 §D1/D2): the non-Git ports, required and asserted.
+    acceptance,
+    publication,
     clock,
     integrationSchemaVersion: () => version,
     checkout: CHECKOUT,
     worktrees,
     ...(options.deps ?? {}),
   })
-  return { dir, store, version, allocator, clock, git, graph, worktrees, queue, gates, attention, approval, composition }
+  return {
+    dir, store, version, allocator, clock, git, graph, worktrees, queue, gates,
+    attention, approval, acceptance, publication, composition,
+  }
 }
 
 /** Unwrap a successful result. */
@@ -925,6 +950,23 @@ test('a composition mistake fails where it was wired, not as an integration', ()
         return core.ok(Object.freeze({ present: Object.freeze(['diff', 'test-report']), acceptance: 'none' }), callMeta)
       },
     },
+    // Full T09: the two non-Git ports are required composition dependencies.
+    acceptance: {
+      async request() {
+        return core.fail(new core.MyWorkError('ADAPTER_UNAVAILABLE', 'unused in this suite'))
+      },
+      async read() {
+        return core.fail(new core.MyWorkError('ADAPTER_UNAVAILABLE', 'unused in this suite'))
+      },
+    },
+    publication: {
+      async publishDeliverable(_request, callMeta) {
+        return core.fail(new core.MyWorkError('ADAPTER_UNAVAILABLE', 'unused in this suite'), callMeta)
+      },
+      async publicationOf(_operationId, callMeta) {
+        return core.fail(new core.MyWorkError('ADAPTER_UNAVAILABLE', 'unused in this suite'), callMeta)
+      },
+    },
     clock: new adapterTesting.FakeClock(1_000),
     integrationSchemaVersion: () => undefined,
     checkout: CHECKOUT,
@@ -941,6 +983,15 @@ test('a composition mistake fails where it was wired, not as an integration', ()
   assert.throws(() => controller.createIntegrationComposition({ ...base(), approval: undefined }), TypeError)
   assert.throws(() => controller.createIntegrationComposition({ ...base(), finishCriteria: undefined }), TypeError)
   assert.throws(() => controller.createIntegrationComposition({ ...base(), finishCriteria: {} }), TypeError)
+  // Full T09 (plan 28 §D1): the two non-Git ports are required for the same reason
+  // the finish-criteria port is — a composition that cannot publish or accept must
+  // fail where it is wired, not at a `done` it cannot justify.
+  assert.throws(() => controller.createIntegrationComposition({ ...base(), acceptance: undefined }), TypeError)
+  assert.throws(() => controller.createIntegrationComposition({ ...base(), acceptance: {} }), TypeError)
+  assert.throws(() => controller.createIntegrationComposition({ ...base(), acceptance: { request: () => {} } }), TypeError)
+  assert.throws(() => controller.createIntegrationComposition({ ...base(), publication: undefined }), TypeError)
+  assert.throws(() => controller.createIntegrationComposition({ ...base(), publication: {} }), TypeError)
+  assert.throws(() => controller.createIntegrationComposition({ ...base(), publication: { publishDeliverable: () => {} } }), TypeError)
   assert.throws(() => controller.createIntegrationComposition({ ...base(), checkout: '' }), TypeError)
   assert.throws(() => controller.createIntegrationComposition({ ...base(), checkout: undefined }), TypeError)
   assert.throws(() => controller.createIntegrationComposition({ ...base(), store: undefined }), TypeError)

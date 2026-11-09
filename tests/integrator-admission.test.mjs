@@ -330,6 +330,37 @@ function finishCriteriaPort() {
   })
 }
 
+/**
+ * The work-acceptance port of the accepted code path: it must never be asked.
+ *
+ * The Git path's human gate is the integration approval; a `code` task has no
+ * separate acceptance (`humanAcceptance: 'on-integration'`), so a call here would
+ * be the non-Git path leaking into the accepted one. The fake throws instead of
+ * answering, so the integration suites stay green only if nothing reaches it.
+ */
+function unavailableAcceptance() {
+  return Object.freeze({
+    async request() {
+      throw new Error('the code path must not request a work acceptance')
+    },
+    async read() {
+      throw new Error('the code path must not read a work acceptance')
+    },
+  })
+}
+
+/** The publication port of the accepted code path: it must never be called. */
+function unavailablePublication() {
+  return Object.freeze({
+    async publishDeliverable() {
+      throw new Error('the code path must not publish a deliverable')
+    },
+    async publicationOf() {
+      throw new Error('the code path must not read a publication')
+    },
+  })
+}
+
 /** Operation identity for one call. */
 function meta(overrides = {}) {
   return core.defineOperationMeta({ operationId: 'op-1', correlationId: 'corr-1', ...overrides })
@@ -367,6 +398,8 @@ async function scenario(options = {}) {
     taskId: 'T-1',
     attemptId: 'A-1',
     workspaceId: 'W-1',
+    workType: 'code',
+    integration: 'git-merge',
     targetPath: target,
     attemptPath: attempt,
     baseSha,
@@ -412,6 +445,8 @@ async function scenario(options = {}) {
     escalation,
     approval,
     finishCriteria: finishCriteriaPort(),
+    acceptance: unavailableAcceptance(),
+    publication: unavailablePublication(),
     clock,
     integrationSchemaVersion: version,
   })

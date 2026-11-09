@@ -23,7 +23,12 @@
  * @module
  */
 
-import { GIT_LANDING_STRATEGIES, type AttemptId, type GitLandingStrategy } from '@dsh-mywork/contracts'
+import {
+  GIT_LANDING_STRATEGIES,
+  type AttemptId,
+  type GitLandingStrategy,
+  type IntegrationStrategy,
+} from '@dsh-mywork/contracts'
 import type { Migration, MigrationContext, SqlExecutor } from '@dsh-mywork/storage'
 
 import { ExecutionError } from './errors.ts'
@@ -97,11 +102,111 @@ export const INTEGRATION_STATE_CHECK = "('landing', 'landed', 'gated', 'done', '
 export const INTEGRATION_CANCELLED_STATE_CHECK =
   "('landing', 'landed', 'gated', 'cancelled', 'done', 'needs-attention')"
 
+// ---------------------------------------------------------------------------
+// Integration strategies the ledger records (full T09; plan 28 §D1)
+// ---------------------------------------------------------------------------
+
+/**
+ * The three integration strategies that record a non-Git effect instead of a
+ * Git landing (ADR028; full T09, plan 28 §D1).
+ *
+ * The fourth member of the contract's `INTEGRATION_STRATEGIES` — `git-merge` —
+ * is deliberately absent: a `git-merge` operation records its *landing* strategy
+ * (see {@link IntegrationLedgerStrategy}), because that is the value `git.land`
+ * consumes when a crash retry re-enters the landing.
+ */
+export type NonGitIntegrationStrategy = Exclude<IntegrationStrategy, 'git-merge'>
+
+/** Every non-Git integration strategy the ledger may record, in contract order. */
+export const NON_GIT_INTEGRATION_STRATEGIES: readonly NonGitIntegrationStrategy[] = Object.freeze([
+  'artifact-publish',
+  'manual-receipt',
+  'none',
+])
+
+/**
+ * Whether a value is one of the three non-Git integration strategies.
+ *
+ * The dispatch predicate is deliberately stated in one place: a ledger row is a
+ * non-Git operation exactly when its recorded strategy is one of these three,
+ * and a Git operation exactly when it is one of `GIT_LANDING_STRATEGIES`. No
+ * value belongs to both vocabularies.
+ * @param value - the value to test.
+ */
+export function isNonGitIntegrationStrategy(value: unknown): value is NonGitIntegrationStrategy {
+  return typeof value === 'string' && (NON_GIT_INTEGRATION_STRATEGIES as readonly string[]).includes(value)
+}
+
+/**
+ * Whether a value is one of the two Git landing strategies the ledger records.
+ * @param value - the value to test.
+ */
+export function isGitLandingStrategy(value: unknown): value is GitLandingStrategy {
+  return typeof value === 'string' && (GIT_LANDING_STRATEGIES as readonly string[]).includes(value)
+}
+
+/**
+ * The strategy vocabulary one ledger row carries (full T09, plan 28 §D1).
+ *
+ * A union of two closed vocabularies, not the contract's four integration
+ * strategies alone. **Stated deviation D-D1 (Lead-accepted):** a `git-merge`
+ * operation keeps recording the *landing* strategy it was admitted with
+ * (`merge-no-ff`/`rebase`) because the recorded value is what a crash retry
+ * hands back to `GitPort.land`; re-recording it as `git-merge` would change the
+ * retry behaviour the accepted code path pins. The contract's fourth strategy
+ * `git-merge` is therefore represented by its two landing strategies, and the
+ * three genuinely new values are the non-Git ones. The two vocabularies are
+ * disjoint and {@link isNonGitIntegrationStrategy} is the single dispatch
+ * predicate.
+ */
+export type IntegrationLedgerStrategy = GitLandingStrategy | NonGitIntegrationStrategy
+
+/**
+ * The `strategy` CHECK the create migration freezes.
+ *
+ * Frozen as a literal rather than derived from the contract: a fresh database
+ * must create exactly the definition earlier databases carry, the
+ * `integration-cancelled` rebuild already replaced the *state* CHECK in place,
+ * and the `integration-work-types` rebuild matches this text. Deriving it would
+ * let a later contract append silently change a numbered migration's DDL.
+ */
+export const INTEGRATION_STRATEGY_CHECK = "('merge-no-ff', 'rebase')"
+
+/**
+ * The `strategy` CHECK after the `integration-work-types` rebuild (frozen).
+ *
+ * The two Git landing strategies first — byte-identical to the create
+ * migration's order — then the three non-Git integration strategies in contract
+ * order. A row is a Git operation exactly when it carries one of the first two.
+ */
+export const INTEGRATION_WORK_TYPES_STRATEGY_CHECK =
+  "('merge-no-ff', 'rebase', 'artifact-publish', 'manual-receipt', 'none')"
+
+/**
+ * The exact fragments the `integration-work-types` rebuild replaces (frozen).
+ *
+ * The rebuild must turn the create migration's definition into the negotiated
+ * one: the strategy CHECK widened and the three Git-binding columns made
+ * nullable, because a non-Git operation has no base/head/diff to record. The
+ * fragments are frozen text beside the DDL they belong to — a stored definition
+ * that is not the one this migration was written for makes `replaceOnce` fail
+ * loudly instead of being rewritten.
+ */
+export const INTEGRATION_GIT_BINDING_REWRITES: readonly {
+  readonly from: string
+  readonly to: string
+}[] = Object.freeze([
+  Object.freeze({
+    from: `CHECK (strategy IN ${INTEGRATION_STRATEGY_CHECK})`,
+    to: `CHECK (strategy IN ${INTEGRATION_WORK_TYPES_STRATEGY_CHECK})`,
+  }),
+  Object.freeze({ from: 'base_sha           TEXT    NOT NULL', to: 'base_sha           TEXT' }),
+  Object.freeze({ from: 'approved_head_sha  TEXT    NOT NULL', to: 'approved_head_sha  TEXT' }),
+  Object.freeze({ from: 'approved_diff_hash TEXT    NOT NULL', to: 'approved_diff_hash TEXT' }),
+])
+
 /** Terminal states as a SQL list, derived from the dictionary above so the two cannot drift. */
 const TERMINAL_STATE_SQL = INTEGRATION_TERMINAL_STATES.map(state => `'${state}'`).join(', ')
-
-/** Landing strategies as a SQL list, derived from the contract so the two cannot drift. */
-const STRATEGY_SQL = GIT_LANDING_STRATEGIES.map(strategy => `'${strategy}'`).join(', ')
 
 /**
  * The ledger table.
@@ -119,7 +224,7 @@ CREATE TABLE integration_operation (
   attempt_id         TEXT    NOT NULL,
   workspace_id       TEXT    NOT NULL,
   state              TEXT    NOT NULL CHECK (state IN ${INTEGRATION_STATE_CHECK}),
-  strategy           TEXT    NOT NULL CHECK (strategy IN (${STRATEGY_SQL})),
+  strategy           TEXT    NOT NULL CHECK (strategy IN ${INTEGRATION_STRATEGY_CHECK}),
   base_sha           TEXT    NOT NULL,
   approved_head_sha  TEXT    NOT NULL,
   approved_diff_hash TEXT    NOT NULL,
@@ -178,14 +283,21 @@ export interface IntegrationOperationRecord {
   readonly workspaceId: string
   /** Where the operation is in its lifecycle. */
   readonly state: IntegrationState
-  /** How the approved result was brought into the target branch. */
-  readonly strategy: GitLandingStrategy
-  /** Revision the attempt started from. */
-  readonly baseSha: string
-  /** Head SHA the approval was bound to. */
-  readonly approvedHeadSha: string
-  /** Diff hash the approval was bound to. */
-  readonly approvedDiffHash: string
+  /**
+   * How the operation's approved result reaches the workspace.
+   *
+   * A Git landing strategy (`merge-no-ff`/`rebase`) for a `git-merge` operation;
+   * one of the three non-Git integration strategies for the other paths. See
+   * {@link IntegrationLedgerStrategy} for why the union is not the contract's
+   * four strategy names.
+   */
+  readonly strategy: IntegrationLedgerStrategy
+  /** Revision the attempt started from; `null` for a non-Git operation (nothing lands). */
+  readonly baseSha: string | null
+  /** Head SHA the approval was bound to; `null` for a non-Git operation. */
+  readonly approvedHeadSha: string | null
+  /** Diff hash the approval was bound to; `null` for a non-Git operation. */
+  readonly approvedDiffHash: string | null
   /** Head after the integrator's commit; `null` before the landing. */
   readonly landedHeadSha: string | null
   /** Commit the integrator created, carrying the `Refs: mw-<hash>` trailer. */
@@ -206,6 +318,40 @@ export interface IntegrationOperationRecord {
   readonly createdAt: number
   /** Clock reading of the last write. */
   readonly updatedAt: number
+}
+
+/**
+ * A ledger row whose Git binding is present: the shape the Git path may drive.
+ *
+ * The columns are nullable in the table because a non-Git operation records no
+ * base, head, or diff. The Git path cannot work with a row that lost them, so it
+ * narrows through {@link gitBoundIntegrationOperation} instead of asserting the
+ * values: a row whose recorded strategy is a Git landing strategy but whose
+ * binding is absent is a corrupt row, and the integrator refuses it as a
+ * conflict rather than reading `null` as a SHA.
+ */
+export type GitBoundIntegrationOperationRecord = IntegrationOperationRecord & {
+  readonly strategy: GitLandingStrategy
+  readonly baseSha: string
+  readonly approvedHeadSha: string
+  readonly approvedDiffHash: string
+}
+
+/**
+ * Narrow a ledger row to {@link GitBoundIntegrationOperationRecord}.
+ * @param record - the row to narrow; `undefined` passes through.
+ * @returns the row when it carries a Git landing strategy and all three binding
+ *   columns, otherwise `undefined`.
+ */
+export function gitBoundIntegrationOperation(
+  record: IntegrationOperationRecord | undefined,
+): GitBoundIntegrationOperationRecord | undefined {
+  if (record === undefined) return undefined
+  if (!isGitLandingStrategy(record.strategy)) return undefined
+  if (record.baseSha === null || record.approvedHeadSha === null || record.approvedDiffHash === null) {
+    return undefined
+  }
+  return record as GitBoundIntegrationOperationRecord
 }
 
 /** Fields a caller may change after the row exists; the rest are immutable identity. */
@@ -238,9 +384,9 @@ interface IntegrationRow {
   readonly workspace_id: string
   readonly state: string
   readonly strategy: string
-  readonly base_sha: string
-  readonly approved_head_sha: string
-  readonly approved_diff_hash: string
+  readonly base_sha: string | null
+  readonly approved_head_sha: string | null
+  readonly approved_diff_hash: string | null
   readonly landed_head_sha: string | null
   readonly commit_sha: string | null
   readonly graph_revision: number | null
@@ -261,10 +407,10 @@ function toRecord(row: IntegrationRow): IntegrationOperationRecord {
     attemptId: String(row.attempt_id),
     workspaceId: String(row.workspace_id),
     state: String(row.state) as IntegrationState,
-    strategy: String(row.strategy) as GitLandingStrategy,
-    baseSha: String(row.base_sha),
-    approvedHeadSha: String(row.approved_head_sha),
-    approvedDiffHash: String(row.approved_diff_hash),
+    strategy: String(row.strategy) as IntegrationLedgerStrategy,
+    baseSha: row.base_sha === null ? null : String(row.base_sha),
+    approvedHeadSha: row.approved_head_sha === null ? null : String(row.approved_head_sha),
+    approvedDiffHash: row.approved_diff_hash === null ? null : String(row.approved_diff_hash),
     landedHeadSha: row.landed_head_sha === null ? null : String(row.landed_head_sha),
     commitSha: row.commit_sha === null ? null : String(row.commit_sha),
     graphRevision: row.graph_revision === null ? null : Number(row.graph_revision),

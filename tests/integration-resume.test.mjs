@@ -545,6 +545,37 @@ test('a missing Git or worktree seam refuses before the graph moves', async () =
   await assertGraphStill(noWorktrees.graph, 'needs-attention', 7)
 })
 
+test('a non-Git settled operation is refused as an unsupported recovery, writing nothing', async () => {
+  // Full T09/D-review F4(a): the recovery journal is Git-shaped, so the authority
+  // must answer the typed capability refusal for a non-Git ledger row — before the
+  // journal, the fresh approval, or the task transition. Without this test the branch
+  // could be deleted and the suite would stay green.
+  const h = await harness({
+    taskState: 'needs-attention',
+    seedRow: {
+      state: 'needs-attention',
+      strategy: 'artifact-publish',
+      baseSha: null,
+      approvedHeadSha: null,
+      approvedDiffHash: null,
+      landedHeadSha: null,
+      commitSha: null,
+      decisionMarker: null,
+    },
+  })
+  const result = await h.surface.resumeIntegration(resumeCommand())
+  assert.equal(result.ok, false)
+  assert.equal(result.error.code, 'CAPABILITY_UNSUPPORTED')
+  assert.equal(result.error.details.reason, 'non-git-recovery-unsupported')
+  assert.equal(result.error.details.strategy, 'artifact-publish')
+  // Nothing was read from Git, no fresh approval was filed, no recovery row exists.
+  assert.deepEqual(h.git.calls, [], 'the Git-shaped journal was never read')
+  assert.deepEqual(h.approval.calls, [], 'no fresh approval was filed')
+  assert.equal(readRow(h.store, RESUME_OPERATION), undefined, 'no recovery row was written')
+  assert.equal(ledgerCount(h.store), 1, 'the settled row is untouched')
+  await assertGraphStill(h.graph, 'needs-attention', 7)
+})
+
 test('the command rejects a malformed shape without touching a port', async () => {
   const h = await harness({})
   const malformed = [
@@ -663,6 +694,24 @@ test('the composed integration surface re-enters a settled operation (deployment
     finishCriteria: {
       async factsFor(_taskId, _attemptId, callMeta) {
         return core.ok(Object.freeze({ present: Object.freeze(['diff', 'test-report']), acceptance: 'none' }), callMeta)
+      },
+    },
+    // Full T09: the two non-Git ports are required composition dependencies; this
+    // recovery scenario is the accepted Git path, so they must never be called.
+    acceptance: {
+      async request() {
+        throw new Error('the Git resume path must not request a work acceptance')
+      },
+      async read() {
+        throw new Error('the Git resume path must not read a work acceptance')
+      },
+    },
+    publication: {
+      async publishDeliverable() {
+        throw new Error('the Git resume path must not publish a deliverable')
+      },
+      async publicationOf() {
+        throw new Error('the Git resume path must not read a publication')
       },
     },
     clock,

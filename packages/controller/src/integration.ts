@@ -54,13 +54,16 @@
 import {
   MYWORK_ERROR_CODES,
   REVIEW_TERMINAL_STATES,
+  resolveWorkTypePlan,
   type ArtifactKind,
+  type ArtifactPublishPort,
   type AttemptGatePort,
   type AttemptGateRequest,
   type AttemptId,
   type AttemptRecord,
   type ClockPort,
   type EpochMs,
+  type FinishAcceptanceState,
   type FinishCriteriaFacts,
   type FinishCriteriaPort,
   type GateRunResult,
@@ -69,6 +72,7 @@ import {
   type GitLandOutcome,
   type GitLandRequest,
   type GitPort,
+  type IntegrationStrategy,
   type MyWorkErrorCode,
   type MyWorkErrorShape,
   type NeedsAttentionReason,
@@ -81,9 +85,17 @@ import {
   type TaskGraphPort,
   type TaskId,
   type TaskState,
+  type WorkAcceptancePort,
   type WorktreePort,
 } from '@dsh-mywork/contracts'
-import { MyWorkError, canTransitionTask, defineOperationMeta, fail, ok } from '@dsh-mywork/core'
+import {
+  MyWorkError,
+  acceptanceFromDecision,
+  canTransitionTask,
+  defineOperationMeta,
+  fail,
+  ok,
+} from '@dsh-mywork/core'
 import {
   createIntegrator,
   isIntegrationTerminal,
@@ -112,6 +124,8 @@ import {
 } from '@dsh-mywork/execution'
 import type { MyWorkStore } from '@dsh-mywork/storage'
 
+import type { HumanDecisionStore } from './human-decision-store.ts'
+import { WORK_ACCEPTANCE_GATE } from './work-acceptance.ts'
 /**
  * The §16.2 event the finalization of a task produces.
  *
@@ -234,6 +248,24 @@ export interface IntegrationCompositionDeps {
    * composes a fake that states the facts it wants.
    */
   readonly finishCriteria: FinishCriteriaPort
+  /**
+   * Where a non-Git plan's separate human acceptance is asked for and read (full
+   * T09, plan 28 §D1/D2).
+   *
+   * Required, like {@link finishCriteria}: every non-Git plan in this build needs
+   * an answered acceptance before `done`, so a composition that forgot the port
+   * must fail where it is wired rather than integrate work nobody can accept.
+   */
+  readonly acceptance: WorkAcceptancePort
+  /**
+   * Where a non-Git plan publishes its approved deliverable (full T09, plan 28
+   * §D1).
+   *
+   * Required, like {@link acceptance}: a non-Git integration's durable effect is
+   * the immutable publication, so a composition that cannot record one must fail
+   * at wiring instead of reaching `done` with no publication.
+   */
+  readonly publication: ArtifactPublishPort
   /** Time source; a fake clock keeps every record deterministic in tests. */
   readonly clock: ClockPort
   /**
@@ -525,6 +557,27 @@ interface AttentionTransitionMeta extends OperationMeta {
 export interface EvidenceFinishCriteriaDeps {
   /** The open controller store the artifact rows and the integration ledger live in. */
   readonly store: () => MyWorkStore | undefined
+  /**
+   * The decision reader the acceptance projection reads through (full T09, plan
+   * 28 §D2).
+   *
+   * The newest `work-acceptance` decision of the task is projected onto the
+   * closed `FinishAcceptanceState` with `acceptanceFromDecision`, so the pure
+   * finish evaluator keeps one acceptance vocabulary. Absent keeps the pre-T09
+   * `acceptance: 'none'` projection — the documented back-compatibility state of
+   * the harnesses that composed this provider before the non-Git runtime existed;
+   * the production application always passes one.
+   */
+  readonly decisions?: (store: MyWorkStore) => HumanDecisionStore
+  /**
+   * Clock the `pending → expired` projection is anchored to.
+   *
+   * Read only together with {@link decisions}: an acceptance whose deadline has
+   * passed reports `expired` before the expiry sweep writes it, exactly as the
+   * acceptance port projects it. Absent means the pending decision is reported as
+   * `pending` (the sweep's state is then the only expiry signal).
+   */
+  readonly clock?: Pick<ClockPort, 'now'>
 }
 
 /**
@@ -619,7 +672,25 @@ export function createEvidenceFinishCriteria(deps: EvidenceFinishCriteriaDeps): 
           return latest === undefined ? undefined : (latest['gates'] as string | null)
         })
         if (recordedGatesPass(gates)) present.add('test-report')
-        return ok(Object.freeze({ present: Object.freeze([...present]), acceptance: 'none' as const }), meta)
+        // T09 (plan 28 §D2): the separate human acceptance is a fact this port now
+        // proves instead of hard-coding `none`. The newest `work-acceptance`
+        // decision of the task is projected through the one mapping the contract
+        // names; a pending decision past its deadline is `expired` before the sweep
+        // writes it, so the completion gate never depends on sweep position.
+        let acceptance: FinishAcceptanceState = 'none'
+        if (deps.decisions !== undefined) {
+          const decision = deps.decisions(store).latestDecisionOfGate(taskId, WORK_ACCEPTANCE_GATE)
+          acceptance = acceptanceFromDecision(decision?.state)
+          if (
+            acceptance === 'pending'
+            && deps.clock !== undefined
+            && decision !== undefined
+            && deps.clock.now() >= decision.deadlineAt
+          ) {
+            acceptance = 'expired'
+          }
+        }
+        return ok(Object.freeze({ present: Object.freeze([...present]), acceptance }), meta)
       } catch (error) {
         return fail(
           thrownShape(error, `reading the evidence kinds of attempt "${attemptId}"`, 'ADAPTER_UNAVAILABLE'),
@@ -677,6 +748,28 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
   if (deps.finishCriteria === null || typeof deps.finishCriteria?.factsFor !== 'function') {
     throw new TypeError(
       'dsh-mywork: an integration composition needs a finish-criteria port with factsFor()',
+    )
+  }
+  // Full T09 (plan 28 §D1): both non-Git ports are required and asserted here, for
+  // the same reason as the finish-criteria port above: a composition that cannot
+  // ask for the acceptance or record the publication must fail at wiring, never at
+  // a `done` nobody can justify.
+  if (
+    deps.acceptance === null
+    || typeof deps.acceptance?.request !== 'function'
+    || typeof deps.acceptance?.read !== 'function'
+  ) {
+    throw new TypeError(
+      'dsh-mywork: an integration composition needs a work-acceptance port with request() and read()',
+    )
+  }
+  if (
+    deps.publication === null
+    || typeof deps.publication?.publishDeliverable !== 'function'
+    || typeof deps.publication?.publicationOf !== 'function'
+  ) {
+    throw new TypeError(
+      'dsh-mywork: an integration composition needs an artifact-publication port with publishDeliverable() and publicationOf()',
     )
   }
   if (typeof deps.checkout !== 'string' || deps.checkout.trim() === '') {
@@ -743,22 +836,70 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
   })
 
   /**
+   * The integration strategy the attempt named by a command runs under, when it
+   * can be read before the call.
+   *
+   * Full T09: the seam check must know whether the call is a Git one, because a
+   * non-Git plan never reads git, the worktree registry, or the gate runner.
+   * `integrate` names the attempt; `finalize` names only the operation, so the
+   * ledger row answers which attempt it is. `undefined` (an unknown command or an
+   * unreadable ledger) is treated as the Git path by {@link missingSeam}: refusing
+   * to guess is the safe direction, and the port that reads the same state answers
+   * a non-Git call honestly.
+   */
+  function integrationPlanOf(command: unknown): IntegrationStrategy | undefined {
+    const store = deps.store()
+    if (store === undefined) return undefined
+    if (typeof command !== 'object' || command === null) return undefined
+    const input = command as {
+      readonly attemptId?: unknown
+      readonly meta?: { readonly operationId?: unknown }
+    }
+    let attemptId: string | undefined = typeof input.attemptId === 'string' && input.attemptId !== ''
+      ? input.attemptId
+      : undefined
+    if (attemptId === undefined) {
+      const operationId = typeof input.meta?.operationId === 'string' ? input.meta.operationId : undefined
+      if (operationId === undefined) return undefined
+      try {
+        attemptId = store.transaction(tx => readIntegrationOperation(tx, operationId))?.attemptId
+      } catch {
+        return undefined
+      }
+    }
+    if (attemptId === undefined) return undefined
+    try {
+      const attempt = attemptOf(store, attemptId as AttemptId)
+      return attempt === undefined ? undefined : resolveWorkTypePlan(attempt.workType ?? undefined).integration
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
    * The first seam this deployment did not compose, in the order the integrator
    * reads them.
    *
-   * Checked before a call rather than discovered inside one: the integrator lands
-   * the approved revision *before* it asks for the gates, so a deployment with no
-   * gate port would otherwise write a commit into the checkout and only then find
-   * out it cannot finish the operation. A missing seam is a fact about the
-   * deployment, and the honest answer is to touch nothing.
+   * Checked before a call rather than discovered inside one: the Git path lands the
+   * approved revision *before* it asks for the gates, so a deployment with no gate
+   * port would otherwise write a commit into the checkout and only then find out it
+   * cannot finish the operation. A missing seam is a fact about the deployment, and
+   * the honest answer is to touch nothing.
+   *
+   * Plan-aware since full T09 (plan 28 §D1): a non-Git call makes no Git call and
+   * runs no gates, so it requires only the store, the ledger version, and the queue
+   * (the review read); the Git plan additionally requires git, the worktree
+   * registry, and the gate runner.
    */
-  function missingSeam(): string | undefined {
+  function missingSeam(plan: IntegrationStrategy | undefined): string | undefined {
     if (deps.store() === undefined) return 'store'
     if (deps.integrationSchemaVersion() === undefined) return 'integration-schema-version'
     if (deps.queue() === undefined) return 'review-queue'
-    if (deps.git() === undefined) return 'git'
-    if (deps.worktrees === undefined) return 'worktrees'
-    if (deps.gates() === undefined) return 'gates'
+    if (plan === undefined || plan === 'git-merge') {
+      if (deps.git() === undefined) return 'git'
+      if (deps.worktrees === undefined) return 'worktrees'
+      if (deps.gates() === undefined) return 'gates'
+    }
     return undefined
   }
 
@@ -904,10 +1045,6 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
     async read(attemptId: AttemptId, meta: OperationMeta, options?: GitCallOptions): Promise<Result<IntegrationSubject>> {
       const store = deps.store()
       if (store === undefined) return seam('store', meta)
-      const queue = deps.queue()
-      if (queue === undefined) return seam('review-queue', meta)
-      const worktrees = deps.worktrees
-      if (worktrees === undefined) return seam('worktrees', meta)
 
       let attempt: AttemptRecord | undefined
       try {
@@ -920,6 +1057,28 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
           attemptId,
         }, meta)
       }
+
+      // Full T09 (plan 28 §D1/D2): the durable plan recorded on the attempt decides
+      // the shape of the subject. A non-Git plan has no worktree, no review claim's
+      // head/diff to project, and no target head to compare — returning a Git-shaped
+      // subject (or reading the checkout) would be exactly the silent Git path this
+      // slice exists to prevent. The review is read by `reviewOf` and enforced by
+      // the integrator's admission; nothing here fakes a checkout.
+      const plan = resolveWorkTypePlan(attempt.workType ?? undefined)
+      if (plan.integration !== 'git-merge') {
+        return ok(Object.freeze({
+          taskId: attempt.taskId,
+          attemptId,
+          workspaceId: attempt.workspaceId,
+          workType: attempt.workType ?? null,
+          integration: plan.integration,
+        }), meta)
+      }
+
+      const queue = deps.queue()
+      if (queue === undefined) return seam('review-queue', meta)
+      const worktrees = deps.worktrees
+      if (worktrees === undefined) return seam('worktrees', meta)
 
       const registration = await worktrees.resolve(attemptId, meta, options)
       if (!registration.ok) return fail(registration.error, meta)
@@ -960,6 +1119,8 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
         taskId: attempt.taskId,
         attemptId,
         workspaceId: attempt.workspaceId,
+        workType: attempt.workType ?? null,
+        integration: 'git-merge',
         targetPath: checkout,
         attemptPath: registration.value.path,
         baseSha: registration.value.baseSha,
@@ -1215,6 +1376,8 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
         escalation: escalationPort,
         approval: deps.approval,
         finishCriteria: deps.finishCriteria,
+        acceptance: deps.acceptance,
+        publication: deps.publication,
         clock,
         integrationSchemaVersion: version,
       })
@@ -1258,7 +1421,7 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
     // so a call this deployment cannot perform touches neither the repository nor
     // the graph. A seam that disappears *between* two calls is still answered by
     // the port that reads it, in the same vocabulary.
-    const missing = missingSeam()
+    const missing = missingSeam(integrationPlanOf(command))
     if (missing !== undefined) {
       const shape = seamShape(missing)
       record({ at, operationId, outcome: 'deferred', code: shape.code, reason: shape.message })
@@ -1303,16 +1466,25 @@ export function createIntegrationComposition(deps: IntegrationCompositionDeps): 
       const state = result.value.state
       const approval = result.value.approval
       const waitingFor = approval !== null && approval.state === 'pending' ? approval : undefined
+      // Full T09 (plan 28 §D1): a non-Git operation's wait is its separate work
+      // acceptance, not the release approval. Both are successful non-terminal
+      // waits, so both are reported as `waiting` — only the reason names which one
+      // the deployment is waiting on.
+      const acceptanceWait = result.value.acceptance
+      const waitingForAcceptance =
+        acceptanceWait !== undefined && acceptanceWait.state === 'pending' ? acceptanceWait : undefined
       record({
         at,
         operationId,
         taskId: result.value.taskId,
         attemptId: result.value.attemptId,
-        outcome: waitingFor === undefined ? outcome : 'waiting',
+        outcome: waitingFor === undefined && waitingForAcceptance === undefined ? outcome : 'waiting',
         state,
-        reason: waitingFor === undefined
-          ? `task "${result.value.taskId}" is "${state}"`
-          : `waiting for approval "${waitingFor.decisionId}"`,
+        reason: waitingFor !== undefined
+          ? `waiting for approval "${waitingFor.decisionId}"`
+          : waitingForAcceptance !== undefined
+            ? `waiting for work acceptance${waitingForAcceptance.decisionId === undefined ? '' : ` "${waitingForAcceptance.decisionId}"`}`
+            : `task "${result.value.taskId}" is "${state}"`,
         ...(approval === null ? {} : { approval }),
         ...(state === 'done' && !replayed ? { event: INTEGRATION_EVENT_BY_STATE.finalized } : {}),
       })

@@ -617,10 +617,20 @@ export {
   INTEGRATION_CANCEL_SCHEMA_NAME,
   createIntegrationCancelledMigration,
 } from './integration-cancel-schema.ts'
+/**
+ * The rebuild migration that admits the non-Git integration strategies and the
+ * nullable Git binding (full T09, plan 28 §D1/D3).
+ */
+export {
+  INTEGRATION_WORK_TYPES_ALLOCATION_KEY,
+  INTEGRATION_WORK_TYPES_SCHEMA_NAME,
+  createIntegrationWorkTypesMigration,
+} from './integration-strategies-schema.ts'
 /** The stop-and-cancel engine and its restart recovery pass (`T08-B`). */
 export {
   ABORT_OBSERVATION_REASON,
   INTEGRATION_CANCEL_MANIFEST_PREFIX,
+  NON_GIT_BARRIER_REASON,
   RECONCILIATION_DIVERGENCE_REASON,
   STOP_ESCALATION_REASON,
   TASK_STOP_CORRELATION_ID,
@@ -893,6 +903,61 @@ export {
   type HumanDecisionCommandsOptions,
   type HumanDecisionInbox,
 } from './human-decision-commands.ts'
+/**
+ * The rebuild migration that admits the `work-acceptance` gate (full T09, plan
+ * 28 §C1).
+ */
+export {
+  HUMAN_GATE_ACCEPTANCE_CHECK,
+  WORK_ACCEPTANCE_GATE_ALLOCATION_KEY,
+  WORK_ACCEPTANCE_GATE_SCHEMA_NAME,
+  createWorkAcceptanceGateMigration,
+} from './work-acceptance-gate-schema.ts'
+/**
+ * The production carrier of a non-Git work type's separate human acceptance
+ * (full T09, plan 28 §C2).
+ */
+export {
+  DEFAULT_WORK_ACCEPTANCE_DEADLINE_MS,
+  WORK_ACCEPTANCE_CHOICES,
+  WORK_ACCEPTANCE_DECISION_PREFIX,
+  WORK_ACCEPTANCE_GATE,
+  WORK_ACCEPTANCE_OPERATION_PREFIX,
+  createWorkAcceptance,
+  workAcceptanceDecisionId,
+  workAcceptanceOperationId,
+  type WorkAcceptanceDecisionStore,
+  type WorkAcceptanceDeps,
+} from './work-acceptance.ts'
+/**
+ * The additive `artifact_publish` ledger and the publish runtime: operator-attested
+ * evidence publishes and the non-Git integrator's deliverable publication (full
+ * T09, plan 28 §A2/§C3).
+ */
+export {
+  ARTIFACT_PUBLISH_ACTOR_CHECK,
+  ARTIFACT_PUBLISH_ACTOR_KINDS,
+  ARTIFACT_PUBLISH_ALLOCATION_KEY,
+  ARTIFACT_PUBLISH_KINDS,
+  ARTIFACT_PUBLISH_KIND_CHECK,
+  ARTIFACT_PUBLISH_SCHEMA_NAME,
+  ARTIFACT_PUBLISH_TABLE,
+  createArtifactPublishMigration,
+} from './artifact-publish-schema.ts'
+export {
+  ARTIFACT_PUBLISHED_AUDIT_TYPE,
+  ARTIFACT_PUBLISH_ID_MAX_LENGTH,
+  ARTIFACT_PUBLISH_ID_PREFIX,
+  artifactPublishId,
+  createArtifactPublication,
+  createEvidencePublisher,
+  publicationAuditId,
+  publishArtifactId,
+  type ArtifactPublicationDeps,
+  type EvidencePublisher,
+  type EvidencePublisherDeps,
+  type PublicationRuntimeDeps,
+} from './publish.ts'
 /** The waiting-human lifecycle the safety tick drives (`T08-C`). */
 export {
   HUMAN_GATE_DEADLINE_REASON,

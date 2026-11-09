@@ -989,6 +989,24 @@ function integratorOver(app, pieces, queue) {
         return core.ok(Object.freeze({ present: Object.freeze(['diff', 'test-report']), acceptance: 'none' }), callMeta)
       },
     },
+    // Full T09: the two non-Git ports are required composition dependencies. This
+    // suite drives the accepted Git path, so a call into either is a defect.
+    acceptance: {
+      async request() {
+        throw new Error('the Git integration path must not request a work acceptance')
+      },
+      async read() {
+        throw new Error('the Git integration path must not read a work acceptance')
+      },
+    },
+    publication: {
+      async publishDeliverable() {
+        throw new Error('the Git integration path must not publish a deliverable')
+      },
+      async publicationOf() {
+        throw new Error('the Git integration path must not read a publication')
+      },
+    },
     clock: pieces.clock,
     integrationSchemaVersion: () => allocationOf(app, INTEGRATION_ALLOCATION_KEY).version,
     checkout: pieces.checkout,
