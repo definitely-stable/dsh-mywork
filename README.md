@@ -21,7 +21,19 @@ workspace-day ledger), code-милстоун T09 (шесть work types ADR028 �
 `done` требует проверенных FinishCriteria, исполняется только `code`) и T10
 (батчевые facts карточки, живые session links, детали единственного инспектора и
 bounded evidence route). [Отчёт кампании, ревью и gate](.work/plan-v0.3/evidence/stage5-tails-2026-11-06/REPORT.md).
-Полный T09 и остаток T05-C остаются открытыми.
+
+Полный T09 от 2026-11-09 (план 28): все шесть work types исполняются, пять
+non-Git типов интегрируются без Git-commit/merge — artifact-publish для
+research/analysis/document, manual-receipt для manual, none для non-git-ops; для
+них работает immutable/versioned `artifact_publish` ledger с CAS/replay,
+publish/manual-receipt runtime и обязательный `work-acceptance` HumanDecision
+(новая CHECK-миграция), а durable work-type plan и `resumeWaiting`-проверка не
+дают молча исполнить сменившийся тип. Six-type headless E2E с реальными
+artifacts и human receipt зелёный. [Отчёт кампании, ревью и gate](.work/plan-v0.3/evidence/t09-full-2026-11-08/REPORT.md).
+Открытыми остаются ADR028:403 no-worktree исполнение `non-git-ops`, non-diff
+review path, verification-name evaluator, expiry re-request acceptance,
+HTTP/CLI-публикация (T17) и GUI published evidence; остаток T05-C и остальные
+задачи Stage 5 ведутся по плану продолжения.
 
 Ревью перед этапом 5 от 2026-10-15: [.work/plan-v0.3/evidence/pre-stage5-review-2026-10-15.md](.work/plan-v0.3/evidence/pre-stage5-review-2026-10-15.md).
 Там зафиксированы исправления, регрессионные проверки и оставшиеся границы
