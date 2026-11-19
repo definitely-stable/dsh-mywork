@@ -1,0 +1,58 @@
+✔ P-04 the CI installs the exact target CLI and no other DSH pin (5.7069ms)
+✔ P-04 a CI step checks the installed CLI against the single source (0.5551ms)
+✖ P-04 both DSH source-tree verify gates have CI steps (1.0653ms)
+✔ P-04 a commented-out call is not an executed run body (V-M0 MAJOR regression) (0.3544ms)
+✔ P-04 the Node-22 refusal negative control is alive and still refuses (0.8715ms)
+✔ P-04 every acceptance job runs the pinned Node patch (0.2464ms)
+✔ P-04 the workflow still has the split gates and valid basic structure (0.4197ms)
+✔ P-03 each DSH verify gate has a root npm script that invokes it (1.3487ms)
+✖ P-03 CI executes each DSH verify gate in a run step, not a comment (0.8663ms)
+✔ P-03 a commented-out gate call does not count as executed (V-M0 MAJOR regression) (0.8054ms)
+✔ P-03 the gates derive from scripts/dsh-target.mjs instead of copying the target (2.0095ms)
+✔ P-03/F-05 verify-profile refuses the 0.2.2 silent-skip classes (1.5447ms)
+ℹ tests 12
+ℹ suites 0
+ℹ pass 10
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 215.8535
+
+✖ failing tests:
+
+test at tests\ci-pins.test.mjs:142:1
+✖ P-04 both DSH source-tree verify gates have CI steps (1.0653ms)
+  AssertionError [ERR_ASSERTION]: CI has no step invoking scripts/verify-dsh-build.mjs (E-02: an unwired gate is a deleted gate)
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/ci-pins.test.mjs:145:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\dsh-gates-wiring.test.mjs:115:1
+✖ P-03 CI executes each DSH verify gate in a run step, not a comment (0.8663ms)
+  AssertionError [ERR_ASSERTION]: CI has no run step invoking `node scripts/verify-dsh-build.mjs`: E-02 counts that gate as deleted
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/dsh-gates-wiring.test.mjs:122:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }

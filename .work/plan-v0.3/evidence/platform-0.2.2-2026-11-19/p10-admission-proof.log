@@ -1,0 +1,7 @@
+import-url = file:///C:/Reposit/deepseek-harness/dsh-0.2.2-rc.5/packages/boot/app-boot/src/plugin-compatibility.ts
+module-sha256 = 3aaddccc788734dbcea920f078ae7f8209f57b3330e8431d2f4a5936cf65558f
+getDshRuntimeVersion() = 0.2.2-rc.5
+on 0.2.2-rc.5 = accepted
+on 0.2.1-rc.5 = {"engines.dsh":"^0.2.2-rc.5"}
+on 0.2.3     = accepted (policy, not evidence)
+PROOF PASS: real admission module import verified

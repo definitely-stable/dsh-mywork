@@ -61,3 +61,24 @@ Backups: `.tmp/m0-mutations/`; pre-mutation SHA256: controller `E04E6860…`, ro
 ## 6. Статус
 
 **M0 `READY_FOR_REVIEW`.** Все exit-критерии M0 закрыты с мутационными доказательствами; открытые границы перечислены честно. Дальше: независимое ревью V-M0 (fresh, read-only) → M1-срезы (P-10/P-11/P-12/P-13/P-14) → P-15 полный гейт → V-M1.
+
+## 7. V-M0 независимая верификация — disposition (append-only, 2026-11-19 ~23:45)
+
+**Вердикт V-M0: `PASS WITH FINDINGS`** — `verification/m0-review.md` (fresh read-only, ~26 команд, 4 мутации).
+M0-состояние воспроизведено полностью: focused 41/41, citation PASS (repo+checkout), `verify-dsh-build` PASS
+(371 artifact), `verify-dsh-compat` PASS (22 вердикта), мутации A/B/C дали ровно заявленные RED, откаты SHA-равны.
+Ниже — disposition находок (fix-очередь ведётся на task board).
+
+| Finding | Severity | Disposition |
+|---|---|---|
+| §3.1 wiring/ci-pins считают закомментированный вызов внутри `run: \|` исполняемым («comment-out» оставляет 10/10 green) | **MAJOR** | fix task-23 (фильтр `#`-строк в обоих парсерах + регрессионный тест); **должен попасть до P-15/M1 gate** |
+| §3.2 `01-MASTER-PLAN.md:125/193/292` — retired range `<0.3.0-0` без historical-маркера; citation-гейт ловит только `<0.2.0` | MINOR | fix task-24 (additive-маркеры + расширение правила `<0.3.0-0` + тест-класс) |
+| §3.3 утверждение `git grep 'единственная целевая' → пусто (весь репозиторий)` не воспроизводится post-commit; критерий M0 (README) выполнен | MINOR | fix task-24 (append-only correction в p05-p07-docs.md; точная область `-- README.md`) |
+| §3.4 base-SHA/«no commits» в evidence устарели относительно `de568f2` | NIT | принято: M0 закрыт в коммиты `838ee9e` (product) + `de568f2` (docs/evidence) 23:21; это указано здесь и в §6 |
+| §3.5 три утверждения без сохранённого лога (p01:36, p02:14, p04:57) | NIT | fix task-24 (append-only «single-run, log not preserved» / сохранение лога) |
+
+**База ревью:** V-M0 стартовал на `e990018`, перебазировался на `de568f2` после кампанийных коммитов; содержимое
+M0-файлов идентично доказательствам (SHA256 контролей совпали с `m0-focused.log`). Вердикт не выявляет дефектов
+продукта — MAJOR относится к зубам enforcement-тестов, не к текущей проводке CI.
+
+**Приёмка M0 не выдана:** статус остаётся `READY_FOR_REVIEW`; MAJOR-fix обязателен до закрытия M1-gate.

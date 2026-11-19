@@ -1,0 +1,4 @@
+CMD LIST (pinned node v24.22.1, MyWork HEAD=de568f21a3b767348c398ea9b5d22e20ea2fce25)
+node --test tests/host-contract-shape.test.mjs => exit 0
+node scripts/verify-dsh-host-contract.mjs --dsh-checkout ... => exit 0
+node --test tests/preflight.test.mjs => exit 0

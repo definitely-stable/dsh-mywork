@@ -161,3 +161,7 @@ P-02/P-03 — актуальная цель в 02-PLATFORM-DELTA-0.2.2-rc.5.md)_
   не влияют на поведение; lock от меня не менялся).
 - Гейт `--dsh-checkout` прогнан на checkout, который готовит P-09; если runtime-checkout ещё меняет дерево,
   повторный прогон после его завершения — часть P-15/P-34.
+
+## 9. V-M0 corrections (append-only)
+
+- **MINOR §3.3 (коррекция grep-claim, исходное утверждение §3/§10 не удаляется).** Утверждение «`git grep 'единственная целевая'` → пусто (весь репозиторий)» было верно только на момент среза: campaign-файлы тогда были untracked, а `git grep` видит лишь tracked. На HEAD `de568f21a3b767348c398ea9b5d22e20ea2fce25` (после M0-коммитов) repo-wide grep находит: `29-…-ALIGNMENT.md:281` (текст требования P-06 в кавычках), `tests/dsh-target.test.mjs:81` (негативная assert-строка README) и evidence-файлы. Фактический критерий M0 — **README-специфичный**: `git grep -n 'единственная целевая' -- README.md` → **exit 1 (пусто)**, `node --test tests/dsh-target.test.mjs` → **exit 0** (4/4 pass, README-assert зелёный). Проверка выполнена 2026-11-19 в задаче task-24 (V-M0 delta).

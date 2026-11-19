@@ -1,0 +1,325 @@
+# P-17 PREP evidence logs — campaign 29, board task-22 (m0-target)
+# repo HEAD de568f21a3b767348c398ea9b5d22e20ea2fce25, branch stage5/board-surface
+# staging root: C:\DSH-Backups\migration-20261119-rc5 (new isolated dir; live profile read-only)
+# js-yaml 4.3.2 from the target checkout node_modules (no repo dependency added)
+
+
+====================================================================================================
+## TRANSFORM — staging profile built from the live copy (package.json + cordis.patch.yml), all internal checks
+## source: .tmp/p17prep/transform.log
+====================================================================================================
+{
+  "stagingRoot": "C:/DSH-Backups/migration-20261119-rc5",
+  "stagingProfile": "C:/DSH-Backups/migration-20261119-rc5/home/profiles/web",
+  "backup": "C:/DSH-Backups/migration-20261119-rc5/backup-live-home",
+  "patchEntries": {
+    "before": 28,
+    "after": 18,
+    "removed": 10,
+    "kept": 18
+  },
+  "removedLines": 53,
+  "keptLines": 111,
+  "changedLines": 1,
+  "dependencies": 14,
+  "bundles": 12,
+  "backupHashes": {
+    "package.json": "28B78302C95E6B593CB77365F730A2F7ABC83A84E3488DA0CA0114039DF0FBEF",
+    "cordis.patch.yml": "10EC336D9DDC0C41A6908D23717978F5995C1A80B51D7954CF670BB3183BE4D2",
+    "cordis.yml": "C300DCF2EBC5F02062D6591268D29D3DB6FE45E0CB138F5467276FE2BA06076E",
+    "pnpm-lock.yaml": "6D2F75A5672085003D3C199A2FFC4C1523FA36686DF4C575CCA26BBED2639713",
+    "pnpm-workspace.yaml": "8B9122A85314EE7749B4EF8D099A5B52B4809A5BF44042EB79CC21421E79917C"
+  },
+  "stagingHashes": {
+    "package.json": "F9334D0F88362A1E515E6110DAB12A1277A9E7E0B364D0CD9F0900B0B1CE350E",
+    "cordis.patch.yml": "4259AFB0C4EAD1A54A08DB16B820E3C31881205E04BA7BE38CE741AC43294AFB",
+    "cordis.yml": "C300DCF2EBC5F02062D6591268D29D3DB6FE45E0CB138F5467276FE2BA06076E",
+    "pnpm-lock.yaml": "6D2F75A5672085003D3C199A2FFC4C1523FA36686DF4C575CCA26BBED2639713",
+    "pnpm-workspace.yaml": "8B9122A85314EE7749B4EF8D099A5B52B4809A5BF44042EB79CC21421E79917C"
+  },
+  "failures": []
+}
+TRANSFORM_EXIT=0
+
+
+====================================================================================================
+## VALIDATE — independent JSON/YAML/bundle/hash validation, exit 0
+## source: .tmp/p17prep/validate.log
+====================================================================================================
+{
+  "ok": true,
+  "yamlParse": "ok (array of 18 entries)",
+  "jsonParse": "ok",
+  "keptIds": [
+    "opencode-go-session-header",
+    "llm-pi-ai",
+    "agent-default-model",
+    "auto-continue",
+    "ui-settings-general",
+    "ui-theme",
+    "agent-preset-registry",
+    "dsh-context",
+    "webserver",
+    "locale",
+    "ui-chat",
+    "web",
+    "modsearch",
+    "subagents-service",
+    "subagent-provider-antigravity",
+    "tool-subagent-antigravity",
+    "subagent-provider-antigravity-claude",
+    "tool-subagent-antigravity-claude"
+  ],
+  "webserver": {
+    "host": "192.168.31.246",
+    "port": 3080,
+    "compression": "gzip",
+    "compressionLevel": 1,
+    "compressionThresholdBytes": 1024
+  },
+  "bundles": [
+    "@deepseek-ai/dsh-base",
+    "@deepseek-ai/dsh-web-app",
+    "dsh-context",
+    "dsh-client-auto-continue",
+    "dshmarket",
+    "dsh-opencode-session",
+    "dsh-opencode-go-usage",
+    "@deepseek-ai/dsh-experimental-auto-review",
+    "dsh-rus",
+    "@dsh-mywork/controller",
+    "@dsh-mywork/web",
+    "@liustack/modsearch"
+  ],
+  "dependencies": 14,
+  "stagingHashes": {
+    "package.json": "F9334D0F88362A1E515E6110DAB12A1277A9E7E0B364D0CD9F0900B0B1CE350E",
+    "cordis.patch.yml": "4259AFB0C4EAD1A54A08DB16B820E3C31881205E04BA7BE38CE741AC43294AFB",
+    "cordis.yml": "C300DCF2EBC5F02062D6591268D29D3DB6FE45E0CB138F5467276FE2BA06076E",
+    "pnpm-lock.yaml": "6D2F75A5672085003D3C199A2FFC4C1523FA36686DF4C575CCA26BBED2639713",
+    "pnpm-workspace.yaml": "8B9122A85314EE7749B4EF8D099A5B52B4809A5BF44042EB79CC21421E79917C"
+  },
+  "backupHashes": {
+    "package.json": "28B78302C95E6B593CB77365F730A2F7ABC83A84E3488DA0CA0114039DF0FBEF",
+    "cordis.patch.yml": "10EC336D9DDC0C41A6908D23717978F5995C1A80B51D7954CF670BB3183BE4D2",
+    "cordis.yml": "C300DCF2EBC5F02062D6591268D29D3DB6FE45E0CB138F5467276FE2BA06076E",
+    "pnpm-lock.yaml": "6D2F75A5672085003D3C199A2FFC4C1523FA36686DF4C575CCA26BBED2639713",
+    "pnpm-workspace.yaml": "8B9122A85314EE7749B4EF8D099A5B52B4809A5BF44042EB79CC21421E79917C"
+  },
+  "failures": []
+}
+VALIDATE_EXIT=0
+
+
+====================================================================================================
+## CLEANUP — staging pnpm-workspace.yaml exclude entries for removed plugins, registry/summary hashes refreshed
+## source: .tmp/p17prep/cleanup.log
+====================================================================================================
+{
+  "ok": true,
+  "workspace": {
+    "packages": [
+      "."
+    ],
+    "nodeLinker": "hoisted",
+    "autoInstallPeers": false,
+    "minimumReleaseAgeExclude": [
+      "dsh-context@0.53.3 || 0.56.2 || 0.57.0 || 0.62.2",
+      "misakanet@2.35.0 || 2.40.0",
+      "dshmarket@1.66.1 || 1.66.8",
+      "@nonamelego/dsh-catppuccin@0.5.7 || 0.5.9",
+      "dsh-client-auto-continue@0.11.9 || 0.12.1",
+      "dsh-context@0.62.3"
+    ],
+    "allowBuilds": {
+      "cloudflared": true,
+      "cpu-features": true,
+      "node-pty": true,
+      "ssh2": true
+    },
+    "patchedDependencies": {
+      "dsh-opencode-go-usage@0.4.0": "patches/dsh-opencode-go-usage@0.4.0.patch"
+    },
+    "permissions": {
+      "@liustack/modsearch": {
+        "skills": true
+      },
+      "misakanet": {
+        "skills": true
+      }
+    }
+  },
+  "stagingHashes": {
+    "package.json": "F9334D0F88362A1E515E6110DAB12A1277A9E7E0B364D0CD9F0900B0B1CE350E",
+    "cordis.patch.yml": "4259AFB0C4EAD1A54A08DB16B820E3C31881205E04BA7BE38CE741AC43294AFB",
+    "cordis.yml": "C300DCF2EBC5F02062D6591268D29D3DB6FE45E0CB138F5467276FE2BA06076E",
+    "pnpm-lock.yaml": "6D2F75A5672085003D3C199A2FFC4C1523FA36686DF4C575CCA26BBED2639713",
+    "pnpm-workspace.yaml": "AD826A4C386C9D034C88CD9106D647C90765E231B09169E938F2790A4BF9C651"
+  }
+}
+CLEANUP_EXIT=0
+
+
+====================================================================================================
+## VALIDATE (after cleanup) — independent validation, exit 0
+## source: .tmp/p17prep/validate2.log
+====================================================================================================
+{
+  "ok": true,
+  "yamlParse": "ok (array of 18 entries)",
+  "jsonParse": "ok",
+  "keptIds": [
+    "opencode-go-session-header",
+    "llm-pi-ai",
+    "agent-default-model",
+    "auto-continue",
+    "ui-settings-general",
+    "ui-theme",
+    "agent-preset-registry",
+    "dsh-context",
+    "webserver",
+    "locale",
+    "ui-chat",
+    "web",
+    "modsearch",
+    "subagents-service",
+    "subagent-provider-antigravity",
+    "tool-subagent-antigravity",
+    "subagent-provider-antigravity-claude",
+    "tool-subagent-antigravity-claude"
+  ],
+  "webserver": {
+    "host": "192.168.31.246",
+    "port": 3080,
+    "compression": "gzip",
+    "compressionLevel": 1,
+    "compressionThresholdBytes": 1024
+  },
+  "bundles": [
+    "@deepseek-ai/dsh-base",
+    "@deepseek-ai/dsh-web-app",
+    "dsh-context",
+    "dsh-client-auto-continue",
+    "dshmarket",
+    "dsh-opencode-session",
+    "dsh-opencode-go-usage",
+    "@deepseek-ai/dsh-experimental-auto-review",
+    "dsh-rus",
+    "@dsh-mywork/controller",
+    "@dsh-mywork/web",
+    "@liustack/modsearch"
+  ],
+  "dependencies": 14,
+  "stagingHashes": {
+    "package.json": "F9334D0F88362A1E515E6110DAB12A1277A9E7E0B364D0CD9F0900B0B1CE350E",
+    "cordis.patch.yml": "4259AFB0C4EAD1A54A08DB16B820E3C31881205E04BA7BE38CE741AC43294AFB",
+    "cordis.yml": "C300DCF2EBC5F02062D6591268D29D3DB6FE45E0CB138F5467276FE2BA06076E",
+    "pnpm-lock.yaml": "6D2F75A5672085003D3C199A2FFC4C1523FA36686DF4C575CCA26BBED2639713",
+    "pnpm-workspace.yaml": "AD826A4C386C9D034C88CD9106D647C90765E231B09169E938F2790A4BF9C651"
+  },
+  "backupHashes": {
+    "package.json": "28B78302C95E6B593CB77365F730A2F7ABC83A84E3488DA0CA0114039DF0FBEF",
+    "cordis.patch.yml": "10EC336D9DDC0C41A6908D23717978F5995C1A80B51D7954CF670BB3183BE4D2",
+    "cordis.yml": "C300DCF2EBC5F02062D6591268D29D3DB6FE45E0CB138F5467276FE2BA06076E",
+    "pnpm-lock.yaml": "6D2F75A5672085003D3C199A2FFC4C1523FA36686DF4C575CCA26BBED2639713",
+    "pnpm-workspace.yaml": "8B9122A85314EE7749B4EF8D099A5B52B4809A5BF44042EB79CC21421E79917C"
+  },
+  "failures": []
+}
+VALIDATE2_EXIT=0
+
+
+====================================================================================================
+## staging tree, backup SHA256SUMS, live-untouched check, line-map action counts
+====================================================================================================
+4349	C:\DSH-Backups\migration-20261119-rc5\migration-registry.json
+519	C:\DSH-Backups\migration-20261119-rc5\start-staging.cmd
+4284	C:\DSH-Backups\migration-20261119-rc5\backup-live-home\cordis.patch.yml
+223	C:\DSH-Backups\migration-20261119-rc5\backup-live-home\cordis.yml
+1936	C:\DSH-Backups\migration-20261119-rc5\backup-live-home\package.json
+27131	C:\DSH-Backups\migration-20261119-rc5\backup-live-home\pnpm-lock.yaml
+623	C:\DSH-Backups\migration-20261119-rc5\backup-live-home\pnpm-workspace.yaml
+411	C:\DSH-Backups\migration-20261119-rc5\backup-live-home\SHA256SUMS.txt
+3168	C:\DSH-Backups\migration-20261119-rc5\home\profiles\web\cordis.patch.yml
+223	C:\DSH-Backups\migration-20261119-rc5\home\profiles\web\cordis.yml
+1462	C:\DSH-Backups\migration-20261119-rc5\home\profiles\web\package.json
+27131	C:\DSH-Backups\migration-20261119-rc5\home\profiles\web\pnpm-lock.yaml
+582	C:\DSH-Backups\migration-20261119-rc5\home\profiles\web\pnpm-workspace.yaml
+18739	C:\DSH-Backups\migration-20261119-rc5\logs\p17-patch-line-map.json
+1353	C:\DSH-Backups\migration-20261119-rc5\logs\p17-prep-cleanup.log
+1462	C:\DSH-Backups\migration-20261119-rc5\logs\p17-prep-summary.json
+1424	C:\DSH-Backups\migration-20261119-rc5\logs\p17-prep-transform.log
+2124	C:\DSH-Backups\migration-20261119-rc5\logs\p17-prep-validate.log
+2125	C:\DSH-Backups\migration-20261119-rc5\logs\p17-prep-validate2.log
+
+--- backup-live-home SHA256SUMS.txt ---
+28B78302C95E6B593CB77365F730A2F7ABC83A84E3488DA0CA0114039DF0FBEF  package.json
+10EC336D9DDC0C41A6908D23717978F5995C1A80B51D7954CF670BB3183BE4D2  cordis.patch.yml
+C300DCF2EBC5F02062D6591268D29D3DB6FE45E0CB138F5467276FE2BA06076E  cordis.yml
+6D2F75A5672085003D3C199A2FFC4C1523FA36686DF4C575CCA26BBED2639713  pnpm-lock.yaml
+8B9122A85314EE7749B4EF8D099A5B52B4809A5BF44042EB79CC21421E79917C  pnpm-workspace.yaml
+
+--- live-untouched check (live file SHA256 == backup SHA256) ---
+package.json: live==backup True
+cordis.patch.yml: live==backup True
+cordis.yml: live==backup True
+pnpm-lock.yaml: live==backup True
+pnpm-workspace.yaml: live==backup True
+LIVE_UNTOUCHED=True
+
+--- patch line-map actions ---
+{"kept":110,"removed":53,"changed":1}
+changed L93: host: '0.0.0.0' -> host: '192.168.31.246'
+removed L4: - {
+removed L5: id: web-ui-skill-explorer,
+removed L6: name: "@linxin666/dsh-web-all/skill-explorer",
+removed L7: disabled: false
+removed L8: }
+removed L9: - { id: web-ui-ssh, name: "@linxin666/dsh-web-all/ssh", disabled: false }
+removed L20: - {
+removed L21: id: web-ui-task-board,
+removed L22: config:
+removed L23: {
+removed L24: plugin: "@linxin666/dsh-client-ui-task-board",
+removed L25: sessionDefaultPermission: workspace-write,
+removed L26: announceToAgent: true
+removed L27: }
+removed L28: }
+removed L29: - id: web-ui-pet
+removed L30: name: "@linxin666/dsh-pet"
+removed L31: config:
+removed L32: visible: false
+removed L33: size: 160
+removed L34: right: 100
+removed L35: bottom: 15
+removed L36: petId: whale-girl
+removed L62: - id: dsh-catppuccin
+removed L63: config:
+removed L64: glass:
+removed L65: enabled: false
+removed L66: mode: mica
+removed L67: blur: 2
+removed L68: frost: 20
+removed L69: brightness: 50
+removed L70: flavor: catppuccin-latte
+removed L71: autoCheck: true
+removed L72: updateChannel: latest
+removed L73: overrides: {}
+removed L74: shikiStyle: default
+removed L78: - id: web-ui-skin-center
+removed L79: config:
+removed L80: skin-custom-theme:
+removed L81: applied: true
+removed L82: - id: web-ui-remote-web-ui
+removed L83: name: "@linxin666/dsh-web-all/remote-web-ui"
+removed L84: config:
+removed L85: plugin: "@linxin666/dsh-remote-web-ui"
+removed L86: enabled: true
+removed L87: lanBind: true
+removed L88: 
+removed L98: - id: locale-ru
+removed L99: disabled: true
+removed L100: - id: locale-ru-plugins
+removed L101: disabled: true
+removed L102: - id: web-ui-i18n
+removed L103: disabled: true

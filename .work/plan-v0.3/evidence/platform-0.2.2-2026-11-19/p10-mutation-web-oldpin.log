@@ -1,0 +1,20 @@
+node:internal/modules/run_main:107
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: web: engines.dsh must be ^0.2.2-rc.5 (D-02); subscribe the gate to the declared range
++ actual - expected
+
++ '0.2.1-rc.5'
+- '^0.2.2-rc.5'
+
+    at file:///H:/Repo/DSH-MyWork/scripts/verify-dsh-compatibility.mjs:50:10 {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: '0.2.1-rc.5',
+  expected: '^0.2.2-rc.5',
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v24.22.1

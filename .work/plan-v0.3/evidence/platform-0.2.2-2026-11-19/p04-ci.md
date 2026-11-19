@@ -84,3 +84,4 @@ Backups: `.tmp/p04-mutation-backup/ci.yml` (scratch, gitignored). Restore verifi
 
 `READY_FOR_REVIEW`. Negative controls (Node-22 refusal) preserved and re-proven red-on-removal; P-08 (task-10) will
 re-verify the negative control as its own slice.
+> **V-M0 NIT-коррекция (append-only, 2026-11-19):** реальный YAML-parse (`yaml@2.9.0`) — **single-run, log not preserved** в evidence-каталоге; команда воспроизводима независимо (V-M0 §3.5).

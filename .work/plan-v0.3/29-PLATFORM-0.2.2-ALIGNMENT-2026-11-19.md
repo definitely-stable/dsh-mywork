@@ -38,7 +38,7 @@
 | Живой хост | DSH `0.2.0-rc.2` = `639ed01539`, запущен из `C:\Reposit\deepseek-harness\deepseek-harness`, PID 37604, старт 19.11 01:55, Node v26.13.0 | W2 02 §1–§2; `apps/cli/package.json` |
 | Живой профиль | `C:\Users\Dmitry\.dsh\profiles\web`, 15 бандлов, `patchReload: live` | `profiles/web/package.json`, `cordis.yml` |
 | Установленный controller | 0.1.0, `engines.dsh`/peer ровно `0.2.1-rc.5`, mtime 07.11 | `profiles/web/node_modules/@dsh-mywork/controller/package.json` | _(историческое состояние на 2026-11-19; неактуально после P-02/P-03 — актуальная цель в 02-PLATFORM-DELTA-0.2.2-rc.5.md)_
-| Установленный web | 0.1.0, старый range `>=0.1.7-rc.2 <0.3.0-0`, tarball 17.10 | там же; `.tmp/pack/dsh-mywork-web-0.1.0.tgz` |
+| Установленный web | 0.1.0, старый range `>=0.1.7-rc.2 <0.3.0-0`, tarball 17.10 | там же; `.tmp/pack/dsh-mywork-web-0.1.0.tgz` | _(историческое состояние на 2026-11-19; диапазон выведен из употребления — актуальный SUPPORTED_RANGE в scripts/dsh-target.mjs / 02-PLATFORM-DELTA-0.2.2-rc.5.md)_
 | Исходники MyWork | `engines.dsh`/peer ровно `0.2.1-rc.5`; Cordis devDep 4.0.5, peer ^4.0.2; Node `^24.22.1` | `packages/controller/package.json:19-37`, `packages/web/package.json:26-45` | _(историческое состояние на 2026-11-19; неактуально после P-02/P-03 — актуальная цель в 02-PLATFORM-DELTA-0.2.2-rc.5.md)_
 | Staging | checkout `C:\Reposit\deepseek-harness\dsh-0.2.1-rc.5` @ `b830ec950`, staging-home `C:/DSH-Backups/migration-20261031-rc5`, `cutover:false` | W2 02 §2; `migration-registry.json` | _(историческое состояние на 2026-11-19; неактуально после P-02/P-03 — актуальная цель в 02-PLATFORM-DELTA-0.2.2-rc.5.md)_
 | Целевой upstream | DSH `0.2.2-rc.5` = `9c2670d3bce5275e0d1610272958121af87787bb` (18.11), npm `next`; `latest`=`0.2.2-rc.1` (04.11) | npm dist-tags; fetched tag `analysis-dsh-v0.2.2-rc.5` |
@@ -422,3 +422,4 @@ flowchart TD
 ## 13. Ревизии (append-only)
 
 - **R29-REV-1 · 2026-11-19** · причина: citation-гейт (retired-target rule, P-05) требует historical-маркер на датированной факт-базе плана · затронуты строки: 3, 5, 17, 40, 42, 43, 291 (исходные номера; правки — только дописанные в конец строк пометки, факты не изменены) · актуальная цель и следствия дельты — `.work/plan-v0.3/02-PLATFORM-DELTA-0.2.2-rc.5.md`.
+- **R29-REV-2 · 2026-11-19** · причина: retired-range rule расширен на диапазон `<0.3.0-0` в V-M0-delta (task-24) · затронута строка 41 (исходный номер; дописана только пометка в конец строки, факты не изменены) · актуальный диапазон — `SUPPORTED_RANGE` в `scripts/dsh-target.mjs` и `02-PLATFORM-DELTA-0.2.2-rc.5.md`.

@@ -1,0 +1,722 @@
+# P-14 evidence logs — campaign 29, board task-20 (m0-target)
+# base HEAD de568f21a3b767348c398ea9b5d22e20ea2fce25 (M0 commits 838ee9e + de568f2), branch stage5/board-surface
+# pinned node v24.22.1; TEMP/TMP outside the repository; web bundle rebuilt under the workspace build lock
+
+
+====================================================================================================
+## RED — new locale-policy tests against the unchanged locales.ts (no policy seam yet)
+## source: .tmp/p14/red-p14.log
+====================================================================================================
+✖ P-14: the policy declares the eight platform locales and an English fallback (1.2788ms)
+✖ P-14: every platform locale is registered exactly once; ru keeps its native dictionary (1.5555ms)
+✖ P-14: the non-native locales deliberately share the English dictionary (3.0215ms)
+✖ P-14: dictionaryFor resolves regional and unsupported ids deliberately (0.3754ms)
+✔ P-14: staticTranslate resolves every key for every locale and never breaks on de/fr document.lang (2.4672ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 1
+ℹ fail 4
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 228.3991
+
+✖ failing tests:
+
+test at tests\web-locales.test.mjs:39:1
+✖ P-14: the policy declares the eight platform locales and an English fallback (1.2788ms)
+  TypeError [Error]: locales.PLATFORM_LOCALES is not iterable
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-locales.test.mjs:40:32)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17)
+
+test at tests\web-locales.test.mjs:45:1
+✖ P-14: every platform locale is registered exactly once; ru keeps its native dictionary (1.5555ms)
+  AssertionError [ERR_ASSERTION]: the registration payload is the eight platform locales
+  + actual - expected
+  
+    [
+  -   'de',
+      'en',
+  -   'es',
+  -   'fr',
+  -   'ja',
+  -   'pt',
+      'ru',
+      'zh'
+    ]
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-locales.test.mjs:47:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: [ 'en', 'ru', 'zh' ],
+    expected: [
+      'de', 'en', 'es',
+      'fr', 'ja', 'pt',
+      'ru', 'zh'
+    ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\web-locales.test.mjs:55:1
+✖ P-14: the non-native locales deliberately share the English dictionary (3.0215ms)
+  AssertionError [ERR_ASSERTION]: de is an explicit English fallback, not an accidental miss
+  + actual - expected
+  
+  + undefined
+  - {
+  -   'attemptState.cancelled': 'cancelled',
+  -   'attemptState.completed': 'completed',
+  -   'attemptState.created': 'created',
+  -   'attemptState.failed': 'failed',
+  -   'attemptState.leased': 'leased',
+  -   'attemptState.revoked': 'revoked',
+  -   'attemptState.running': 'running',
+  -   'attemptState.settling': 'settling',
+  -   'attemptState.stale': 'stale',
+  -   'attemptState.starting': 'starting',
+  -   'attemptState.timed-out': 'timed out',
+  -   'attemptState.waiting-human': 'waiting for a person',
+  -   'attention.action.abandon': 'Cancel the work',
+  -   'attention.action.fail': 'Record as failed',
+  -   'attention.action.retry': 'Retry',
+  -   'attention.actions.title': 'Resolve',
+  -   'attention.adapter-unavailable-with-live-attempt': 'The task graph went away while an attempt was running',
+  -   'attention.attempt-end-unknown': 'A run stopped without saying how it ended',
+  -   'attention.attempt-recovery-refused': 'A lapsed attempt could not be settled',
+  -   'attention.attempt-stalled': 'The attempt stopped making progress',
+  -   'attention.budget-exhausted': 'The budget ran out',
+  -   'attention.cancel': 'Cancel',
+  -   'attention.claim-recovery-refused': 'An interrupted claim could not be recovered',
+  -   'attention.confirm': 'Confirm',
+  -   'attention.decision-delivery-unknown': 'A decision answer could not be delivered to its attempt',
+  -   'attention.decision.answer': 'Answer',
+  -   'attention.decision.loading': 'Loading decisions…',
+  -   'attention.decision.none': 'No open decision',
+  -   'attention.decision.question': 'Question',
+  -   'attention.decision.reason': 'Why',
+  -   'attention.decision.recorded': 'Answer recorded',
+  -   'attention.decision.title': 'Waiting for you',
+  -   'attention.decision.unavailable': 'The inbox is unavailable',
+  -   'attention.decisionId': 'Decision',
+  -   'attention.dependency-unresolvable-after-void': 'A dependency was voided and cannot be met',
+  -   'attention.derived': 'inferred from the decision’s deadline',
+  -   'attention.human-gate-deadline-exceeded': 'A human decision is overdue',
+  -   'attention.integration-committed': 'Integration already recorded a commit',
+  -   'attention.lease-lost-without-successor': 'The controller lost its lease and nobody took over',
+  -   'attention.missing.decision-terminal': 'a closed decision',
+  -   'attention.missing.durable-reason': 'the recorded reason',
+  -   'attention.missing.integration-not-committed': 'no commit in the repository',
+  -   'attention.missing.no-live-attempt': 'a finished attempt',
+  -   'attention.missing.no-live-review': 'a closed review',
+  -   'attention.missing.no-open-integration': 'a settled integration',
+  -   'attention.missing.no-pending-decision': 'an answered decision',
+  -   'attention.missing.review-terminal': 'a closed review',
+  -   'attention.missing.title': 'Not available yet:',
+  -   'attention.none': 'No resolution is offered for this card right now.',
+  -   'attention.note': 'Why (recorded in the audit)',
+  -   'attention.note.required': 'This action needs a reason',
+  -   'attention.reason': 'Why it needs attention',
+  -   'attention.reconciliation-divergence': 'MyWork and the task graph disagree about this task',
+  -   'attention.refusal.action-not-allowed': 'This trigger does not allow that action.',
+  -   'attention.refusal.evidence-missing': 'Something this action needs is still open.',
+  -   'attention.refusal.foreign-workspace': 'This card belongs to another workspace.',
+  -   'attention.refusal.integration-commit-recorded': 'Integration already recorded a commit; cancelling would misstate the repository. Resume-integration is not available in this build.',
+  -   'attention.refusal.not-in-attention': 'The card no longer needs attention — another command already resolved it.',
+  -   'attention.refusal.note-required': 'This action needs a reason.',
+  -   'attention.refusal.other': 'The action was refused.',
+  -   'attention.refusal.reason-mismatch': 'The reason on screen is not the one MyWork recorded.',
+  -   'attention.refusal.unknown-outcome': 'The answer was not confirmed. The board will show the result as soon as it is read again.',
+  -   'attention.refused': '“{title}” was not resolved',
+  -   'attention.resolved': '“{title}” is now {state}',
+  -   'attention.retry-budget-exhausted': 'Every retry is used up',
+  -   'attention.review-escalated': 'The reviewer asked a person to decide',
+  -   'attention.review-failed': 'The reviewer could not judge the change; a person must decide',
+  -   'attention.sending': 'Sending…',
+  -   'attention.source': 'Trigger',
+  -   'attention.source.derived': 'inferred from durable state',
+  -   'attention.source.recorded': 'recorded by MyWork',
+  -   'attention.source.unrecorded': 'not recorded',
+  -   'attention.unknown': 'Not confirmed',
+  -   'attention.unknown.body': 'The answer did not arrive. The board settles it on the next read.',
+  -   'attention.unrecorded': 'MyWork did not record why this card needs attention',
+  -   'attention.unrecorded.body': 'Only cancelling is offered, because it needs no reason. Recovery must record the trigger.',
+  -   'attention.waiting': 'Waiting for you',
+  -   'banner.degraded.body': 'The task graph is not answering. Cards are as of {t} and may be out of date.',
+  -   'banner.degraded.never': 'The task graph is not answering, and nothing has been read from it yet.',
+  -   'banner.degraded.title': 'Showing the last snapshot',
+  -   'banner.partial.body': 'This task graph cannot list every task. Running, reviewed and finished work is missing.',
+  -   'banner.paused.body': 'No new attempts start until admission resumes. Running work continues.',
+  -   'banner.paused.title': 'Admission paused',
+  -   'banner.reconcile.body': 'MyWork and the task graph disagree. Cards are as of {t} until reconciliation finishes.',
+  -   'banner.recovery.body': 'The controller is restoring attempts after a restart.',
+  -   'banner.recovery.title': 'Recovering',
+  -   'banner.retry': 'Retry now',
+  -   'board.subtitle': 'Tasks, progress and decisions',
+  -   'board.title': 'My Work',
+  -   'card.attempts': '{n} attempts',
+  -   'card.collapse': 'Hide details',
+  -   'card.dependsOn': 'Depends on',
+  -   'card.expand': 'Show details',
+  -   'card.finished': 'Finished {t}',
+  -   'card.holder': 'Held by {who}',
+  -   'card.priority': 'Priority {n} of {max}',
+  -   'card.priority.short': 'Priority {n}',
+  -   'card.reason': 'Why',
+  -   'card.role': 'Role',
+  -   'card.session': 'Session',
+  -   'card.waiting': 'Waits on {n}',
+  -   'decisionState.answered': 'answered',
+  -   'decisionState.cancelled': 'cancelled',
+  -   'decisionState.expired': 'expired',
+  -   'decisionState.pending': 'pending',
+  -   'details.activeAttempt': 'Active attempt',
+  -   'details.attemptCount': 'Attempts',
+  -   'details.attemptId': 'Attempt id',
+  -   'details.attemptState': 'Attempt state',
+  -   'details.attemptStatus': 'Attempt status',
+  -   'details.decision': 'Latest decision',
+  -   'details.decisionChoice': 'Decision choice',
+  -   'details.decisionState': 'Decision state',
+  -   'details.epic': 'Epic',
+  -   'details.holder': 'Held by',
+  -   'details.integration': 'Integration',
+  -   'details.integrationHead': 'Integrated head',
+  -   'details.integrationState': 'Integration state',
+  -   'details.live': 'live',
+  -   'details.move': 'Change status',
+  -   'details.provenance': 'Where these facts came from',
+  -   'details.provenance.attempt': 'Attempt',
+  -   'details.provenance.decision': 'Decision',
+  -   'details.provenance.evidence': 'Evidence',
+  -   'details.provenance.integration': 'Integration',
+  -   'details.provenance.review': 'Review',
+  -   'details.provenance.sessions': 'Sessions',
+  -   'details.review': 'Latest review',
+  -   'details.reviewState': 'Review state',
+  -   'details.settled': 'settled',
+  -   'details.state': 'State',
+  -   'details.title': 'Task details',
+  -   'drop.admission': 'Work is started from Ready by admission, never by dragging.',
+  -   'drop.final': 'A finished card stays where it is.',
+  -   'drop.illegal': 'Not a move this card can make from its state.',
+  -   'drop.locked': 'Its run, review or attention trigger moves this card.',
+  -   'drop.read-only': 'This board is read-only: MyWork has no store or no task graph to write to.',
+  -   'entry.label': 'My Work',
+  -   'evidence.kind.benchmark': 'benchmark',
+  -   'evidence.kind.build': 'build',
+  -   'evidence.kind.checkpoint': 'checkpoint',
+  -   'evidence.kind.citation': 'citation',
+  -   'evidence.kind.diff': 'diff',
+  -   'evidence.kind.document': 'document',
+  -   'evidence.kind.gate': 'gate',
+  -   'evidence.kind.image': 'image',
+  -   'evidence.kind.log': 'log',
+  -   'evidence.kind.other': 'other',
+  -   'evidence.kind.plan': 'plan',
+  -   'evidence.kind.receipt': 'receipt',
+  -   'evidence.kind.review': 'review',
+  -   'evidence.kind.test': 'test',
+  -   'evidence.kind.vcs': 'commit',
+  -   'evidence.load': 'Load body',
+  -   'evidence.loading': 'Loading…',
+  -   'evidence.refused': 'The server refused this body.',
+  -   'evidence.title': 'Evidence',
+  -   'evidence.unavailable': 'Not retrievable',
+  -   'flow.all': 'All statuses',
+  -   'flow.exits': 'Off the flow',
+  -   'flow.label': 'Task flow',
+  -   'flow.next': 'Scroll to next columns',
+  -   'flow.previous': 'Scroll to previous columns',
+  -   'flow.total': '{n} tasks',
+  -   'integrationState.cancelled': 'cancelled',
+  -   'integrationState.done': 'done',
+  -   'integrationState.gated': 'gated',
+  -   'integrationState.landed': 'landed',
+  -   'integrationState.landing': 'landing',
+  -   'integrationState.needs-attention': 'needs attention',
+  -   'lane.active': 'In progress',
+  -   'lane.active.hint': 'An agent is working on it',
+  -   'lane.closed': 'Closed',
+  -   'lane.closed.hint': 'Cancelled or replaced',
+  -   'lane.count': '{n} in {lane}',
+  -   'lane.done': 'Done',
+  -   'lane.done.hint': 'Accepted and complete',
+  -   'lane.empty': 'Nothing here',
+  -   'lane.error': 'Needs attention',
+  -   'lane.error.hint': 'Failed, rejected or waiting for you',
+  -   'lane.focus': 'Show only {lane}',
+  -   'lane.queue': 'Queue',
+  -   'lane.queue.hint': 'Planned or waiting on another task',
+  -   'lane.ready': 'Ready',
+  -   'lane.ready.hint': 'Free to start',
+  -   'lane.review': 'Review',
+  -   'lane.review.hint': 'Being judged or merged',
+  -   'lane.stale': 'As of the snapshot',
+  -   'lane.unfocus': 'Show all lanes',
+  -   'move.cancel': 'Cancel',
+  -   'move.confirm': 'Move',
+  -   'move.down': 'Move down',
+  -   'move.final': 'This card is finished: nothing moves it any more. It can still be reordered.',
+  -   'move.hint': 'Move (M) · reorder with Alt+↑ / Alt+↓',
+  -   'move.keys': 'M opens the move menu. Alt+Up and Alt+Down reorder the card in its lane.',
+  -   'move.leavesBoard': 'Leaves the board',
+  -   'move.needsReason': 'needs a reason',
+  -   'move.none': 'This card moves with its run, its review or its own command, not by hand. It can still be reordered.',
+  -   'move.open': 'Move “{title}”',
+  -   'move.order': 'Order in the lane',
+  -   'move.reason': 'Reason for the move',
+  -   'move.reason.blocked': 'What it is waiting on — another task, a decision, a key…',
+  -   'move.reason.cancelled': 'Why it is no longer needed',
+  -   'move.reason.planned': 'What it waits for before it can start',
+  -   'move.reason.ready': 'Why it can start now',
+  -   'move.sending': 'Moving…',
+  -   'move.targets': 'Where to',
+  -   'move.title': 'Move card',
+  -   'move.to': 'To {state}',
+  -   'move.up': 'Move up',
+  -   'notice.dismiss': 'Dismiss',
+  -   'notice.moved': '“{title}” is now {state}',
+  -   'notice.partial': '“{title}” changed state, but not its place',
+  -   'notice.refused': '“{title}” did not move',
+  -   'notice.reordered': '“{title}” moved to position {n} of {of}',
+  -   'provenance.human-decisions': 'owner decisions',
+  -   'provenance.instance-bindings': 'session bindings',
+  -   'provenance.integration-ledger': 'integration ledger',
+  -   'provenance.liveness-unknown': 'session bindings (liveness unavailable)',
+  -   'provenance.review-queue': 'review queue',
+  -   'provenance.unavailable': 'unavailable',
+  -   'refusal.ADAPTER_UNAVAILABLE': 'The board cannot write right now: the task graph or MyWork’s store is not available.',
+  -   'refusal.ADMISSION_REQUIRED': 'Work is started from Ready by admission, never by dragging.',
+  -   'refusal.CONTRACT_MISMATCH': 'The board could not understand this move. Reload the page and try again.',
+  -   'refusal.LEASE_LOST': 'Another MyWork controller owns the board now. The board has been re-read.',
+  -   'refusal.REASON_REQUIRED': 'This move needs a reason.',
+  -   'refusal.STALE_COLUMN_REVISION': 'The board changed under you. It has been re-read — try again.',
+  -   'refusal.STALE_REVISION': 'The task changed in the task graph first. The board has been re-read.',
+  -   'refusal.TARGET_STATE_REQUIRED': 'This lane holds more than one state — choose which one.',
+  -   'refusal.TASK_CONFLICT': 'Not a move this task can make from its state.',
+  -   'refusal.auth': 'Your DSH session has expired or is not allowed here. Reload the page to sign in again.',
+  -   'refusal.offline': 'MyWork did not answer, so whether the move landed is unknown. The board has been re-read.',
+  -   'refusal.other': 'The move was refused.',
+  -   'refusal.partial': 'Its state changed in the task graph, but MyWork could not save its place or the reason. It now sits at the end of its lane.',
+  -   'reviewState.approved': 'approved',
+  -   'reviewState.cancelled': 'cancelled',
+  -   'reviewState.claimed': 'claimed',
+  -   'reviewState.escalated': 'escalated',
+  -   'reviewState.needs-evidence': 'needs evidence',
+  -   'reviewState.queued': 'queued',
+  -   'reviewState.rejected': 'rejected',
+  -   'reviewState.reviewing': 'reviewing',
+  -   'session.active': 'live now',
+  -   'session.inactive': 'not live',
+  -   'session.open': 'Open session',
+  -   'session.reason.attempt-settled': 'the attempt already settled',
+  -   'session.reason.inactive': 'not the live link',
+  -   'session.reason.live': 'the session is live for an unsettled attempt',
+  -   'session.reason.liveness-unknown': 'this deployment cannot verify session liveness',
+  -   'session.reason.session-gone': 'the Host no longer reports the session live',
+  -   'session.state.archived': 'the session is archived',
+  -   'session.state.available': 'open the session',
+  -   'session.state.loading': 'the session list is still loading',
+  -   'session.state.unavailable': 'the Host does not list this session',
+  -   'session.state.unverified': 'session navigation is unavailable on this page',
+  -   'state.approved': 'Approved',
+  -   'state.assigned': 'Assigned',
+  -   'state.awaiting-review': 'Awaiting review',
+  -   'state.blocked': 'Blocked',
+  -   'state.cancelled': 'Cancelled',
+  -   'state.changes-requested': 'Changes requested',
+  -   'state.done': 'Done',
+  -   'state.draft': 'Draft',
+  -   'state.empty.body': 'The task graph is connected. Cancelled and replaced tasks stay in its history; other tasks appear here.',
+  -   'state.empty.title': 'No tasks on this board',
+  -   'state.executing': 'Executing',
+  -   'state.failed': 'Failed',
+  -   'state.integrating': 'Integrating',
+  -   'state.loading': 'Loading the board',
+  -   'state.needs-attention': 'Needs attention',
+  -   'state.offline.body': 'The controller did not answer. Check that the MyWork plugin is enabled, then retry.',
+  -   'state.offline.title': 'The board cannot reach MyWork',
+  -   'state.planned': 'Planned',
+  -   'state.ready': 'Ready',
+  -   'state.reviewing': 'Reviewing',
+  -   'state.superseded': 'Superseded',
+  -   'state.unavailable.body': 'MyWork is running, but no task-graph adapter is registered for this workspace. Connect Beads and the board fills in on its own.',
+  -   'state.unavailable.title': 'No task graph connected',
+  -   'status.connecting': 'Connecting',
+  -   'status.live': 'Live',
+  -   'status.offline': 'Not reachable',
+  -   'status.reconnecting': 'Reconnecting',
+  -   'status.revision': 'Revision {n}',
+  -   'status.updated': 'Updated {t}',
+  -   'time.days': '{n} d ago',
+  -   'time.hours': '{n} h ago',
+  -   'time.minutes': '{n} min ago',
+  -   'time.now': 'just now'
+  - }
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-locales.test.mjs:57:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: { 'entry.label': 'My Work', 'board.title': 'My Work', 'board.subtitle': 'Tasks, progress and decisions', 'status.live': 'Live', 'status.connecting': 'Connecting', 'status.reconnecting': 'Reconnecting', 'status.offline': 'Not reachable', 'status.revision': 'Revision {n}', 'status.updated': 'Updated {t}', 'flow.all': 'All statuses', 'flow.previous': 'Scroll to previous columns', 'flow.next': 'Scroll to next columns', 'card.priority.short': 'Priority {n}', 'details.title': 'Task details', 'details.move': 'Change status', 'flow.label': 'Task flow', 'flow.total': '{n} tasks', 'flow.exits': 'Off the flow', 'lane.empty': 'Nothing here', 'lane.stale': 'As of the snapshot', 'lane.count': '{n} in {lane}', 'lane.focus': 'Show only {lane}', 'lane.unfocus': 'Show all lanes', 'card.attempts': '{n} attempts', 'card.priority': 'Priority {n} of {max}', 'card.role': 'Role', 'card.holder': 'Held by {who}', 'card.waiting': 'Waits on {n}', 'card.dependsOn': 'Depends on', 'card.finished': 'Finished {t}', 'details.state': 'State', 'details.holder': 'Held by', 'details.activeAttempt': 'Active attempt', 'details.attemptId': 'Attempt id', 'details.attemptStatus': 'Attempt status', 'details.epic': 'Epic', 'card.expand': 'Show details', 'card.collapse': 'Hide details', 'banner.degraded.title': 'Showing the last snapshot', 'banner.degraded.body': 'The task graph is not answering. Cards are as of {t} and may be out of date.', 'banner.degraded.never': 'The task graph is not answering, and nothing has been read from it yet.', 'banner.partial.body': 'This task graph cannot list every task. Running, reviewed and finished work is missing.', 'banner.reconcile.body': 'MyWork and the task graph disagree. Cards are as of {t} until reconciliation finishes.', 'banner.recovery.title': 'Recovering', 'banner.recovery.body': 'The controller is restoring attempts after a restart.', 'banner.paused.title': 'Admission paused', 'banner.paused.body': 'No new attempts start until admission resumes. Running work continues.', 'banner.retry': 'Retry now', 'state.loading': 'Loading the board', 'state.unavailable.title': 'No task graph connected', 'state.unavailable.body': 'MyWork is running, but no task-graph adapter is registered for this workspace. Connect Beads and the board fills in on its own.', 'state.offline.title': 'The board cannot reach MyWork', 'state.offline.body': 'The controller did not answer. Check that the MyWork plugin is enabled, then retry.', 'state.empty.title': 'No tasks on this board', 'state.empty.body': 'The task graph is connected. Cancelled and replaced tasks stay in its history; other tasks appear here.', 'time.now': 'just now', 'time.minutes': '{n} min ago', 'time.hours': '{n} h ago', 'time.days': '{n} d ago', 'card.reason': 'Why', 'move.open': 'Move “{title}”', 'move.hint': 'Move (M) · reorder with Alt+↑ / Alt+↓', 'move.title': 'Move card', 'move.to': 'To {state}', 'move.reason': 'Reason for the move', 'move.reason.planned': 'What it waits for before it can start', 'move.reason.ready': 'Why it can start now', 'move.reason.blocked': 'What it is waiting on — another task, a decision, a key…', 'move.reason.cancelled': 'Why it is no longer needed', 'move.cancel': 'Cancel', 'move.confirm': 'Move', 'move.none': 'This card moves with its run, its review or its own command, not by hand. It can still be reordered.', 'move.targets': 'Where to', 'move.needsReason': 'needs a reason', 'move.leavesBoard': 'Leaves the board', 'move.order': 'Order in the lane', 'move.up': 'Move up', 'move.down': 'Move down', 'notice.moved': '“{title}” is now {state}', 'notice.reordered': '“{title}” moved to position {n} of {of}', 'move.keys': 'M opens the move menu. Alt+Up and Alt+Down reorder the card in its lane.', 'move.sending': 'Moving…', 'notice.refused': '“{title}” did not move', 'notice.partial': '“{title}” changed state, but not its place', 'move.final': 'This card is finished: nothing moves it any more. It can still be reordered.', 'drop.final': 'A finished card stays where it is.', 'refusal.partial': 'Its state changed in the task graph, but MyWork could not save its place or the reason. It now sits at the end of its lane.', 'notice.dismiss': 'Dismiss', 'attention.actions.title': 'Resolve', 'attention.action.retry': 'Retry', 'attention.action.abandon': 'Cancel the work', 'attention.action.fail': 'Record as failed', 'attention.note': 'Why (recorded in the audit)', 'attention.note.required': 'This action needs a reason', 'attention.cancel': 'Cancel', 'attention.confirm': 'Confirm', 'attention.sending': 'Sending…', 'attention.resolved': '“{title}” is now {state}', 'attention.refused': '“{title}” was not resolved', 'attention.unknown': 'Not confirmed', 'attention.unknown.body': 'The answer did not arrive. The board settles it on the next read.', 'attention.unrecorded': 'MyWork did not record why this card needs attention', 'attention.unrecorded.body': 'Only cancelling is offered, because it needs no reason. Recovery must record the trigger.', 'attention.missing.title': 'Not available yet:', 'attention.none': 'No resolution is offered for this card right now.', 'attention.reason': 'Why it needs attention', 'attention.source': 'Trigger', 'attention.source.recorded': 'recorded by MyWork', 'attention.source.derived': 'inferred from durable state', 'attention.source.unrecorded': 'not recorded', 'attention.decisionId': 'Decision', 'attention.derived': 'inferred from the decision’s deadline', 'attention.integration-committed': 'Integration already recorded a commit', 'attention.waiting': 'Waiting for you', 'attention.decision.title': 'Waiting for you', 'attention.decision.loading': 'Loading decisions…', 'attention.decision.question': 'Question', 'attention.decision.answer': 'Answer', 'attention.decision.reason': 'Why', 'attention.decision.recorded': 'Answer recorded', 'attention.decision.none': 'No open decision', 'attention.decision.unavailable': 'The inbox is unavailable', 'attention.missing.durable-reason': 'the recorded reason', 'attention.missing.no-live-attempt': 'a finished attempt', 'attention.missing.no-live-review': 'a closed review', 'attention.missing.no-open-integration': 'a settled integration', 'attention.missing.no-pending-decision': 'an answered decision', 'attention.missing.decision-terminal': 'a closed decision', 'attention.missing.review-terminal': 'a closed review', 'attention.missing.integration-not-committed': 'no commit in the repository', 'attention.refusal.not-in-attention': 'The card no longer needs attention — another command already resolved it.', 'attention.refusal.reason-mismatch': 'The reason on screen is not the one MyWork recorded.', 'attention.refusal.action-not-allowed': 'This trigger does not allow that action.', 'attention.refusal.evidence-missing': 'Something this action needs is still open.', 'attention.refusal.note-required': 'This action needs a reason.', 'attention.refusal.integration-commit-recorded': 'Integration already recorded a commit; cancelling would misstate the repository. Resume-integration is not available in this build.', 'attention.refusal.foreign-workspace': 'This card belongs to another workspace.', 'attention.refusal.unknown-outcome': 'The answer was not confirmed. The board will show the result as soon as it is read again.', 'attention.refusal.other': 'The action was refused.', 'drop.read-only': 'This board is read-only: MyWork has no store or no task graph to write to.', 'drop.admission': 'Work is started from Ready by admission, never by dragging.', 'drop.locked': 'Its run, review or attention trigger moves this card.', 'drop.illegal': 'Not a move this card can make from its state.', 'refusal.STALE_COLUMN_REVISION': 'The board changed under you. It has been re-read — try again.', 'refusal.STALE_REVISION': 'The task changed in the task graph first. The board has been re-read.', 'refusal.TASK_CONFLICT': 'Not a move this task can make from its state.', 'refusal.ADMISSION_REQUIRED': 'Work is started from Ready by admission, never by dragging.', 'refusal.TARGET_STATE_REQUIRED': 'This lane holds more than one state — choose which one.', 'refusal.REASON_REQUIRED': 'This move needs a reason.', 'refusal.ADAPTER_UNAVAILABLE': 'The board cannot write right now: the task graph or MyWork’s store is not available.', 'refusal.CONTRACT_MISMATCH': 'The board could not understand this move. Reload the page and try again.', 'refusal.LEASE_LOST': 'Another MyWork controller owns the board now. The board has been re-read.', 'refusal.auth': 'Your DSH session has expired or is not allowed here. Reload the page to sign in again.', 'refusal.offline': 'MyWork did not answer, so whether the move landed is unknown. The board has been re-read.', 'refusal.other': 'The move was refused.', 'lane.queue': 'Queue', 'lane.ready': 'Ready', 'lane.active': 'In progress', 'lane.review': 'Review', 'lane.error': 'Needs attention', 'lane.done': 'Done', 'lane.closed': 'Closed', 'lane.queue.hint': 'Planned or waiting on another task', 'lane.ready.hint': 'Free to start', 'lane.active.hint': 'An agent is working on it', 'lane.review.hint': 'Being judged or merged', 'lane.error.hint': 'Failed, rejected or waiting for you', 'lane.done.hint': 'Accepted and complete', 'lane.closed.hint': 'Cancelled or replaced', 'state.draft': 'Draft', 'state.planned': 'Planned', 'state.ready': 'Ready', 'state.assigned': 'Assigned', 'state.executing': 'Executing', 'state.awaiting-review': 'Awaiting review', 'state.reviewing': 'Reviewing', 'state.approved': 'Approved', 'state.integrating': 'Integrating', 'state.done': 'Done', 'state.blocked': 'Blocked', 'state.changes-requested': 'Changes requested', 'state.failed': 'Failed', 'state.cancelled': 'Cancelled', 'state.superseded': 'Superseded', 'state.needs-attention': 'Needs attention', 'attention.reconciliation-divergence': 'MyWork and the task graph disagree about this task', 'attention.adapter-unavailable-with-live-attempt': 'The task graph went away while an attempt was running', 'attention.budget-exhausted': 'The budget ran out', 'attention.human-gate-deadline-exceeded': 'A human decision is overdue', 'attention.retry-budget-exhausted': 'Every retry is used up', 'attention.dependency-unresolvable-after-void': 'A dependency was voided and cannot be met', 'attention.lease-lost-without-successor': 'The controller lost its lease and nobody took over', 'attention.attempt-stalled': 'The attempt stopped making progress', 'attention.claim-recovery-refused': 'An interrupted claim could not be recovered', 'attention.attempt-recovery-refused': 'A lapsed attempt could not be settled', 'attention.attempt-end-unknown': 'A run stopped without saying how it ended', 'attention.review-failed': 'The reviewer could not judge the change; a person must decide', 'attention.review-escalated': 'The reviewer asked a person to decide', 'attention.decision-delivery-unknown': 'A decision answer could not be delivered to its attempt', 'card.session': 'Session', 'session.open': 'Open session', 'session.active': 'live now', 'session.inactive': 'not live', 'session.state.available': 'open the session', 'session.state.loading': 'the session list is still loading', 'session.state.archived': 'the session is archived', 'session.state.unavailable': 'the Host does not list this session', 'session.state.unverified': 'session navigation is unavailable on this page', 'session.reason.live': 'the session is live for an unsettled attempt', 'session.reason.attempt-settled': 'the attempt already settled', 'session.reason.session-gone': 'the Host no longer reports the session live', 'session.reason.liveness-unknown': 'this deployment cannot verify session liveness', 'session.reason.inactive': 'not the live link', 'details.attemptCount': 'Attempts', 'details.attemptState': 'Attempt state', 'details.live': 'live', 'details.settled': 'settled', 'details.review': 'Latest review', 'details.reviewState': 'Review state', 'details.decision': 'Latest decision', 'details.decisionState': 'Decision state', 'details.decisionChoice': 'Decision choice', 'details.integration': 'Integration', 'details.integrationState': 'Integration state', 'details.integrationHead': 'Integrated head', 'details.provenance': 'Where these facts came from', 'details.provenance.attempt': 'Attempt', 'details.provenance.review': 'Review', 'details.provenance.decision': 'Decision', 'details.provenance.integration': 'Integration', 'details.provenance.evidence': 'Evidence', 'details.provenance.sessions': 'Sessions', 'evidence.title': 'Evidence', 'evidence.load': 'Load body', 'evidence.loading': 'Loading…', 'evidence.refused': 'The server refused this body.', 'evidence.unavailable': 'Not retrievable', 'attemptState.created': 'created', 'attemptState.leased': 'leased', 'attemptState.starting': 'starting', 'attemptState.running': 'running', 'attemptState.waiting-human': 'waiting for a person', 'attemptState.settling': 'settling', 'attemptState.completed': 'completed', 'attemptState.failed': 'failed', 'attemptState.timed-out': 'timed out', 'attemptState.cancelled': 'cancelled', 'attemptState.revoked': 'revoked', 'attemptState.stale': 'stale', 'reviewState.queued': 'queued', 'reviewState.claimed': 'claimed', 'reviewState.reviewing': 'reviewing', 'reviewState.approved': 'approved', 'reviewState.rejected': 'rejected', 'reviewState.needs-evidence': 'needs evidence', 'reviewState.escalated': 'escalated', 'reviewState.cancelled': 'cancelled', 'decisionState.pending': 'pending', 'decisionState.answered': 'answered', 'decisionState.expired': 'expired', 'decisionState.cancelled': 'cancelled', 'integrationState.landing': 'landing', 'integrationState.landed': 'landed', 'integrationState.gated': 'gated', 'integrationState.cancelled': 'cancelled', 'integrationState.done': 'done', 'integrationState.needs-attention': 'needs attention', 'evidence.kind.diff': 'diff', 'evidence.kind.test': 'test', 'evidence.kind.log': 'log', 'evidence.kind.review': 'review', 'evidence.kind.build': 'build', 'evidence.kind.document': 'document', 'evidence.kind.receipt': 'receipt', 'evidence.kind.citation': 'citation', 'evidence.kind.image': 'image', 'evidence.kind.plan': 'plan', 'evidence.kind.gate': 'gate', 'evidence.kind.vcs': 'commit', 'evidence.kind.benchmark': 'benchmark', 'evidence.kind.checkpoint': 'checkpoint', 'evidence.kind.other': 'other', 'provenance.review-queue': 'review queue', 'provenance.human-decisions': 'owner decisions', 'provenance.integration-ledger': 'integration ledger', 'provenance.instance-bindings': 'session bindings', 'provenance.liveness-unknown': 'session bindings (liveness unavailable)', 'provenance.unavailable': 'unavailable' },
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\web-locales.test.mjs:64:1
+✖ P-14: dictionaryFor resolves regional and unsupported ids deliberately (0.3754ms)
+  TypeError [Error]: locales.dictionaryFor is not a function
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-locales.test.mjs:66:26)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+EXIT=1
+
+
+====================================================================================================
+## GREEN — locale-policy tests after the locales.ts change
+## source: .tmp/p14/green-p14-source.log
+====================================================================================================
+✔ P-14: the policy declares the eight platform locales and an English fallback (2.3108ms)
+✔ P-14: every platform locale is registered exactly once; ru keeps its native dictionary (1.1909ms)
+✔ P-14: the non-native locales deliberately share the English dictionary (0.2651ms)
+✔ P-14: dictionaryFor resolves regional and unsupported ids deliberately (0.8819ms)
+✔ P-14: staticTranslate resolves every key for every locale and never breaks on de/fr document.lang (2.3507ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 234.3179
+EXIT=0
+
+
+====================================================================================================
+## BUILD — web package (tsdown + client bundle) under build lock, first run
+## source: .tmp/p14/build-web.log
+====================================================================================================
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\web\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 9 files
+ℹ lib\index.js        1.09 kB │ gzip: 0.64 kB
+ℹ lib\index.js.map    1.23 kB │ gzip: 0.70 kB
+ℹ lib\index.d.ts.map  0.15 kB │ gzip: 0.14 kB
+ℹ lib\index.d.ts      1.13 kB │ gzip: 0.64 kB
+ℹ 4 files, total: 3.59 kB
+✔ Build complete in 1668ms
+web: wrote lib/client.js (206938 bytes) and lib/types/client/index.d.ts
+BUILD_EXIT=0
+
+
+====================================================================================================
+## TYPECHECK FAIL — first run after the change (noUncheckedIndexedAccess on the normalizer)
+## source: .tmp/p14/typecheck-web.log
+====================================================================================================
+src/client/locales.ts(888,59): error TS2345: Argument of type 'string | undefined' is not assignable to parameter of type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+
+
+====================================================================================================
+## TYPECHECK GREEN — web package after the fix
+## source: .tmp/p14/typecheck-web2.log
+====================================================================================================
+
+====================================================================================================
+## BUILD — web package after the type fix
+## source: .tmp/p14/build-web2.log
+====================================================================================================
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\web\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 9 files
+ℹ lib\index.js        1.09 kB │ gzip: 0.64 kB
+ℹ lib\index.js.map    1.23 kB │ gzip: 0.70 kB
+ℹ lib\index.d.ts.map  0.15 kB │ gzip: 0.14 kB
+ℹ lib\index.d.ts      1.13 kB │ gzip: 0.64 kB
+ℹ 4 files, total: 3.59 kB
+✔ Build complete in 1063ms
+web: wrote lib/client.js (206944 bytes) and lib/types/client/index.d.ts
+
+
+====================================================================================================
+## NEGATIVE CONTROL — staticTranslate broken to return the raw key -> policy test red
+## source: .tmp/p14/mutB-broken-fallback.log
+====================================================================================================
+✔ P-14: the policy declares the eight platform locales and an English fallback (1.668ms)
+✔ P-14: every platform locale is registered exactly once; ru keeps its native dictionary (0.2452ms)
+✔ P-14: the non-native locales deliberately share the English dictionary (0.197ms)
+✔ P-14: dictionaryFor resolves regional and unsupported ids deliberately (0.3251ms)
+✖ P-14: staticTranslate resolves every key for every locale and never breaks on de/fr document.lang (0.8027ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 4
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 195.0384
+
+✖ failing tests:
+
+test at tests\web-locales.test.mjs:73:1
+✖ P-14: staticTranslate resolves every key for every locale and never breaks on de/fr document.lang (0.8027ms)
+  AssertionError [ERR_ASSERTION]: de: entry.label resolved through the fallback, not rendered as its key
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-locales.test.mjs:79:14)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 'entry.label',
+    expected: 'entry.label',
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+MUTATION_EXIT=1
+
+
+====================================================================================================
+## NEGATIVE CONTROL RESTORE — source SHA256 restored, locale-policy tests green
+## source: .tmp/p14/mutB-restore.log
+====================================================================================================
+✔ P-14: the policy declares the eight platform locales and an English fallback (1.2887ms)
+✔ P-14: every platform locale is registered exactly once; ru keeps its native dictionary (0.2002ms)
+✔ P-14: the non-native locales deliberately share the English dictionary (0.2766ms)
+✔ P-14: dictionaryFor resolves regional and unsupported ids deliberately (0.3511ms)
+✔ P-14: staticTranslate resolves every key for every locale and never breaks on de/fr document.lang (1.7019ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 187.1378
+MUTATION_RESTORE_EXIT=0
+
+
+====================================================================================================
+## FINAL — all web client suites (web-attention, web-board, web-drag-scroll, web-locales, web-motion, web-moves, web-routes, ui-attributes)
+## source: .tmp/p14/final-web-suites.log
+====================================================================================================
+✔ every data attribute the panel anchors on lives in the data-mw- namespace (19.3106ms)
+✔ the view state of the panel lives in the slot store and survives a remount (27.9493ms)
+✔ T08-F2: no resolve controls without the published command surface and capability (86.3423ms)
+✔ T08-F2: exactly the published actions render, in the server's order (4.7417ms)
+✔ T08-F2: an action the capability does not publish cannot be opened or sent (27.7198ms)
+✔ T08-F2: the missing evidence is explained and the withheld action is absent (13.4173ms)
+✔ T08-F2: a capability that publishes no action says so instead of guessing (2.639ms)
+✔ T08-F2: the note is required for a terminal action and the request carries the published revision (24.93ms)
+✔ T08-F2: Escape closes the sheet without resolving, and nothing is sent (3.0841ms)
+✔ T08-F2: retry needs no note, and an unrecorded card's request names no trigger (6.6622ms)
+✔ T08-F2: a card in flight cannot be resolved twice (3.4756ms)
+✔ T08-F2: a typed refusal closes the sheet, shows its code and re-reads the board (17.3137ms)
+✔ T08-F2: a note refusal keeps the sheet and the typed note, and says why inside it (3.5811ms)
+✔ T08-F2: an answer that never arrived is an alert, and the next snapshot settles it (26.6223ms)
+✔ T08-F2: an unconfirmed answer the board does not settle is an alert, never a success (11.3134ms)
+✔ T08-F2: a typed state-unknown answer is an alert naming unknown-outcome (D-38) (7.1275ms)
+✔ T08-F2: closing the resolve sheet returns focus to the card, then to all statuses when it left the board (2.9072ms)
+✔ T08-F2: the inspector reads the card's pending decision from the owner route (3.1869ms)
+✔ T08-F2: a choice that needs no reason is answered at once with the published revision and epoch (2.9978ms)
+✔ T08-F2: a choice that needs a reason asks for it before any answer is sent (14.5762ms)
+✔ T08-F2: an answer whose reply was lost is an alert, never a silent success (4.668ms)
+✔ T08-F2: a decision closed meanwhile disappears instead of being answered again (2.5351ms)
+✔ T08-F2: an inferred trigger is marked as inferred and the card waits on a person (1.6215ms)
+✔ T08-F2 limit: the badge reads the published decision, not an unpublished attempt state (5.5733ms)
+✔ T08-F2 review fix: a lease-less snapshot's derived trigger stays inferred, never "recorded" (11.8592ms)
+✔ T08-F2: a card whose trigger was never recorded says so, in the card and in the inspector (2.2805ms)
+✔ T08-F2: a recorded trigger names its provenance in the inspector (1.6538ms)
+✔ T08-F2: every action, evidence token and refusal the contract publishes has words (0.5663ms)
+✔ T08-F2: no stop control is invented — only the published capability renders (2.394ms)
+✔ T08-F2: the resolve styles exist and honour the motion preference (0.426ms)
+✔ B-04: six visible lanes, with cancelled and superseded kept in the semantic mapping (9.8753ms)
+✔ B-04: needs-attention is an exception and blocked is queued work (ADR-030 §3) (0.4601ms)
+✔ B-05: visible lanes exclude ideas and the closed history without changing contract zones (0.4775ms)
+✔ B-30: the strip takes over at 1099 px and the list below 640 px (0.416ms)
+✔ B-29: the bundle carries no colour literal, and every bridged token has a fallback (2.4011ms)
+✔ B-29: motion and contrast preferences are honoured by the stylesheet (0.2565ms)
+✔ B-29: ru and en dictionaries carry the same closed key set, none empty (1.4871ms)
+✔ feed: a frame with the held cursor never refetches; a new cursor refetches once (16.2371ms)
+✔ feed: concurrent refreshes coalesce, and a first failure reads as offline (2.0226ms)
+✔ feed: the stream stays open for a grace period after the last view unmounts (0.8073ms)
+✔ feed: only a well-formed envelope is a snapshot (0.2624ms)
+✔ B-31: every card renders once, in its lane, with its exact state as a machine word (23.2063ms)
+✔ B-31: an attention card names its concrete trigger; others carry none (15.6245ms)
+✔ B-33: a degraded snapshot shows its age, marks stale lanes and offers a reachable retry (13.0972ms)
+✔ B-33: unavailable, offline, empty and loading never look alike (14.1144ms)
+✔ B-26: the page retains the feed while mounted, and unloading removes every registration (9.8117ms)
+✔ B-29: the locale service supplies the words when the page has one (1.9124ms)
+✔ review M2: a stream the browser closed for good is reopened with backoff, and the board re-read (3.9849ms)
+✔ SSE pressure: reopening an existing stream refreshes the snapshot without an invalidate (3.9253ms)
+✔ review M2: a failed first read retries on its own, and a stream that opens later fetches (1.8491ms)
+✔ review m5: a degraded board that never read anything does not date cards it does not have (4.326ms)
+✔ review NIT: a persisted focus that names no lane shows every lane (4.9805ms)
+✔ GUI preview: all-status control clears a focused lane without changing cards (6.9023ms)
+✔ GUI adoption: a persisted closed lane falls back to all visible tasks and honest counts (3.3541ms)
+✔ GUI adoption: closed-only history shows a board empty state without claiming the graph is empty (1.3729ms)
+✔ GUI preview: selected task opens an independent inspector; its close preserves lane focus (3.346ms)
+✔ GUI preview: inspector retains the concrete attention trigger (2.0002ms)
+✔ T08-F2: the card shows the trigger the capability published, its provenance and the waiting badge (1.983ms)
+✔ T08-F2: an unrecorded trigger is shown as not recorded rather than invented (4.5953ms)
+✔ T08-F2: the inspector footer renders only what the card capability published (58.7541ms)
+✔ GUI adoption: an externally removed inspector restores only its own focus (4.9171ms)
+✔ T10: the single inspector renders the batched facts, their provenance and the evidence refs (2.4337ms)
+✔ T10: an evidence body is read on demand through the bounded route, never carried in the snapshot (5.2233ms)
+✔ T10: a refused evidence body is shown as the server code and not retried by itself (2.7194ms)
+✔ drag edge scrolling is proportional, bounded and stationary away from the edges (1.1326ms)
+✔ drag scrolling updates the gap and stops at drop, outside the board and on disposal (12.9651ms)
+✔ P-14: the policy declares the eight platform locales and an English fallback (1.9239ms)
+✔ P-14: every platform locale is registered exactly once; ru keeps its native dictionary (0.283ms)
+✔ P-14: the non-native locales deliberately share the English dictionary (0.2174ms)
+✔ P-14: dictionaryFor resolves regional and unsupported ids deliberately (0.492ms)
+✔ P-14: staticTranslate resolves every key for every locale and never breaks on de/fr document.lang (1.8534ms)
+✔ layout motion waits for an own confirmed pointer move and never replays its receipt (3.6409ms)
+✔ keyboard, refusal, resized and scrolled layouts do not get positional motion (0.462ms)
+✔ layout reads stay bounded on a 2000-card column scrolled near its end (1.8054ms)
+✔ reduced motion suppresses translation and removes its listener on dispose (0.2887ms)
+✔ GUI review: a late moved answer cannot replace another card's draft or take its focus (50.6037ms)
+✔ GUI review: a late refused answer cannot replace another card's draft or take its focus (15.5566ms)
+✔ GUI review: ending a drag before its first animation frame cannot leave lanes dimmed (5.5339ms)
+✔ GUI review: an earlier refusal stays inside the active move dialog instead of covering its actions (5.3167ms)
+✔ B-35 (а): while a card is dragged, exactly the lanes the server allows are lit — for all 16 states (47.6284ms)
+✔ B-35 (а): a refused lane takes no drop; a lit one does, and names why a refusal is refused (1.6755ms)
+✔ B-35 (б): a drop writes nothing in the UI — it sends one intent and waits for the server (3.8871ms)
+✔ B-35 (в): a drop into blocked without a reason opens the reason step and sends nothing (17.1127ms)
+✔ B-35 (г): cancellation remains available from the menu after removing the closed column (3.3635ms)
+✔ B-35 (д): two gestures are two operation ids against the same revision — the server keeps one (3.4763ms)
+✔ B-35 (е): the UI speaks reorder and rezone; board.move is gone from the package (5.0446ms)
+✔ B-35: a refusal is an alert with its words, and a stale one re-reads the board (14.5824ms)
+✔ B-35: a card in flight is marked busy and cannot be dragged again (2.2979ms)
+✔ review M2: in a lane of two zones, the card lands among the cards of its target zone (3.3625ms)
+✔ B-35: a read-only board (no moves in the snapshot) offers no drag and no move control (1.1362ms)
+✔ B-35: the queue lane draws two zones, so the card under the pointer names the target state (0.2382ms)
+✔ B-34: M opens the move menu with exactly the server's targets; Escape closes it (1.9765ms)
+✔ B-34: choosing a target that needs no reason sends at once; one that does asks first (11.8484ms)
+✔ B-34: Alt+ArrowUp / Alt+ArrowDown reorder inside the zone with the right neighbours (3.938ms)
+✔ B-34: the reorder steps skip the other zone a lane draws (0.3457ms)
+✔ B-34: a card that cannot change state says so in its menu and still offers the order steps (1.3949ms)
+✔ B-34: every move control is a button reachable by Tab, announced with its shortcut (1.5229ms)
+✔ review M2: letting a card go in its own gap is no move at all; a gap elsewhere is exactly that gap (2.5557ms)
+✔ review M2: a card alone in its zone, dropped anywhere in its own lane, stays put (2.072ms)
+✔ review M3: the gap under the pointer shows an insertion line, and only in a lane that takes the card (1.768ms)
+✔ review m8: with one lane focused, the rail segments of the card's targets take the drop (4.2264ms)
+✔ review m6: the revision sent is the one the gesture saw, not the one at confirm time (8.9004ms)
+✔ review m4: a state change whose place was lost is reported as partial, not as "did not move" (2.6121ms)
+✔ review m10: a refusal stays until dismissed; a landed move is announced in a region that is always there (2.5669ms)
+✔ review m10: closing the sheet asks for focus back on the card (2.8625ms)
+✔ review m11: a finished card is told apart from one its run moves (1.2796ms)
+✔ layout: a lane scrolls its own cards under a fixed header, so a long lane never spills (4.0202ms)
+✔ review m1: M opens the menu by the physical key, so a Russian layout works too (2.5529ms)
+✔ review M1: after a keyboard move focus is asked for only once the card is where the board shows it (5.7916ms)
+✔ review m6: an id that cannot be made is an unknown outcome, not a silent nothing (3.0873ms)
+✔ review m11: a refused sheet move keeps the sheet and the typed reason, and says why inside it (2.2931ms)
+✔ review m10/m11: a sheet or a drag whose card left the board ends with it (0.4454ms)
+✔ live check: an unknown outcome is settled by the next board — a card that shows its new state did move (2.4103ms)
+✔ delta review: "unknown" and "internal" answers are unknown outcomes the next board settles (3.548ms)
+✔ GUI preview: inspector M opens the selected task move menu (2.988ms)
+✔ GUI preview: inspector Alt+Down preserves keyboard reorder (6.9547ms)
+✔ GUI preview: a late reorder answer leaves another inspector focused (6.6844ms)
+✔ GUI review: a move out of a focused lane returns focus to all statuses (2.1694ms)
+✔ GUI adoption: a hidden closed inspector does not swallow a visible task focus return (1.9165ms)
+✔ motion receipts are pointer-only, server-confirmed and never enter the API intent (4.2856ms)
+✔ drag insertion on a large lane measures a logarithmic number of card rectangles (45.0755ms)
+✔ cancelling explains that the task leaves the board instead of promising a closed column (1.8155ms)
+✔ three exact routes are produced, at the documented paths (3.7435ms)
+✔ a composed operator adds the resolve-attention route as a fourth exact path (1.1352ms)
+✔ snapshot: a rejected request is answered 403 or 401 before the board is touched (4.5401ms)
+✔ snapshot: without a connection service every request fails closed with 503 (0.4132ms)
+✔ snapshot: a fence that throws is a refusal, not a pass (0.3438ms)
+✔ snapshot: a non-GET method is 405 with an allow header, JSON error, no fence and no board (0.7322ms)
+✔ events: a rejected request is answered 403 or 401 before the board is touched (0.5692ms)
+✔ events: without a connection service every request fails closed with 503 (0.147ms)
+✔ events: a fence that throws is a refusal, not a pass (0.3241ms)
+✔ events: a non-GET method is 405 with an allow header, JSON error, no fence and no board (0.3284ms)
+✔ snapshot: GET returns the envelope with no-store and the exact snapshot (0.4354ms)
+✔ snapshot: HEAD answers the headers without a body (0.1975ms)
+✔ snapshot: a board failure is a 500 envelope that leaks no message, stack or path (0.2953ms)
+✔ events: headers, retry, and the current frame as an id + data event (0.4691ms)
+✔ events: ?after= equal to the current cursor suppresses the initial frame (0.2332ms)
+✔ events: Last-Event-ID is honoured like ?after=, and a stale cursor still gets the current frame (0.2086ms)
+✔ events: a frame is never written twice for the same cursor (0.1243ms)
+✔ events: a board that has not read yet produces its first frame from the first read (0.2273ms)
+✔ events: the heartbeat is a comment on the injected interval and is not a frame (0.3057ms)
+✔ events: close clears the interval and unsubscribes exactly once, whichever side closes (0.5584ms)
+✔ events: a connection that closes before the first read finishes leaves nothing behind (23.1272ms)
+✔ events: a write that throws closes the stream instead of escaping (0.4637ms)
+✔ SSE pressure: initial closes a slow writer and stops its buffer growth (3.2811ms)
+✔ SSE pressure: invalidate closes a slow writer and stops its buffer growth (1.5827ms)
+✔ SSE pressure: heartbeat closes a slow writer and stops its buffer growth (1.1726ms)
+✔ review M1: closeAll ends every open stream, its keep-alive and its subscription (0.5843ms)
+✔ review M1: a board that stops ends the streams built on it (0.4579ms)
+✔ review NIT: open streams are capped, and the cap answers 503 after the fence (0.2157ms)
+✔ T10: a composed evidence reader adds the bounded body route as a fourth exact path (0.2395ms)
+✔ T10: the evidence route fences before the store is touched (0.5005ms)
+✔ T10: the evidence route serves one body with the board headers (0.3703ms)
+✔ T10: a malformed or method-mismatched evidence request never reaches the reader (2.2571ms)
+✔ T10: every evidence refusal maps onto a stable HTTP status and code (0.5711ms)
+✔ T10: a throwing evidence reader is a 500 without its message (0.5171ms)
+ℹ tests 156
+ℹ suites 0
+ℹ pass 156
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 791.5718
+FINAL_WEB_SUITES_EXIT=0
+
+
+====================================================================================================
+## FINAL typecheck — web package
+## source: .tmp/p14/final-typecheck.log
+====================================================================================================
+FINAL_TYPECHECK_EXIT=0
+
+
+====================================================================================================
+## FINAL bundle check — built client.js size and locale-registration probe (note: the minified payload is asserted by the web-board B-29 registration test)
+## source: .tmp/p14/bundle-check.log
+====================================================================================================
+bundle-bytes 206944
+locale-keys-in-bundle: pattern-not-found
+
+
+====================================================================================================
+## tracked-file diffstat (P-14 scope) and ripple
+====================================================================================================
+ packages/web/src/client/locales.ts | 81 ++++++++++++++++++++++++++++++++++----
+ tests/web-board.test.mjs           |  4 +-
+ 2 files changed, 76 insertions(+), 9 deletions(-)
+new test file: tests/web-locales.test.mjs (5 tests)
+locales.ts SHA256 after mutation restore: 9F14D67D1014D2C95B42FE845540455AA75966F0F4572760577AF15B584E8A5F

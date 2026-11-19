@@ -1,0 +1,43 @@
+▶ P-13 E-03 host version classification
+  ✔ classifies the tested target, admitted-untested, refused and unknown versions (1.5295ms)
+  ✔ tested versions come from the single target source, not a literal copy (0.2577ms)
+✔ P-13 E-03 host version classification (2.9317ms)
+▶ D-1 session reader: prefer inspect, fall back to sessionQuery.observeSession
+  ✔ uses the controller inspect when the host still answers it (0.7154ms)
+  ✔ falls back to sessionQuery.observeSession on 0.2.2 and materializes + disposes the lease (3.8651ms)
+  ✔ refuses with runtime-unavailable when the host answers neither reader (5.1906ms)
+✔ D-1 session reader: prefer inspect, fall back to sessionQuery.observeSession (13.1953ms)
+▶ D-1 mount: 0.2.2 registers the adapters; no reader is a typed refusal
+  ✔ registers both adapters on a 0.2.2-shape host (no inspect, observeSession present) (1.4088ms)
+  ✔ registers on a 0.2.1-shape host (inspect present, no sessionQuery) (0.5136ms)
+  ✔ negative control: 0.2.2 controller without the replacement reader is a typed refusal, not a silent skip (0.3742ms)
+  ✔ absent session controller is a typed refusal (0.2738ms)
+✔ D-1 mount: 0.2.2 registers the adapters; no reader is a typed refusal (4.4061ms)
+▶ P-13 preflight report: structured, loud, fail-closed
+  ✔ reports a tested host as ready and shares the target evidence (2.9026ms)
+  ✔ in-range-but-untested host emits a mandatory structured diagnostic (not console.warn only) (3.6433ms)
+  ✔ unsupported host is fail-closed with a typed refusal code (2.5924ms)
+  ✔ missing required service is fail-closed and named (2.4019ms)
+  ✔ folds the runtime-mount refusal into the preflight (D-1 fail-closed) (0.3903ms)
+  ✔ publishes the report as one structured event and logs the refusal loudly (14.1165ms)
+✔ P-13 preflight report: structured, loud, fail-closed (26.5939ms)
+▶ P-13 web fail-state contract and boot self-check
+  ✔ the fail-state map is the documented set (0.2131ms)
+  ✔ classifies probe outcomes into the fail-state vocabulary (0.1961ms)
+  ✔ reports the fail state instead of leaving the panel silently empty (negative control) (9.6261ms)
+  ✔ a throwing probe is a fail state, never a silent success (6.1132ms)
+  ✔ times a hung probe out into the timeout state (34.7195ms)
+  ✔ a stopped self-check reports nothing (7.434ms)
+✔ P-13 web fail-state contract and boot self-check (59.6239ms)
+▶ D-1 source guard: no call site reaches the removed inspect directly
+  ✔ every read goes through readDshSession (0.5071ms)
+  ✔ the mount reports a typed refusal instead of a boolean (0.3329ms)
+✔ D-1 source guard: no call site reaches the removed inspect directly (1.153ms)
+ℹ tests 23
+ℹ suites 6
+ℹ pass 23
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 349.2755

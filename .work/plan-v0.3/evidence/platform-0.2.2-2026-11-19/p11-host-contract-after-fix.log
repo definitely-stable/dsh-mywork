@@ -1,0 +1,50 @@
+ok   preflight: HEAD is the pinned target commit (9c2670d3bce5275e0d1610272958121af87787bb vs 9c2670d3bce5275e0d1610272958121af87787bb)
+ok   preflight: worktree is clean (clean)
+ok   preflight: repository version (0.2.2-rc.5)
+ok   preflight: app-boot version (admission code) (0.2.2-rc.5)
+ok   preflight: tag present (analysis-dsh-v0.2.2-rc.5)
+
+# process level (isolated DSH_HOME=C:\Users\Dmitry\AppData\Local\Temp\dsh-p11-host-contract-30924\home)
+ok   sdk-minimal profile composition (--from-default-profile sdk-minimal --dump-config) -> exit 0 in 575ms; composed sdk-minimal tree printed
+ok   clean sdk-minimal host boot (isolated DSH_HOME, stdin EOF) -> exit 0 in 4714ms; host process exited 0 after composing and mounting the target tree
+ok   web profile composition dump (rows that provide the canonical services) -> exit 0 in 1012ms; session-controller:present webserver:present connection:present session-query:present tools:present token-meter:present llm:present
+
+# structural level (target sources via git grep; MyWork mirror via file reads)
+--   sessionController.inspect: removed-as-declared (packages/api/session-controller/src) | mywork mirror: missing
+ok   sessionController.resolveAgent: present packages/api/session-controller/src/agent.ts:130:      const found = await this.resolveAgent(sessionId) | mywork mirror: present
+ok   sessionController.create: present packages/api/session-controller/src/index.ts:306:  @Remote('create') | mywork mirror: present
+ok   sessionController.list: present packages/api/session-controller/src/index.ts:281:  @Remote('list') | mywork mirror: present
+ok   sessionController.follow: present packages/api/session-controller/src/index.ts:610:  follow(request: SessionFollowRequest, signal: AbortSignal): AsyncIterable<SessionFollowFrame> { | mywork mirror: present
+ok   sessionController.prompt: present packages/api/session-controller/src/client/sessions/session.ts:270:  async prompt( | mywork mirror: present
+ok   sessionController.cancel: present packages/api/session-controller/src/commands.ts:526:  cancel(request: SessionCancelRequest): SessionCancelValue { | mywork mirror: present
+ok   sessionController.selectModel: present packages/api/session-controller/src/index.ts:316:  @Remote('selectModel') | mywork mirror: present
+ok   agents.get: present packages/core/agent/src/index.ts:246:export class AgentRegistry extends Service { | mywork mirror: present
+ok   commands.execute: present packages/interaction/commands/src/index.ts:263:export class CommandRuntime extends TypertRemoteService { | mywork mirror: present
+ok   tokenMeter.measure: present packages/llm/token-meter/src/index.ts:151:  measure(session: Session, requestHeader?: EpochHeader): TokenMeasurement { | mywork mirror: present
+ok   llm.{listProviders,listModels,resolveModelInfo}: present packages/llm/llm/src/index.ts:275:  listModels(_provider: string): Promise<readonly LlmModelInfo[]> { | mywork mirror: present
+ok   tools.register: present packages/core/tools/src/index.ts:128:  register(definition: ToolDefinition, options: ToolRegistrationOptions = {}): () => void { | mywork mirror: present
+ok   webServer.register+connection.requestRejection: present packages/client/connection/src/rpc-host.ts:123:  requestRejection(request: ConnectionTrustRequest): ConnectionRequestRejection { | mywork mirror: present
+ok   productTelemetry (optional probe): present packages/bundle/web-app/tests/product-analytics.spec.ts:46:    expect(ctx.get('productTelemetry')).toBeUndefined() | mywork mirror: present
+ok   client slots + locale: present packages/client/AGENTS.md:152:4. **Registering into another package's slot**: apply order is unconstrained, and a business service is not a declaration barrier. Use `ctx.slots.inject(name, () => ctx.slots.register(...))`; it waits on the actual declaration, removes the contribution when that declaration collapses, reruns after redeclaration, and leaves with the caller's plugin fiber. Return a generator yielding each registration when several contributions must install and roll back atomically. A bare `slots.register` into an undeclared slot remains an error; keep service edges only for services the contribution actually reads. | mywork mirror: present
+ok   Cordis core Service/ctx.effect/inject: present vendor/cordis/src/events.ts:143:        return this.fiber.effect(() => hooks[method](listener), 'ctx.on("internal/update")') | mywork mirror: present
+
+# seam -> status table
+| sessionController.inspect | changed | removed-as-declared | missing | - |
+| sessionController.resolveAgent | present | present | present | packages/api/session-controller/src/agent.ts:130:      const found = await this.resolveAgent(sessionId) |
+| sessionController.create | present | present | present | packages/api/session-controller/src/index.ts:306:  @Remote('create') |
+| sessionController.list | present | present | present | packages/api/session-controller/src/index.ts:281:  @Remote('list') |
+| sessionController.follow | present | present | present | packages/api/session-controller/src/index.ts:610:  follow(request: SessionFollowRequest, signal: AbortSignal): AsyncIterable<SessionFollowFrame> { |
+| sessionController.prompt | present | present | present | packages/api/session-controller/src/client/sessions/session.ts:270:  async prompt( |
+| sessionController.cancel | present | present | present | packages/api/session-controller/src/commands.ts:526:  cancel(request: SessionCancelRequest): SessionCancelValue { |
+| sessionController.selectModel | present | present | present | packages/api/session-controller/src/index.ts:316:  @Remote('selectModel') |
+| agents.get | present | present | present | packages/core/agent/src/index.ts:246:export class AgentRegistry extends Service { |
+| commands.execute | present | present | present | packages/interaction/commands/src/index.ts:263:export class CommandRuntime extends TypertRemoteService { |
+| tokenMeter.measure | present | present | present | packages/llm/token-meter/src/index.ts:151:  measure(session: Session, requestHeader?: EpochHeader): TokenMeasurement { |
+| llm.{listProviders,listModels,resolveModelInfo} | present | present | present | packages/llm/llm/src/index.ts:275:  listModels(_provider: string): Promise<readonly LlmModelInfo[]> { |
+| tools.register | present | present | present | packages/core/tools/src/index.ts:128:  register(definition: ToolDefinition, options: ToolRegistrationOptions = {}): () => void { |
+| webServer.register+connection.requestRejection | present | present | present | packages/client/connection/src/rpc-host.ts:123:  requestRejection(request: ConnectionTrustRequest): ConnectionRequestRejection { |
+| productTelemetry (optional probe) | optional | present | present | packages/bundle/web-app/tests/product-analytics.spec.ts:46:    expect(ctx.get('productTelemetry')).toBeUndefined() |
+| client slots + locale | present | present | present | packages/client/AGENTS.md:152:4. **Registering into another package's slot**: apply order is unconstrained, and a business service is not a declaration barrier. Use `ctx.slots.inject(name, () => ctx.slots.register(...))`; it waits on the actual declaration, removes the contribution when that declaration collapses, reruns after redeclaration, and leaves with the caller's plugin fiber. Return a generator yielding each registration when several contributions must install and roll back atomically. A bare `slots.register` into an undeclared slot remains an error; keep service edges only for services the contribution actually reads. |
+| Cordis core Service/ctx.effect/inject | present | present | present | vendor/cordis/src/events.ts:143:        return this.fiber.effect(() => hooks[method](listener), 'ctx.on("internal/update")') |
+
+host-contract: PASS (17 canonical seams, 17 resolved, 1 changed)

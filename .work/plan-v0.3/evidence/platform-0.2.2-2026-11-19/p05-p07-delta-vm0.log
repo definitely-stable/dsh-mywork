@@ -1,0 +1,260 @@
+# V-M0 delta fixes (task-24) evidence logs — campaign 29, m0-target
+# repo HEAD de568f21a3b767348c398ea9b5d22e20ea2fce25; pinned Node v24.22.1
+
+
+====================================================================================================
+## TESTS — new/updated citation-gate suite after the retired-range rule extension (13 tests)
+## source: .tmp/vm0fix/tests1.log
+====================================================================================================
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'later.txt', LF will be replaced by CRLF the next time Git touches it
+✔ without the corpus the gate reports repository-only scope and still checks the README (127.2098ms)
+✔ a stale citation in the README fails the repository-only scope (122.5574ms)
+✔ an explicitly requested corpus that is missing stays a hard error (91.2111ms)
+✔ with the corpus present the gate reports full scope and the repository target source (110.058ms)
+✔ full scope fails when the delta document stops naming the runtime version (96.4577ms)
+✔ full scope still fails on a stale citation inside the corpus (104.2625ms)
+✔ the workspace manifests are scanned in either scope (129.5902ms)
+✔ an unmarked retired-target citation in an active document fails the gate (110.8875ms)
+✔ the retired target may be cited where the line says it is historical (94.3539ms)
+✔ an unmarked retired range in an active document fails the gate (V-M0 §3.2) (102.8779ms)
+✔ the retired range may be cited where the line says it is historical (V-M0 §3.2) (100.2316ms)
+✔ a checkout is the target source and its commit is the positive control (700.3165ms)
+✔ a checkout whose HEAD the delta document does not name fails the positive control (1063.1178ms)
+ℹ tests 13
+ℹ suites 0
+ℹ pass 13
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3245.8037
+TESTS_EXIT=0
+
+
+====================================================================================================
+## REAL GATE PRE-MARKER — first run with the extended rule: 3 retired-range findings (master plan 292 + two active docs to annotate)
+## source: .tmp/vm0fix/gate-pre-marker.log
+====================================================================================================
+check-plan-citations: scope=full plan=H:\Repo\DSH-MyWork\.work\plan-v0.3 version=0.2.2-rc.5 commit=9c2670d3b target=repository
+check-plan-citations: target=repository — version and commit come from scripts/dsh-target.mjs, not from a source checkout; the positive controls are repository-scoped, not runtime-verified (pass --dsh-checkout for a runtime-anchored run)
+  retired-range-unmarked: 01-MASTER-PLAN.md:292: | D04 | Peer/версии/распространение | `peerDependencies` по имени пакета платформы + `@deepseek-ai/dsh: >=0.1.7-rc.2 <0.3.0-0` (**пересмотрено 2026-10-03**, §1.
+  retired-range-unmarked: 10-DECISIONS.md:1870: | D04 | Как распространять и что с `private`? | `peerDependencies` по пакетам — диапазон **`">=0.1.7-rc.2 <0.3.0-0"`** (верхняя граница именно с `-0`; разбор ло
+  retired-range-unmarked: 29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md:41: | Установленный web | 0.1.0, старый range `>=0.1.7-rc.2 <0.3.0-0`, tarball 17.10 | там же; `.tmp/pack/dsh-mywork-web-0.1.0.tgz` |
+check-plan-citations: FAIL (3 findings, 0 control failures)
+check-plan-citations: advisory — 24 line references to other plan documents (canon §15.6 prefers step/card IDs; not enforced here)
+  advisory: 01-MASTER-PLAN.md:531
+  advisory: 01-MASTER-PLAN.md:567
+  advisory: 01-MASTER-PLAN.md:580
+  advisory: 10-DECISIONS.md:143
+  advisory: 10-DECISIONS.md:278
+  advisory: 10-DECISIONS.md:292
+  advisory: 10-DECISIONS.md:298
+  advisory: 10-DECISIONS.md:300
+  advisory: 10-DECISIONS.md:343
+  advisory: 10-DECISIONS.md:355
+  advisory: … 14 more
+GATE_PRE_EXIT=1
+
+
+====================================================================================================
+## REAL GATE AFTER MARKERS — repository scope, exit 0 PASS
+## source: .tmp/vm0fix/gate-post-marker.log
+====================================================================================================
+check-plan-citations: scope=full plan=H:\Repo\DSH-MyWork\.work\plan-v0.3 version=0.2.2-rc.5 commit=9c2670d3b target=repository
+check-plan-citations: target=repository — version and commit come from scripts/dsh-target.mjs, not from a source checkout; the positive controls are repository-scoped, not runtime-verified (pass --dsh-checkout for a runtime-anchored run)
+check-plan-citations: PASS (scope=full)
+check-plan-citations: advisory — 24 line references to other plan documents (canon §15.6 prefers step/card IDs; not enforced here)
+  advisory: 01-MASTER-PLAN.md:531
+  advisory: 01-MASTER-PLAN.md:567
+  advisory: 01-MASTER-PLAN.md:580
+  advisory: 10-DECISIONS.md:143
+  advisory: 10-DECISIONS.md:278
+  advisory: 10-DECISIONS.md:292
+  advisory: 10-DECISIONS.md:298
+  advisory: 10-DECISIONS.md:300
+  advisory: 10-DECISIONS.md:343
+  advisory: 10-DECISIONS.md:355
+  advisory: … 14 more
+GATE_POST_EXIT=0
+
+
+====================================================================================================
+## REAL GATE AFTER MARKERS — checkout scope, exit 0 PASS
+## source: .tmp/vm0fix/gate-post-marker-checkout.log
+====================================================================================================
+check-plan-citations: scope=full plan=H:\Repo\DSH-MyWork\.work\plan-v0.3 version=0.2.2-rc.5 commit=9c2670d3b target=checkout
+check-plan-citations: PASS (scope=full)
+check-plan-citations: advisory — 24 line references to other plan documents (canon §15.6 prefers step/card IDs; not enforced here)
+  advisory: 01-MASTER-PLAN.md:531
+  advisory: 01-MASTER-PLAN.md:567
+  advisory: 01-MASTER-PLAN.md:580
+  advisory: 10-DECISIONS.md:143
+  advisory: 10-DECISIONS.md:278
+  advisory: 10-DECISIONS.md:292
+  advisory: 10-DECISIONS.md:298
+  advisory: 10-DECISIONS.md:300
+  advisory: 10-DECISIONS.md:343
+  advisory: 10-DECISIONS.md:355
+  advisory: … 14 more
+GATE_POST_CHECKOUT_EXIT=0
+
+
+====================================================================================================
+## MUTATIONS — each appended marker stripped in turn -> gate exit 1 with the named finding; restore SHA256 verified -> gate exit 0
+## source: .tmp/vm0fix/mutations.log
+====================================================================================================
+# V-M0 delta mutations (task-24)
+## M1-master-plan-292
+file: .work/plan-v0.3/01-MASTER-PLAN.md
+MUTATION_EXIT=1
+FINDING=retired-range-unmarked: 01-MASTER-PLAN.md:292: | D04 | Peer/версии/распространение | `peerDependencies` по имени пакета платформы + `@deepseek-ai/dsh: >=0.1.7-rc.2 <0.3.0-0` (**пересмотрено 2026-10-03**, §1. || check-plan-citations: FAIL (1 findings, 0 control failures)
+RESTORE_SHA_MATCH=True
+RESTORE_GATE_EXIT=0
+
+## M2-plan29-41
+file: .work/plan-v0.3/29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md
+MUTATION_EXIT=1
+FINDING=retired-range-unmarked: 29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md:41: | Установленный web | 0.1.0, старый range `>=0.1.7-rc.2 <0.3.0-0`, tarball 17.10 | там же; `.tmp/pack/dsh-mywork-web-0.1.0.tgz` | || check-plan-citations: FAIL (1 findings, 0 control failures)
+RESTORE_SHA_MATCH=True
+RESTORE_GATE_EXIT=0
+
+## M3-decisions-1870
+file: .work/plan-v0.3/10-DECISIONS.md
+MUTATION_EXIT=1
+FINDING=retired-range-unmarked: 10-DECISIONS.md:1870: | D04 | Как распространять и что с `private`? | `peerDependencies` по пакетам — диапазон **`">=0.1.7-rc.2 <0.3.0-0"`** (верхняя граница именно с `-0`; разбор ло || check-plan-citations: FAIL (1 findings, 0 control failures)
+RESTORE_SHA_MATCH=True
+RESTORE_GATE_EXIT=0
+
+
+
+====================================================================================================
+## FINAL TESTS — plan-citations suite, 13/13 pass exit 0
+## source: .tmp/vm0fix/tests-final.log
+====================================================================================================
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'later.txt', LF will be replaced by CRLF the next time Git touches it
+✔ without the corpus the gate reports repository-only scope and still checks the README (85.3464ms)
+✔ a stale citation in the README fails the repository-only scope (87.8691ms)
+✔ an explicitly requested corpus that is missing stays a hard error (95.6259ms)
+✔ with the corpus present the gate reports full scope and the repository target source (122.0346ms)
+✔ full scope fails when the delta document stops naming the runtime version (126.8421ms)
+✔ full scope still fails on a stale citation inside the corpus (131.5344ms)
+✔ the workspace manifests are scanned in either scope (133.8628ms)
+✔ an unmarked retired-target citation in an active document fails the gate (153.6052ms)
+✔ the retired target may be cited where the line says it is historical (122.0506ms)
+✔ an unmarked retired range in an active document fails the gate (V-M0 §3.2) (133.0317ms)
+✔ the retired range may be cited where the line says it is historical (V-M0 §3.2) (131.1901ms)
+✔ a checkout is the target source and its commit is the positive control (749.4372ms)
+✔ a checkout whose HEAD the delta document does not name fails the positive control (947.636ms)
+ℹ tests 13
+ℹ suites 0
+ℹ pass 13
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3205.5273
+TESTS_FINAL_EXIT=0
+
+
+====================================================================================================
+## FINAL TESTS — dsh-target suite (README assert remains green), 4/4 pass exit 0
+## source: .tmp/vm0fix/dsh-target-final.log
+====================================================================================================
+✔ P-01 target constants are one coherent statement (1.6073ms)
+✔ P-01 both delivered bundles declare the supported range (D-02) (0.6949ms)
+✔ P-01 CI installs the exact target CLI and carries no stale DSH pin (P-04) (0.5366ms)
+✔ P-01 README names the target and the range, not the retired single-version claim (P-06) (0.5698ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 108.7635
+DSH_TARGET_EXIT=0
+
+
+====================================================================================================
+## FINAL GATE — repository scope exit 0
+## source: .tmp/vm0fix/gate-final-repo.log
+====================================================================================================
+check-plan-citations: scope=full plan=H:\Repo\DSH-MyWork\.work\plan-v0.3 version=0.2.2-rc.5 commit=9c2670d3b target=repository
+check-plan-citations: target=repository — version and commit come from scripts/dsh-target.mjs, not from a source checkout; the positive controls are repository-scoped, not runtime-verified (pass --dsh-checkout for a runtime-anchored run)
+check-plan-citations: PASS (scope=full)
+check-plan-citations: advisory — 24 line references to other plan documents (canon §15.6 prefers step/card IDs; not enforced here)
+  advisory: 01-MASTER-PLAN.md:531
+  advisory: 01-MASTER-PLAN.md:567
+  advisory: 01-MASTER-PLAN.md:580
+  advisory: 10-DECISIONS.md:143
+  advisory: 10-DECISIONS.md:278
+  advisory: 10-DECISIONS.md:292
+  advisory: 10-DECISIONS.md:298
+  advisory: 10-DECISIONS.md:300
+  advisory: 10-DECISIONS.md:343
+  advisory: 10-DECISIONS.md:355
+  advisory: … 14 more
+GATE_FINAL_REPO_EXIT=0
+
+
+====================================================================================================
+## FINAL GATE — checkout scope exit 0
+## source: .tmp/vm0fix/gate-final-checkout.log
+====================================================================================================
+check-plan-citations: scope=full plan=H:\Repo\DSH-MyWork\.work\plan-v0.3 version=0.2.2-rc.5 commit=9c2670d3b target=checkout
+check-plan-citations: PASS (scope=full)
+check-plan-citations: advisory — 24 line references to other plan documents (canon §15.6 prefers step/card IDs; not enforced here)
+  advisory: 01-MASTER-PLAN.md:531
+  advisory: 01-MASTER-PLAN.md:567
+  advisory: 01-MASTER-PLAN.md:580
+  advisory: 10-DECISIONS.md:143
+  advisory: 10-DECISIONS.md:278
+  advisory: 10-DECISIONS.md:292
+  advisory: 10-DECISIONS.md:298
+  advisory: 10-DECISIONS.md:300
+  advisory: 10-DECISIONS.md:343
+  advisory: 10-DECISIONS.md:355
+  advisory: … 14 more
+GATE_FINAL_CHECKOUT_EXIT=0
+
+
+====================================================================================================
+## additive diffs of the three annotated docs (tracked files; markers appended at line ends)
+====================================================================================================
+diff --git a/.work/plan-v0.3/01-MASTER-PLAN.md b/.work/plan-v0.3/01-MASTER-PLAN.md
+index c147412..23b1771 100644
+--- a/.work/plan-v0.3/01-MASTER-PLAN.md
++++ b/.work/plan-v0.3/01-MASTER-PLAN.md
+@@ -125 +125 @@
+-5. **Совместимость.** Манифест публикуем: `peerDependencies` по имени пакета платформы, **`>=0.1.7-rc.2 <0.3.0-0`** (актуализировано 2026-10-03, §1.4), `engines` — декларативно (читателей нет), матрица проверок; сборка клиентского бандла регистрируется платформой (панель видна в GUI после refresh).
++5. **Совместимость.** Манифест публикуем: `peerDependencies` по имени пакета платформы, **`>=0.1.7-rc.2 <0.3.0-0`** (актуализировано 2026-10-03, §1.4), `engines` — декларативно (читателей нет), матрица проверок; сборка клиентского бандла регистрируется платформой (панель видна в GUI после refresh). _(историческое состояние на 2026-10-03; диапазон выведен из употребления решением D-02 кампании 29 — актуальный диапазон в 02-PLATFORM-DELTA-0.2.2-rc.5.md)_
+@@ -193 +193 @@
+-- **Peer-контракт:** `peerDependencies` по имени пакета платформы, **`>=0.1.7-rc.2 <0.3.0-0`** (актуализировано 2026-10-03), `engines` — декларативно; матрица проверок совместимости; снятие `private` там, где это нужно для доставки (решает D04).
++- **Peer-контракт:** `peerDependencies` по имени пакета платформы, **`>=0.1.7-rc.2 <0.3.0-0`** (актуализировано 2026-10-03), `engines` — декларативно; матрица проверок совместимости; снятие `private` там, где это нужно для доставки (решает D04). _(историческое состояние на 2026-10-03; диапазон выведен из употребления решением D-02 кампании 29 — актуальный диапазон в 02-PLATFORM-DELTA-0.2.2-rc.5.md)_
+@@ -292 +292 @@
+-| D04 | Peer/версии/распространение | `peerDependencies` по имени пакета платформы + `@deepseek-ai/dsh: >=0.1.7-rc.2 <0.3.0-0` (**пересмотрено 2026-10-03**, §1.4/R-44); доставка tarball/vendored в изолированный профиль, `private` снимать только у того, что реально публикуется |
++| D04 | Peer/версии/распространение | `peerDependencies` по имени пакета платформы + `@deepseek-ai/dsh: >=0.1.7-rc.2 <0.3.0-0` (**пересмотрено 2026-10-03**, §1.4/R-44); доставка tarball/vendored в изолированный профиль, `private` снимать только у того, что реально публикуется | _(историческое состояние на 2026-10-03; диапазон выведен из употребления решением D-02 кампании 29 — актуальный диапазон в 02-PLATFORM-DELTA-0.2.2-rc.5.md)_
+diff --git a/.work/plan-v0.3/10-DECISIONS.md b/.work/plan-v0.3/10-DECISIONS.md
+index 208de54..6ce93a9 100644
+--- a/.work/plan-v0.3/10-DECISIONS.md
++++ b/.work/plan-v0.3/10-DECISIONS.md
+@@ -1870 +1870 @@ node .tmp/plan-v03-decision/audit-matrices.mjs
+-| D04 | Как распространять и что с `private`? | `peerDependencies` по пакетам — диапазон **`">=0.1.7-rc.2 <0.3.0-0"`** (верхняя граница именно с `-0`; разбор ловушки `<0.3.0` без `-0` — в ADR-032 «Дополнение 2026-10-03» §2 и в «Указателе доказательств» ниже) + `dsh.engines.dsh` (декларация, гейт не включает); tarball; `private` сохранить |
++| D04 | Как распространять и что с `private`? | `peerDependencies` по пакетам — диапазон **`">=0.1.7-rc.2 <0.3.0-0"`** (верхняя граница именно с `-0`; разбор ловушки `<0.3.0` без `-0` — в ADR-032 «Дополнение 2026-10-03» §2 и в «Указателе доказательств» ниже) + `dsh.engines.dsh` (декларация, гейт не включает); tarball; `private` сохранить | _(историческое состояние на 2026-10-03; диапазон выведен из употребления решением D-02 кампании 29 — актуальный диапазон в scripts/dsh-target.mjs)_
+
+--- plan 29 was committed before this delta; its delta diff: ---
+diff --git a/.work/plan-v0.3/29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md b/.work/plan-v0.3/29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md
+index 6598bbb..e394b74 100644
+--- a/.work/plan-v0.3/29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md
++++ b/.work/plan-v0.3/29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md
+@@ -41 +41 @@
+-| Установленный web | 0.1.0, старый range `>=0.1.7-rc.2 <0.3.0-0`, tarball 17.10 | там же; `.tmp/pack/dsh-mywork-web-0.1.0.tgz` |
++| Установленный web | 0.1.0, старый range `>=0.1.7-rc.2 <0.3.0-0`, tarball 17.10 | там же; `.tmp/pack/dsh-mywork-web-0.1.0.tgz` | _(историческое состояние на 2026-11-19; диапазон выведен из употребления — актуальный SUPPORTED_RANGE в scripts/dsh-target.mjs / 02-PLATFORM-DELTA-0.2.2-rc.5.md)_
+@@ -424,0 +425 @@ flowchart TD
++- **R29-REV-2 · 2026-11-19** · причина: retired-range rule расширен на диапазон `<0.3.0-0` в V-M0-delta (task-24) · затронута строка 41 (исходный номер; дописана только пометка в конец строки, факты не изменены) · актуальный диапазон — `SUPPORTED_RANGE` в `scripts/dsh-target.mjs` и `02-PLATFORM-DELTA-0.2.2-rc.5.md`.

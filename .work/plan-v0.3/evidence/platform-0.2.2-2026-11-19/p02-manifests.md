@@ -82,3 +82,4 @@ Diff: 8 файлов, `33 insertions(+), 18 deletions(-)`. `git diff --check` �
 - CI-пин и README — красные by design до P-04/P-06; их позеленение — не моя зона (P-04 — m0-gates, P-06 — task-5 этого же owner'а).
 - `smoke.mjs` зелёный на **пересобранном** `lib/`; в обычном `pnpm run check` build предшествует smoke, поэтому порядок корректен, но локально это означает: после правки `src/index.ts` нужен build до smoke (что я и сделал под build-lock).
 - Тарифные/tarball-имена изменились (`…-0.2.0.tgz`); обновление профиля/lock потребителя — P-17/P-18, не P-02.
+> **V-M0 NIT-коррекция (append-only, 2026-11-19):** утверждение `team_task_get task-1 → completed rev3` — **single-run, log not preserved**: состояние board прочитано в момент среза и с тех пор менялось; лог не сохранялся (V-M0 §3.5).

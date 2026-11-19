@@ -1,0 +1,5 @@
+controller: old pin vs runtime 0.2.2-rc.5 -> REFUSED {"engines.dsh":"0.2.1-rc.5"}
+controller: old pin vs runtime 0.2.1-rc.5 -> accepted (it was the matching runtime)
+web: old pin vs runtime 0.2.2-rc.5 -> REFUSED {"engines.dsh":"0.2.1-rc.5"}
+web: old pin vs runtime 0.2.1-rc.5 -> accepted (it was the matching runtime)
+PROOF PASS: exact old pin is refused on the target, accepted on its own historical runtime

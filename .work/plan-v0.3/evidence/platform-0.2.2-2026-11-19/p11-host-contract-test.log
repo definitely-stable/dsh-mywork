@@ -1,0 +1,35 @@
+CMD: "C:\Users\Dmitry\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe" --test tests/host-contract-shape.test.mjs (MYWORK_HEAD=de568f2)
+▶ P-11 host-contract shape
+  ✔ catalogue covers the canonical §6C seams without duplicates (1.6223ms)
+  ✔ the pinned checkout is present for the source-level assertions (0.1773ms)
+  ✔ seam sessionController.inspect resolves against the target sources (173.0389ms)
+  ✔ seam sessionController.resolveAgent resolves against the target sources (115.9247ms)
+  ✔ seam sessionController.create resolves against the target sources (88.6637ms)
+  ✔ seam sessionController.list resolves against the target sources (95.9925ms)
+  ✔ seam sessionController.follow resolves against the target sources (101.9895ms)
+  ✔ seam sessionController.prompt resolves against the target sources (110.9922ms)
+  ✔ seam sessionController.cancel resolves against the target sources (91.5159ms)
+  ✔ seam sessionController.selectModel resolves against the target sources (85.2103ms)
+  ✔ seam agents.get resolves against the target sources (82.6746ms)
+  ✔ seam commands.execute resolves against the target sources (87.7167ms)
+  ✔ seam tokenMeter.measure resolves against the target sources (79.4155ms)
+  ✔ seam llm.{listProviders,listModels,resolveModelInfo} resolves against the target sources (100.932ms)
+  ✔ seam tools.register resolves against the target sources (96.5309ms)
+  ✔ seam webServer.register+connection.requestRejection resolves against the target sources (84.2181ms)
+  ✔ seam productTelemetry (optional probe) resolves against the target sources (1243.2436ms)
+  ✔ seam client slots + locale resolves against the target sources (347.3225ms)
+  ✔ seam Cordis core Service/ctx.effect/inject resolves against the target sources (90.6445ms)
+  ✔ sessionController.inspect was removed in 0.2.2 and the replacement reader exists (0.2446ms)
+  ✔ the MyWork mirror still calls the removed inspect seam (documented defect D-1) (0.1323ms)
+  ✔ web route mirror uses the 0.2.2 WebRoute shape (kind/path/handler) (0.6565ms)
+  ✔ the MyWork client seam declares slots and locale exactly as the platform exposes them (0.3645ms)
+✔ P-11 host-contract shape (3082.232ms)
+ℹ tests 23
+ℹ suites 1
+ℹ pass 23
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3196.9111
+TEST_EXIT=0 DURATION_S=3.5

@@ -1,0 +1,64 @@
+▶ P-13 E-03 host version classification
+  ✔ classifies the tested target, admitted-untested, refused and unknown versions (0.8991ms)
+  ✔ tested versions come from the single target source, not a literal copy (0.1592ms)
+✔ P-13 E-03 host version classification (1.8284ms)
+▶ D-1 session reader: prefer inspect, fall back to sessionQuery.observeSession
+  ✔ uses the controller inspect when the host still answers it (0.2547ms)
+  ✖ falls back to sessionQuery.observeSession on 0.2.2 and materializes + disposes the lease (0.3372ms)
+  ✔ refuses with runtime-unavailable when the host answers neither reader (0.3785ms)
+✖ D-1 session reader: prefer inspect, fall back to sessionQuery.observeSession (1.213ms)
+▶ D-1 mount: 0.2.2 registers the adapters; no reader is a typed refusal
+  ✔ registers both adapters on a 0.2.2-shape host (no inspect, observeSession present) (0.9233ms)
+  ✔ registers on a 0.2.1-shape host (inspect present, no sessionQuery) (0.188ms)
+  ✔ negative control: 0.2.2 controller without the replacement reader is a typed refusal, not a silent skip (0.2601ms)
+  ✔ absent session controller is a typed refusal (0.1399ms)
+✔ D-1 mount: 0.2.2 registers the adapters; no reader is a typed refusal (1.7698ms)
+▶ P-13 preflight report: structured, loud, fail-closed
+  ✔ reports a tested host as ready and shares the target evidence (7.4801ms)
+  ✔ in-range-but-untested host emits a mandatory structured diagnostic (not console.warn only) (9.4339ms)
+  ✔ unsupported host is fail-closed with a typed refusal code (2.5318ms)
+  ✔ missing required service is fail-closed and named (2.3935ms)
+  ✔ folds the runtime-mount refusal into the preflight (D-1 fail-closed) (0.3033ms)
+  ✔ publishes the report as one structured event and logs the refusal loudly (2.3565ms)
+✔ P-13 preflight report: structured, loud, fail-closed (24.9681ms)
+▶ P-13 web fail-state contract and boot self-check
+  ✔ the fail-state map is the documented set (0.1808ms)
+  ✔ classifies probe outcomes into the fail-state vocabulary (0.1928ms)
+  ✔ reports the fail state instead of leaving the panel silently empty (negative control) (26.0143ms)
+  ✔ a throwing probe is a fail state, never a silent success (5.4379ms)
+  ✔ times a hung probe out into the timeout state (32.4291ms)
+  ✔ a stopped self-check reports nothing (5.4999ms)
+✔ P-13 web fail-state contract and boot self-check (71.7009ms)
+▶ D-1 source guard: no call site reaches the removed inspect directly
+  ✔ every read goes through readDshSession (0.306ms)
+  ✔ the mount reports a typed refusal instead of a boolean (0.133ms)
+✔ D-1 source guard: no call site reaches the removed inspect directly (0.6325ms)
+ℹ tests 23
+ℹ suites 6
+ℹ pass 22
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 337.0937
+
+✖ failing tests:
+
+test at tests\preflight.test.mjs:162:3
+✖ falls back to sessionQuery.observeSession on 0.2.2 and materializes + disposes the lease (0.3372ms)
+  Error [AdapterError]: dsh-mywork: this host answers neither sessionController.inspect nor sessionQuery.observeSession, so an existing session cannot be read
+      at readDshSession (file:///H:/Repo/DSH-MyWork/packages/controller/lib/index.js:13746:8)
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/preflight.test.mjs:165:24)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Suite.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1905:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    code: 'unavailable',
+    reason: 'runtime-unavailable',
+    refusalCode: 'ADAPTER_UNAVAILABLE',
+    details: { sessionId: 'session-2022', required: 'sessionQuery.observeSession' }
+  }
