@@ -1,0 +1,86 @@
+{
+  "phase": "Rollback",
+  "cutoverDir": "C:\\DSH-Backups\\migration-20261119-rc5\\p21-drill\\runs\\cutover-20261120-033652",
+  "startedAt": "2026-11-20T03:37:17.8094566+05:00",
+  "verdict": "PASS",
+  "stop": {
+    "stopped": true,
+    "port": 3091,
+    "processes": [
+      26828
+    ],
+    "chain": [
+      {
+        "processId": 26828,
+        "name": "node.exe",
+        "executablePath": "C:\\Users\\Dmitry\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\node\\bin\\node.exe",
+        "commandLine": "\"C:\\Users\\Dmitry\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\node\\bin\\node.exe\"  --import tsx/esm \"C:\\Reposit\\deepseek-harness\\dsh-0.2.2-rc.5\\apps\\cli\\src\\bin.ts\" web --no-open",
+        "parentProcessId": 4348
+      },
+      {
+        "processId": 4348,
+        "name": "cmd.exe",
+        "executablePath": "C:\\WINDOWS\\System32\\cmd.exe",
+        "commandLine": "\"C:\\WINDOWS\\System32\\cmd.exe\" /d /s /c \"C:\\DSH-Backups\\migration-20261119-rc5\\p21-drill\\home\\bin\\dsh.cmd\" web --no-open",
+        "parentProcessId": 22312
+      }
+    ],
+    "possibleOrphans": [
+      {
+        "processId": 6796,
+        "commandLine": "node  --import tsx/esm apps/cli/src/bin.ts \"web\""
+      },
+      {
+        "processId": 3364,
+        "commandLine": "\"C:\\Program Files\\nodejs\\node.exe\" --import file:///C:/Reposit/deepseek-harness/deepseek-harness/node_modules/.pnpm/tsx@4.22.4/node_modules/tsx/dist/esm/index.mjs C:\\Reposit\\deepseek-harness\\deepseek-harness\\packages\\subprocess\\subprocess-local\\src\\bin.ts -- \"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -NoLogo -NoProfile -NonInteractive -Command \"[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false); $ErrorActionPreference='Continue'\n$st='C:\\DSH-Backups\\migration-20261119-rc5'; $profile=\\\"$st\\home\\profiles\\web\\\"; $logdir=\\\"$st\\logs\\\"\n$tc='C:\\Reposit\\deepseek-harness\\dsh-0.2.2-rc.5'\n$node='C:\\Users\\Dmitry\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\node\\bin\\node.exe'\nWrite-Output '=== verify staging 19304 stopped and specific-IP listener gone ==='\n$oldProc = Get-Process -Id 19304 -ErrorAction SilentlyContinue\n$specific = Get-NetTCPConnection -LocalPort 3080 -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -eq '192.168.31.246' }\nWrite-Output \\\"old_process_alive=$($oldProc -ne $null) specific_listener=$($specific -ne $null)\\\"\nif ($oldProc -ne $null) { Write-Output 'ABORT old process still alive'; exit 1 }\nWrite-Output '=== clean reinstall staging from repack-3 tarballs ==='\n$pnpm1128='C:\\Reposit\\deepseek-harness\\dsh-0.2.1-rc.5\\node_modules\\.pnpm\\pnpm@11.28.5\\node_modules\\pnpm\\bin\\pnpm.mjs'\n$pidFile=\\\"$logdir\\p19-boot.pid\\\"\nCopy-Item $pidFile \\\"$pidFile.pre-f20fix\\\" -Force\nRemove-Item \\\"$profile\\node_modules\\\" -Recurse -Force -ErrorAction SilentlyContinue\nRemove-Item \\\"$profile\\pnpm-lock.yaml\\\" -Force -ErrorAction SilentlyContinue\n$env:PATH = (Split-Path $node) + ';H:\\Repo\\DSH-MyWork\\.tmp\\pnpm-launch;' + $env:PATH\n$env:npm_execpath = $pnpm1128\n$env:TEMP='C:\\Users\\Dmitry\\AppData\\Local\\Temp'; $env:TMP=$env:TEMP\n$env:NODE_OPTIONS='--max-old-space-size=8192'\nforeach ($v in 'npm_lifecycle_event','npm_lifecycle_script','npm_package_json','npm_package_name','npm_package_version','npm_command','npm_config_user_agent','npm_node_execpath') { Remove-Item \\\"Env:$v\\\" -ErrorAction SilentlyContinue }\n$env:npm_config_user_agent='pnpm/11.28.5 npm/? node/v24.22.1 win32 x64'\nSet-Location $profile\n$ilog=\\\"$logdir\\p20fix-install.out.log\\\"; $ierr=\\\"$logdir\\p20fix-install.err.log\\\"\n\\\"CMD: clean reinstall staging profile from mywork-pack repack3 (controller 2C5E7A11 web 9E3729C1)\\\" | Set-Content $ilog\n$t0=Get-Date\n& $node $pnpm1128 install --reporter=append-only 1>> $ilog 2> $ierr\n$icode=$LASTEXITCODE\n\\\"INSTALL_EXIT=$icode DURATION_S=$([math]::Round(((Get-Date)-$t0).TotalSeconds,1))\\\" | Tee-Object -Append -FilePath $ilog\nWrite-Output \\\"INSTALL_EXIT=$icode\\\"\nGet-Content $ilog -Tail 6\nSet-Location 'H:\\Repo\\DSH-MyWork'\n& tar -xOf 'C:\\DSH-Backups\\migration-20261119-rc5\\mywork-pack\\dsh-mywork-controller-0.2.0.tgz' 'package/lib/index.js' > '.tmp\\repack3-controller-lib.js' 2>$null\n$packedCtl=(Get-FileHash '.tmp\\repack3-controller-lib.js' -Algorithm SHA256).Hash\n$instCtl=(Get-FileHash \\\"$profile\\node_modules\\@dsh-mywork\\controller\\lib\\index.js\\\" -Algorithm SHA256).Hash\nWrite-Output \\\"controller packed=$packedCtl installed=$instCtl match=$($packedCtl -eq $instCtl)\\\"\nWrite-Output '=== dump-config (repack3) ==='\n$env:DSH_HOME=\\\"$st\\home\\\"\nSet-Location $tc\n$dout=\\\"$logdir\\p20fix-dumpcfg.out.log\\\"; $derr=\\\"$logdir\\p20fix-dumpcfg.err.log\\\"\n\\\"CMD: dump-config (staging DSH_HOME, repack3)\\\" | Set-Content $dout\n& $node \\\"$tc\\apps\\cli\\lib\\bin.js\\\" --profile web --dump-config 1>> $dout 2> $derr\nWrite-Output \\\"DUMPCFG_EXIT=$LASTEXITCODE stderrBytes=$((Get-Item $derr).Length)\\\"\nSelect-String -Path $dout -Pattern '^- id: mywork' | ForEach-Object { $_.Line.Trim() }\nWrite-Output '=== long-lived staging boot (same CLI form as P-19) ==='\n$out=\\\"$logdir\\p20fix-boot.out.log\\\"; $err=\\\"$logdir\\p20fix-boot.err.log\\\"\nRemove-Item $out,$err -ErrorAction SilentlyContinue\nSet-Location $tc\n$nul='C:\\Users\\Dmitry\\AppData\\Local\\Temp\\dsh-022-nul.txt'; Set-Content $nul -Value '' -NoNewline\n$env:DSH_HOME=\\\"$st\\home\\\"\n$p = Start-Process -FilePath $node -ArgumentList @('--import','tsx/esm','apps/cli/src/bin.ts','--profile','web','--host','192.168.31.246','--port','3081','--no-open') -WorkingDirectory $tc -RedirectStandardInput $nul -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -NoNewWindow\n$listening=$false\nfor ($i=0; $i -lt 90; $i++) { Start-Sleep -Milliseconds 500; $l=Get-NetTCPConnection -LocalPort 3080 -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -eq '192.168.31.246' -and $_.OwningProcess -eq $p.Id }; if ($l) { $listening=$true; break } ; if ($p.HasExited) { break } }\nWrite-Output \\\"BOOT_PID=$($p.Id) listening_192.168.31.246_3080=$listening exited=$($p.HasExited) after_s=$([math]::Round($i*0.5,1))\\\"\nif (-not $listening) { Write-Output '=== boot out ==='; Get-Content $out -Tail 30; Write-Output '=== boot err ==='; Get-Content $err -Tail 30; exit 1 }\nSet-Content $logdir\\p20fix-boot.pid $p.Id\nSet-Content $pidFile $p.Id\nWrite-Output '=== boot stderr ==='\nGet-Content $err -ErrorAction SilentlyContinue\n$skip=Select-String -Path $out,$err -Pattern 'skipping profile bundle' -ErrorAction SilentlyContinue\nWrite-Output \\\"SKIP_MARKERS=$($skip.Count)\\\"\nWrite-Output '=== listener ==='\nGet-NetTCPConnection -LocalPort 3080 -State Listen | ForEach-Object { \\\"addr=$($_.LocalAddress):$($_.LocalPort) PID=$($_.OwningProcess)\\\" }\""
+      },
+      {
+        "processId": 11392,
+        "commandLine": "\"C:\\Users\\Dmitry\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\node\\bin\\node.exe\" --import tsx/esm apps/cli/src/bin.ts --profile web --host 192.168.31.246 --port 3081 --no-open"
+      }
+    ]
+  },
+  "profile": {
+    "restoredFrom": "C:\\DSH-Backups\\migration-20261119-rc5\\p21-drill\\runs\\cutover-20261120-033652\\quarantine\\profiles\\web.pre-cutover-20261120-033658",
+    "method": "rename",
+    "failedProfile": "C:\\DSH-Backups\\migration-20261119-rc5\\p21-drill\\runs\\cutover-20261120-033652\\quarantine\\profiles\\web.failed-cutover-20261120-033719"
+  },
+  "hashDrift": [],
+  "stateDirs": {
+    "dirs": [
+      {
+        "dir": "sessions",
+        "before": 1,
+        "current": 1,
+        "removed": []
+      },
+      {
+        "dir": "storages",
+        "before": 2,
+        "current": 2,
+        "removed": []
+      },
+      {
+        "dir": "dsh-mywork",
+        "before": 6,
+        "current": 6,
+        "removed": []
+      },
+      {
+        "dir": "task-board",
+        "before": 1,
+        "current": 1,
+        "removed": []
+      }
+    ],
+    "verdict": "PASS",
+    "removed": [],
+    "missingManifests": []
+  },
+  "oldBaseline": {
+    "myworkStatus": 401,
+    "controlStatus": 401,
+    "note": "old 0.2.0-rc.2 runtime: MyWork not mounted, generic control answer is expected"
+  },
+  "finishedAt": "2026-11-20T03:37:27.8975615+05:00"
+}

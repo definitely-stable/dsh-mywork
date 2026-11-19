@@ -89,30 +89,47 @@
 - Системный Node 26.13.0 остаётся для других задач машины, но не для launcher'а MyWork (check-runtime политика).
 - Live профиль/данные не покидают машину; staging-каталог и backup — локальные; секретов в отчётах нет.
 
-## 6. Результаты P-20/P-21 (заполняется до switch)
+## 6. Результаты P-20/P-21 (заполнено до switch)
 
-- **P-20 (bounded fake-model rehearsal):** `<pending>` — см. `p20-canary.md` (proved: orchestration/sizing/tool
-  execution/token estimate; NOT provider behavior; budget/stop-reason).
-- **P-21 (rollback drill):** `<pending>` — см. `p21-rollback-drill.md` (auto-rollback + Recover parity, hash
-  equality, downtime estimate, failure-injection matrix, final script SHAs, validation marker path/id).
-- **Validation marker:** `cutover-validation.json` v1 в accepted staging profile (+ копия в `cutover/`), содержит
-  P-19 verdict, P-21 drill id, tarball/manifest/boot hashes, HEAD SHA. Switch без валидного маркера — отказ.
+- **P-20 (bounded fake-model rehearsal): `completed`/PASS-class.** Fake `llm-replay` (zero provider I/O, no credentials),
+  route `opencode-go/deepseek-v4.1-flash/max`, production path `AttemptRunPort→DshAgentRuntime`: outcome completed,
+  requests 2/6, usage 28 tokens, metered estimate 11 874 (+8k margin < 100k), wall <180 s, stopReason null, tool `pwsh`
+  реально исполнен, sentinel `CANARY-SENTINEL.txt` создан, graceful exit 0. Proved: orchestration/sizing/tool/budget/
+  charge; NOT proved: provider behavior, SQLite checkpoint/scheduler path, usefulness/latency. Rehearsal поймал
+  реальный cutover-блокер **F-20-1** (raw `ctx.sessions` без inject на Cordis 4.1.0) — исправлен `6147585`, tarballs
+  перепакованы (repack3). Evidence: `p20-canary.md`, `p13-preflight.md` §9.
+- **P-21 (rollback drill): `PASS`**, drill id `P21-DRILL-20261120-033652`. На repack3: **Switch PASS** (stop→target
+  verified 19.1 s; profile install 17.4 s), **Verify PASS** (target checkout в listener chain, boot без silent-skip,
+  MyWork route = MyWork JSON vs control, profile hashes == marker, state dirs no-loss), **Rollback PASS 11 s**
+  (quarantine rename, launcher byte-for-byte restored, old server 3091, old baseline 401/401, hashDrift=[]),
+  **Recover PASS 10.5 s** (worker-died-mid-swap, OQ-15/16 parity), failure injections: wrong HEAD (exit 1, listener
+  unchanged), corrupt marker (exit 1 **до stop**), boot-breaking corrupt bundle → Verify fail → **auto-rollback PASS 40.6 s**;
+  hash-equality 12/12 critical files, zero staged ops/claims/leases (15 таблиц = 0), live (PID 6796) и staging не тронуты.
+  Найдены и исправлены drill'ом D-1…D-6 в финальном скрипте. Evidence: `p21-rollback-drill.md`,
+  `cutover/P21-DRILL-RESULTS.json`, `cutover/cutover.ps1` (SHA `496f23c4…`).
+- **Validation marker:** `cutover-validation.json` v1 в accepted staging profile (+ копия в `cutover/`), SHA256
+  `28AE8D7C5027DECE4983F29910CD6C27A49FC9F7023CBC1FDDEF89793B898C15`; frozen consumer `-Phase Status` →
+  `ready=True, errors=[]`. Содержит repack3 tarball SHA, manifest hashes, boot stderr hash, no-skip proof, P-19
+  (repack3/probe4 PASS), P-21 drill id/verdict, HEAD target, `repoHead=c07ed24`.
+- **P-22 freeze:** pre-freeze snapshot 1 919 файлов/689 MB + SHA256-манифест + restore-check `controller.sqlite`
+  PASS; live baseline hashes; staging server остановлен identity-check (LAN 3080 снят); live не тронут; окно
+  простоя ≤120 s (switch 19–27 s, rollback worst ~41 s). Evidence: `p22-freeze.md`, `POST-SWITCH-OWNER-NOTES.md`.
 
 ## 7. Preconditions checklist (все обязательны ДО switch)
 
 | # | Условие | Статус |
 |---|---|---|
 | 1 | P-19 staging acceptance `READY_FOR_REVIEW` (probe PASS, 0 failures) | ☑ (`0652910`) |
-| 2 | P-20 bounded rehearsal записан (proved/NOT proved честно) | ☐ pending |
-| 3 | P-21 rollback drill PASS (auto-rollback + Recover, hash equality) | ☐ pending |
-| 4 | P-22 snapshot + restore-check + critical hashes + downtime window | ☐ pending |
-| 5 | Полный REPORT на диске ДО switch (этот файл, финализирован) | ☐ в процессе |
-| 6 | Rollback-данные проверены (quarantine-процедура, backup restore-check) | ☐ pending (P-22) |
-| 7 | Marker `cutover-validation.json` v1 валиден | ☐ pending (P-21) |
+| 2 | P-20 bounded rehearsal записан (proved/NOT proved честно) | ☑ completed (F-20-1 fix) |
+| 3 | P-21 rollback drill PASS (auto-rollback + Recover, hash equality) | ☑ PASS `P21-DRILL-20261120-033652` |
+| 4 | P-22 snapshot + restore-check + critical hashes + downtime window | ☑ (pre-freeze + worker snapshot; `p22-freeze.md`) |
+| 5 | Полный REPORT на диске ДО switch (этот файл, финализирован) | ☑ `REPORT.md` + этот файл + owner notes |
+| 6 | Rollback-данные проверены (quarantine-процедура, backup restore-check) | ☑ drill rollback/Recover PASS + restore-check |
+| 7 | Marker `cutover-validation.json` v1 валиден | ☑ Status ready/errors=[] (SHA `28AE8D7C…`) |
 | 8 | Zero version-exemptions MyWork | ☑ live/staging scan 0 |
 | 9 | Owner-полномочие записано (delegation 2026-11-19) | ☑ §header |
-| 10 | Старый live launcher/профиль сохранены (backup+quarantine пути готовы) | ☑ + P-22 re-check |
-| 11 | Staging server остановлен до switch (порт 3080 свободен) | ☐ P-22 |
+| 10 | Старый live launcher/профиль сохранены (backup+quarantine пути готовы) | ☑ baseline hashes + worker quarantine |
+| 11 | Staging server остановлен до switch (порт 3080 свободен) | ☑ identity-check stop, LAN-листенер снят |
 | 12 | Никаких секретов в evidence/логах (token redacted) | ☑ P-19 скан 0 |
 
 **Stop-условия:** неверный SHA/невалидный marker; расхождение live-хешей; отсутствие rollback-данных; превышение

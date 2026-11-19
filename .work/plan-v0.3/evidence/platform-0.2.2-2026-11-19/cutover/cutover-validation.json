@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "stagedProfilePath": "C:\\DSH-Backups\\migration-20261119-rc5\\home\\profiles\\web",
+  "profileManifestHashes": {
+    "package.json": "278857DE96E8CD20D3ACAF876A421B7BC0D3CDD2B890DD0EB95AB2D5CECBB5C0",
+    "cordis.yml": "C300DCF2EBC5F02062D6591268D29D3DB6FE45E0CB138F5467276FE2BA06076E",
+    "cordis.patch.yml": "FAA3F6CF0DA2C94519CFFED19DF92450B55E6E543267611649642894A2ABD392",
+    "pnpm-lock.yaml": "937CEE9604A34B8E4647CC1CCE541A7F5830AB189F0D70FC00EC7F7F1BE4E1FA"
+  },
+  "myworkPackTarballs": [
+    {
+      "path": "C:\\DSH-Backups\\migration-20261119-rc5\\mywork-pack\\dsh-mywork-controller-0.2.0.tgz",
+      "sha256": "2C5E7A1155D6FE1A0D6A4043D228C7F58BE3AC9EBC77ED6EBA200CA0CE59535F"
+    },
+    {
+      "path": "C:\\DSH-Backups\\migration-20261119-rc5\\mywork-pack\\dsh-mywork-web-0.2.0.tgz",
+      "sha256": "9E3729C1048D223A6B9FF3DC9AA5B622CE74641D0DC4F8A48F11EDBE5AB7BB61"
+    }
+  ],
+  "bootStderrLog": {
+    "path": "C:\\DSH-Backups\\migration-20261119-rc5\\logs\\p20fix-boot.err.redacted.log",
+    "sha256": "55427C7865ABA669661C1DEBC3492684DD46FE0FD2118E79BAADB5CBF8F6EBCB"
+  },
+  "noSkippedBundles": {
+    "proof": "P-17/P-20fix boot mount:evidence (both MyWork rows state=2/disabled=false, no skipping profile bundle) + p20fix-dumpcfg.err.log 0 B",
+    "skippedBundles": [],
+    "myworkControllerActive": true,
+    "myworkWebActive": true
+  },
+  "p19Acceptance": {
+    "id": "task-28 / P-19 repack3 (probe4 PASS; p19-staging/probe4.json, ACCEPTANCE.md)",
+    "verdict": "PASS"
+  },
+  "p21DrillEvidence": {
+    "id": "P21-DRILL-20261120-033652 (switch+verify+rollback PASS, auto-rollback PASS, wrong-HEAD & corrupt-marker refusals PASS)",
+    "verdict": "PASS"
+  },
+  "timestamp": "2026-11-20T03:40:00.0378476+05:00",
+  "headSha": "9c2670d3bce5275e0d1610272958121af87787bb",
+  "repoHead": "c07ed24"
+}

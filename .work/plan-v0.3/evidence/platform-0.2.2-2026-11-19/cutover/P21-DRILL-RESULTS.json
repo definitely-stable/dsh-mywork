@@ -1,0 +1,75 @@
+{
+  "at": "2026-11-20T03:39:58.3936392+05:00",
+  "hashEquality": {
+    "compared": 12,
+    "matched": 12,
+    "drift": [],
+    "verdict": "PASS"
+  },
+  "zeroOps": {
+    "counts": {
+      "controller_lease": 0,
+      "claim_intent": 0,
+      "claim_step": 0,
+      "admission_hold": 0,
+      "board_operation": 0,
+      "plan_mutation": 0,
+      "plan_mutation_step": 0,
+      "review_claim": 0,
+      "attempt": 0,
+      "artifact_publish": 0,
+      "task_fence": 0,
+      "human_decision": 0,
+      "decision_delivery": 0,
+      "integration_operation": 0,
+      "work_proposal": 0
+    },
+    "nonzero": []
+  },
+  "liveUntouched": {
+    "patch": "10EC336D9DDC0C41A6908D23717978F5995C1A80B51D7954CF670BB3183BE4D2",
+    "launcher": "DFBDA4D5643105DDE8452DF0FB3EBC267572491F176739F7AC8DC21F94F99E5A",
+    "listenerPid": 6796,
+    "verdict": "PASS"
+  },
+  "stagingUntouched": {
+    "profileHashes": {
+      "package.json": "278857DE96E8CD20D3ACAF876A421B7BC0D3CDD2B890DD0EB95AB2D5CECBB5C0",
+      "cordis.patch.yml": "FAA3F6CF0DA2C94519CFFED19DF92450B55E6E543267611649642894A2ABD392",
+      "cordis.yml": "C300DCF2EBC5F02062D6591268D29D3DB6FE45E0CB138F5467276FE2BA06076E",
+      "pnpm-lock.yaml": "937CEE9604A34B8E4647CC1CCE541A7F5830AB189F0D70FC00EC7F7F1BE4E1FA"
+    },
+    "listenerPid": 11392,
+    "verdict": "PASS"
+  },
+  "finalMarker": {
+    "path": "C:\\DSH-Backups\\migration-20261119-rc5\\home\\profiles\\web\\cutover-validation.json",
+    "sha256": "28AE8D7C5027DECE4983F29910CD6C27A49FC9F7023CBC1FDDEF89793B898C15",
+    "profileHashes": {
+      "package.json": "278857DE96E8CD20D3ACAF876A421B7BC0D3CDD2B890DD0EB95AB2D5CECBB5C0",
+      "cordis.yml": "C300DCF2EBC5F02062D6591268D29D3DB6FE45E0CB138F5467276FE2BA06076E",
+      "cordis.patch.yml": "FAA3F6CF0DA2C94519CFFED19DF92450B55E6E543267611649642894A2ABD392",
+      "pnpm-lock.yaml": "937CEE9604A34B8E4647CC1CCE541A7F5830AB189F0D70FC00EC7F7F1BE4E1FA"
+    },
+    "repack3": {
+      "dsh-mywork-web-0.2.0.tgz": "9E3729C1048D223A6B9FF3DC9AA5B622CE74641D0DC4F8A48F11EDBE5AB7BB61",
+      "dsh-mywork-controller-0.2.0.tgz": "2C5E7A1155D6FE1A0D6A4043D228C7F58BE3AC9EBC77ED6EBA200CA0CE59535F"
+    },
+    "repoHead": "c07ed24",
+    "bootLog": "C:\\DSH-Backups\\migration-20261119-rc5\\logs\\p20fix-boot.err.redacted.log"
+  },
+  "cutoverEvidence": {
+    "dir": "H:\\Repo\\DSH-MyWork\\.work\\plan-v0.3\\evidence\\platform-0.2.2-2026-11-19\\cutover",
+    "files": [
+      "cutover-validation.json 1883 28ae8d7c5027dece4983f29910cd6c27a49fc9f7023cbc1fddef89793b898c15",
+      "cutover-validation.schema.md 6435 722bf12b610a80eb0c1a89b94e572d540103f91a487b8df4c6607a5cde67759e",
+      "cutover.ps1 110651 496f23c45010687cba3a9ae243ff623eb2884b1174d9714cc6ef4a81497e10de",
+      "MANUAL-RECOVERY.md 1139 4108eb99c2aa6563fa62307e133eea52f0fee54ac300a9877a8db9fe643868aa",
+      "pnpm.cmd 1296 01aafe68adb08b5b590daa073bd55299612b9c6aba1596d14d53c39f7a26e69b",
+      "PRE-CUTOVER-REPORT.md 14628 6cc106dafb2d72ef3655f6858500d17fed0ed458937b1832c71f026e63be76d4",
+      "README.md 28636 4311d2d1ae6345c6a4b1388369a405ecaf886e5efc80d05f9bca55e571f8355e",
+      "SHA256SUMS.txt 678 aef3df65dc9bb61fdaeaea84374fc5c9e76ce4fe534d54f679eac3728e60a126",
+      "start-target.cmd 6901 e8372129574b5fe31d43dd4a5f2dcb10b595bc74370e0a505c80241a6c8c3567"
+    ]
+  }
+}
