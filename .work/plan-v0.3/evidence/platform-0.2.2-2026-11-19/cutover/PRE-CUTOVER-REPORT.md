@@ -1,0 +1,141 @@
+# M3 — PRE-CUTOVER REPORT (на диске ДО switch)
+
+> **Назначение:** полный отчёт/план cutover, записанный на диск **до** запуска switch (требование L-04 и поручения
+> владельца: «запиши на диск полный REPORT/evidence ДО запуска»). Файл фиксирует состояние, решение, процедуру,
+> откат и границы; после switch дополняется результатом (append-only). Приёмка — за владельцем.
+
+- **Кампания:** 29, MyWork → DSH `0.2.2-rc.5` (`9c2670d3bce5275e0d1610272958121af87787bb`).
+- **Дата составления:** 2026-11-20 ~02:35–03:00 +05. **Исполнитель:** Lead. **Ветка/HEAD:** `stage5/board-surface` @
+  кампанийные коммиты (`2f2f8d0`… + P-20/P-21/P-22 evidence; финальный HEAD фиксируется в P-22).
+- **Полномочие:** решения D-01…D-10 делегированы Lead'у владельцем 2026-11-19; M3-процедура «подготовить и
+  протестировать на staging скрипт + rollback, REPORT на диск, switch через detached-процесс/CLI» — из того же
+  поручения. Необратимых действий без проверенного rollback нет.
+- **Статус:** `PREPARED` → после P-20/P-21/проверок — `READY_TO_SWITCH`/`BLOCKED` (обновляется в §7).
+
+## 1. Состояние ДО cutover (зафиксировано read-only)
+
+| Объект | Значение / SHA256 | Источник |
+|---|---|---|
+| Live GUI | PID 6796, `node --import tsx/esm apps/cli/src/bin.ts "web"`, listener `0.0.0.0:3080`; Node системный **26.13.0** | `cutover/pre-freeze-evidence/live-baseline.txt` |
+| Live не тронут | `dsh.cmd DFBDA4D5…`, `dsh-web.cmd AE8247A9…`, `dsh-guard.mjs C20A213B…`; profile `package.json 28B78302…`, `cordis.yml C300DCF2…`, `cordis.patch.yml 10EC336D…`, `pnpm-lock 6D2F75A5…`, `pnpm-workspace 8B9122A8…` — совпадают с backup P-17 prep | live-baseline + `p17-staging-decisions.md`/`p17-staging-prep.md` |
+| Live данные | sessions 955 файлов/496 MB, storages 951/191 MB, dsh-mywork 2/0.5 MB, task-board 2/0.37 MB, profiles 3982/169 MB; диск C: свободно 54.3 GB | live-baseline |
+| Staging (принят) | `C:\DSH-Backups\migration-20261119-rc5\home\profiles\web`, DSH_HOME isolated; listener `192.168.31.246:3080` PID 19304 | P-17/P-19 |
+| Staging manifest hashes | `package.json 278857DE…`, `cordis.patch.yml FAA3F6CF…`, `pnpm-lock 250B0C93…` | live-baseline |
+| Tarballs cutover | controller `A5FD903A562AFE63F59422DEE8FC802D7D1FED0B73459B8C3C8A2A5B2F22C26D` (576 188 B); web `9E3729C1048D223A6B9FF3DC9AA5B622CE74641D0DC4F8A48F11EDBE5AB7BB61` (63 687 B), HEAD repack `93b972e` (includes `4f7fd0f` web fail-state, `93b972e` F-17-1) | `p18-repack.md`, `mywork-pack/SHA256SUMS.txt` |
+| Staging acceptance | P-19 probe **PASS exit 0**, 16/16, 0 mandatory failures, 0 skipped; both MyWork rows active, no skipped bundles, runtime.registered=true, final preflight non-refused | `p19-staging/ACCEPTANCE.md`, `probe3.json` |
+| Плагинный набор staging | 12 bundles, 0 exemptions, `cutover:false`; antigravity ACP rows re-targeted (F-17-2), retired/orphan/lanmode/linxin/locale-ru-plugins/dsh-plugin удалены (D-04), обновления: context 0.86.0, auto-continue 0.20.1, catppuccin 0.7.5, misakanet 3.19.0, modsearch 5.10.14, dshmarket 1.73.21 | `p17-staging-decisions.md`, `p17-execution.md`, `p17-f172-subagents.md` |
+
+## 2. Что изменится для владельца (owner-visible)
+
+1. **URL GUI:** после switch профиль биндит **`192.168.31.246:3080`** (explicit LAN, без wildcard) →
+   `http://192.168.31.246:3080/?token=…`; `127.0.0.1:3080` перестанет отвечать. Это осознанная security-постура
+   (P-19 «concrete LAN address, not wildcard»); вернуть `0.0.0.0` можно отдельным решением после cutover.
+2. **Launcher/Node:** live-сервер сейчас на Node 26.13.0 (системный); новый launcher — обёртка с **pinned Node
+   24.22.1** (dsh 0.2.2 требует ≥24.9; MyWork принимается на pinned 24.22.1, D-06). Фактический Node launcher'а
+   фиксируется в P-24.
+3. **Плагины:** удалены из профиля: retired `experimental-agent-team-profile`, `experimental-schedule-bundle`,
+   `dsh-plugin` (нет 0.2.2-совместимой версии по cordis 4.1.0), неактивное linxin-семейство + lanmode
+   (дублирующий remote-путь), `dsh-locale-ru`/`dsh-locale-ru-plugins` (один locale-путь = dsh-rus); обновлены
+   dsh-context/auto-continue/catppuccin/misakanet/modsearch/dshmarket; antigravity ACP-провайдеры сохранены
+   (re-target на 0.2.2 insert-форму); `dsh-opencode-go-usage` остаётся GitHub-линией 0.4.0.
+4. **Residual entry points (R-1):** старые способы запуска (`cmd /k pnpm --dir C:\Reposit\deepseek-harness\deepseek-harness dsh web`,
+   desktop shortcuts) после cutover использовать НЕЛЬЗЯ — они поднимут старый runtime/профиль. Новый старт —
+   `cmd /c "%USERPROFILE%\.dsh\bin\dsh-web.cmd"` (обёртка обновляется cutover-worker'ом). Owner должен
+   обновить/удалить старые ярлыки самостоятельно; старые файлы сохраняются в quarantine.
+5. **Cutover однонаправленный** (persistence: subagent catalog v3 / team ownerName не читаются старыми релизами) —
+   rollback возможен, пока такие сессии не созданы; снапшот и quarantine подготовлены заранее.
+
+## 3. Процедура switch (detached worker; выполняется не из этого процесса)
+
+1. **Проверка preconditions** (§7): все зелёные, иначе worker отказывает ДО любых записей.
+2. **Остановка писателей:** identity-verified stop по listener `0.0.0.0:3080` (PID 6796) — проверка command line,
+   затем graceful stop; staging server (PID 19304) останавливается отдельно до switch (P-22).
+3. **Quarantine + backup:** live `profiles\web` → quarantine (rename, не удаление); критичные манифесты +
+   data-каталоги (sessions/storages/dsh-mywork/task-board) — robocopy + hash manifest; registry до switch.
+4. **Atomic swap:** staged validated profile `C:\DSH-Backups\migration-20261119-rc5\home\profiles\web` → live path
+   (hash-verify); launcher `dsh.cmd`/`dsh-web.cmd` → target-обёртка (pinned Node + target checkout).
+5. **Start target 0.2.2** detached (source CLI, pinned Node 24.22.1, profile web, host 192.168.31.246, port 3080),
+   capture stdout/stderr в `cutover/logs/`.
+6. **Verify:** exact MyWork routes → MyWork JSON envelope (не generic 401); SSE; control `/api/nonexistent`;
+   no `skipping profile bundle`; both rows active; `hostPreflight.refused=false`; live-хеши старого профиля
+   сохранены в quarantine.
+7. **Auto-rollback при любом провале:** reverse moves + launcher restore + start old server; state = исходное.
+8. После успешного Verify: зафиксировать `cutover:true` в registry, immutable evidence copy, уведомить
+   (git-коммит evidence не обязателен для switch; REPORT уже на диске).
+
+**Команда switch (одна, после P-22 и маркера):**
+`pwsh -NoProfile -ExecutionPolicy Bypass -File <cutover-dir>\cutover.ps1 -Phase Switch -OwnerApproved -StagedProfile C:\DSH-Backups\migration-20261119-rc5\home\profiles\web -AcceptResidualEntryPoints`
+(точная финальная форма/аргументы — по итогам P-21 drill, фиксируются в §6).
+
+**Механизм detached-запуска:** Task Scheduler (`schtasks /create … /run`) — процесс не является потомком GUI,
+поэтому переживает остановку GUI-сервера и сессии; worker пишет PID/лог/registry в cutover-dir. Fallback:
+`Start-Process -WindowStyle Hidden` (проверено в P-21 drill).
+
+## 4. Rollback (одна команда + manual recovery)
+
+- **Команда rollback:** `pwsh -NoProfile -ExecutionPolicy Bypass -File <cutover-dir>\cutover.ps1 -Phase Rollback -OwnerApproved`
+  (или `-Phase Recover -OwnerApproved -CutoverDir <dir>` если worker умер в неопределённой фазе).
+- **Что восстанавливается:** live `profiles\web` из quarantine (hash-verify), launcher `dsh.cmd`/`dsh-web.cmd` из
+  backup, старый сервер стартует как раньше; state-каталоги не заменялись (только копии), данные не удаляются.
+- **Manual recovery:** `cutover/reports/manual-recovery.md` + точные пути quarantine; если auto-rollback FAILED —
+  не начинать новых операций, восстановить старый launcher/профиль вручную по README, сохранить все логи.
+- **Проверка rollback:** hash-equality профиля/лаунчера, listener отвечает старым runtime, zero staged ops/claims/
+  stale leases; live-хеши до/после совпадают. Дрилл: P-21 (§6).
+
+## 5. Node-политика и окружение
+
+- Приёмка DSH/MyWork — **pinned Node 24.22.1** (D-06). Launcher-обёртка запускает target CLI именно им
+  (`C:\Users\Dmitry\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe`).
+- Системный Node 26.13.0 остаётся для других задач машины, но не для launcher'а MyWork (check-runtime политика).
+- Live профиль/данные не покидают машину; staging-каталог и backup — локальные; секретов в отчётах нет.
+
+## 6. Результаты P-20/P-21 (заполняется до switch)
+
+- **P-20 (bounded fake-model rehearsal):** `<pending>` — см. `p20-canary.md` (proved: orchestration/sizing/tool
+  execution/token estimate; NOT provider behavior; budget/stop-reason).
+- **P-21 (rollback drill):** `<pending>` — см. `p21-rollback-drill.md` (auto-rollback + Recover parity, hash
+  equality, downtime estimate, failure-injection matrix, final script SHAs, validation marker path/id).
+- **Validation marker:** `cutover-validation.json` v1 в accepted staging profile (+ копия в `cutover/`), содержит
+  P-19 verdict, P-21 drill id, tarball/manifest/boot hashes, HEAD SHA. Switch без валидного маркера — отказ.
+
+## 7. Preconditions checklist (все обязательны ДО switch)
+
+| # | Условие | Статус |
+|---|---|---|
+| 1 | P-19 staging acceptance `READY_FOR_REVIEW` (probe PASS, 0 failures) | ☑ (`0652910`) |
+| 2 | P-20 bounded rehearsal записан (proved/NOT proved честно) | ☐ pending |
+| 3 | P-21 rollback drill PASS (auto-rollback + Recover, hash equality) | ☐ pending |
+| 4 | P-22 snapshot + restore-check + critical hashes + downtime window | ☐ pending |
+| 5 | Полный REPORT на диске ДО switch (этот файл, финализирован) | ☐ в процессе |
+| 6 | Rollback-данные проверены (quarantine-процедура, backup restore-check) | ☐ pending (P-22) |
+| 7 | Marker `cutover-validation.json` v1 валиден | ☐ pending (P-21) |
+| 8 | Zero version-exemptions MyWork | ☑ live/staging scan 0 |
+| 9 | Owner-полномочие записано (delegation 2026-11-19) | ☑ §header |
+| 10 | Старый live launcher/профиль сохранены (backup+quarantine пути готовы) | ☑ + P-22 re-check |
+| 11 | Staging server остановлен до switch (порт 3080 свободен) | ☐ P-22 |
+| 12 | Никаких секретов в evidence/логах (token redacted) | ☑ P-19 скан 0 |
+
+**Stop-условия:** неверный SHA/невалидный marker; расхождение live-хешей; отсутствие rollback-данных; превышение
+окна простоя; любые секреты в логах; невозможность отката — **switch не запускается / auto-rollback**, статус
+`BLOCKED` с причиной.
+
+## 8. Post-cutover acceptance (P-24, после switch)
+
+Полный check на pinned Node (exit 0, 0 fail/skip), HTTP-матрица exact-маршрутов (MyWork JSON), SSE, no skipped
+bundles, board/session routes, фактический Node launcher'а, fake-model task smoke, наблюдение; при провале —
+rollback. M3 считается достигнутым только после P-24.
+
+## 9. Границы
+
+- Не доказано: браузерная/визуальная приёмка GUI (headless-сессия), p95/latency, production-полезность, будущие
+  0.2.x, полная Stage 5. Cutover не закрывает Stage 5.
+- Staging acceptance — HTTP/композиционный уровень; визуальная часть — owner-visible после cutover.
+- Однонаправленность: rollback ограничен моментом появления сессий с payload v3/team ownerName.
+
+## 10. Evidence index
+
+- `cutover/pre-freeze-evidence/live-baseline.txt` (live hashes/listeners/sizes/disk).
+- `cutover/PRE-CUTOVER-REPORT.md` (этот файл), `cutover/reports/` (prepare/verify/rollback логи worker'а после switch).
+- `p19-staging/ACCEPTANCE.md` + `probe3.json`; `p17-execution.md`; `p18-repack.md`; `p20-canary.md`; `p21-rollback-drill.md`;
+  `p17-f172-subagents.md`; `p17-staging-decisions.md`; `verification/m1-review.md`, `m1-delta-review.md`; `m0-summary.md`.
+- Registry: staging `migration-registry.json` (cutover:false → true после Verify).
