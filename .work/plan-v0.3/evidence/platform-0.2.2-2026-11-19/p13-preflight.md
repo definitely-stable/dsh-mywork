@@ -82,7 +82,7 @@ Classes and behaviour:
 
 ## 7. V-M1 delta fixes (PASS WITH FINDINGS → task-37)
 
-Source: `verification/m1-review.md` (V-M1: 0 BLOCKER / 1 MAJOR / 1 MINOR / 4 NIT). Product code was found correct; the fixes below restore the *teeth* of the E-03 evidence and close the documentation NITs. Write scope: `tests/preflight.test.mjs`, `packages/controller/src/dsh-session.ts` (NIT 3.7 only), evidence `p13-preflight.md` + `p15-gate.md`; production behaviour unchanged (no new requirements, no weakened boundary rule).
+Source: `verification/m1-review.md` (V-M1: 0 BLOCKER / 1 MAJOR / 1 MINOR / 5 NIT; count corrected per delta-verification NIT D2 — the review lists §3.3–§3.7). Product code was found correct; the fixes below restore the *teeth* of the E-03 evidence and close the documentation NITs. Write scope: `tests/preflight.test.mjs`, `packages/controller/src/dsh-session.ts` (NIT 3.7 only), evidence `p13-preflight.md` + `p15-gate.md`; production behaviour unchanged (no new requirements, no weakened boundary rule).
 
 ### 7.1 MAJOR §3.1 — boot self-check now pinned at the mount site
 
