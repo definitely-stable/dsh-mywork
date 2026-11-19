@@ -19,8 +19,8 @@
 | Live GUI | PID 6796, `node --import tsx/esm apps/cli/src/bin.ts "web"`, listener `0.0.0.0:3080`; Node системный **26.13.0** | `cutover/pre-freeze-evidence/live-baseline.txt` |
 | Live не тронут | `dsh.cmd DFBDA4D5…`, `dsh-web.cmd AE8247A9…`, `dsh-guard.mjs C20A213B…`; profile `package.json 28B78302…`, `cordis.yml C300DCF2…`, `cordis.patch.yml 10EC336D…`, `pnpm-lock 6D2F75A5…`, `pnpm-workspace 8B9122A8…` — совпадают с backup P-17 prep | live-baseline + `p17-staging-decisions.md`/`p17-staging-prep.md` |
 | Live данные | sessions 955 файлов/496 MB, storages 951/191 MB, dsh-mywork 2/0.5 MB, task-board 2/0.37 MB, profiles 3982/169 MB; диск C: свободно 54.3 GB | live-baseline |
-| Staging (принят) | `C:\DSH-Backups\migration-20261119-rc5\home\profiles\web`, DSH_HOME isolated; listener `192.168.31.246:3080` PID 19304 | P-17/P-19 |
-| Staging manifest hashes | `package.json 278857DE…`, `cordis.patch.yml FAA3F6CF…`, `pnpm-lock 250B0C93…` | live-baseline |
+| Staging (принят) | `C:\DSH-Backups\migration-20261119-rc5\home\profiles\web`, DSH_HOME isolated; listener `192.168.31.246:3080` PID 11392 (accepted staging server; stopped before switch) | P-17/P-19 |
+| Staging manifest hashes | `package.json 278857DE…`, `cordis.patch.yml FAA3F6CF…`, `pnpm-lock 937CEE96…` (repack3 install) | live-baseline |
 | Tarballs cutover (repack3, HEAD `6147585`) | controller `2C5E7A1155D6FE1A0D6A4043D228C7F58BE3AC9EBC77ED6EBA200CA0CE59535F` (576 532 B); web `9E3729C1048D223A6B9FF3DC9AA5B622CE74641D0DC4F8A48F11EDBE5AB7BB61` (63 687 B). Старые repack2 SHA (`A5FD903A…`) **superseded** | `p18-repack.md` §5, `mywork-pack/SHA256SUMS.txt`, `p19-staging/ACCEPTANCE.md` §5 |
 | Staging acceptance | P-19 probe **PASS exit 0**, 16/16, 0 mandatory failures, 0 skipped; both MyWork rows active, no skipped bundles, runtime.registered=true, final preflight non-refused | `p19-staging/ACCEPTANCE.md`, `probe3.json` |
 | Плагинный набор staging | 12 bundles, 0 exemptions, `cutover:false`; antigravity ACP rows re-targeted (F-17-2), retired/orphan/lanmode/linxin/locale-ru-plugins/dsh-plugin удалены (D-04), обновления: context 0.86.0, auto-continue 0.20.1, catppuccin 0.7.5, misakanet 3.19.0, modsearch 5.10.14, dshmarket 1.73.21 | `p17-staging-decisions.md`, `p17-execution.md`, `p17-f172-subagents.md` |
@@ -56,9 +56,10 @@
    (hash-verify); launcher `dsh.cmd`/`dsh-web.cmd` → target-обёртка (pinned Node + target checkout).
 5. **Start target 0.2.2** detached (source CLI, pinned Node 24.22.1, profile web, host 192.168.31.246, port 3080),
    capture stdout/stderr в `cutover/logs/`.
-6. **Verify:** exact MyWork routes → MyWork JSON envelope (не generic 401); SSE; control `/api/nonexistent`;
-   no `skipping profile bundle`; both rows active; `hostPreflight.refused=false`; live-хеши старого профиля
-   сохранены в quarantine.
+6. **Verify (в cutover-скрипте):** target server поднялся; у него target checkout в listener chain; profile hashes ==
+   validated staged profile; no `skipping profile bundle`; MyWork route отвечает MyWork JSON envelope vs control; state
+   dirs no-loss. Полная HTTP-матрица (SSE, trust fences, body limits, decisions/attention) — отдельный probe P-24, не
+   заявляется этой строкой.
 7. **Auto-rollback при любом провале:** reverse moves + launcher restore + start old server; state = исходное.
 8. После успешного Verify: зафиксировать `cutover:true` в registry, immutable evidence copy, уведомить
    (git-коммит evidence не обязателен для switch; REPORT уже на диске).
@@ -153,7 +154,7 @@ rollback. M3 считается достигнутым только после P
 
 - `cutover/pre-freeze-evidence/live-baseline.txt` (live hashes/listeners/sizes/disk).
 - `cutover/PRE-CUTOVER-REPORT.md` (этот файл), `cutover/reports/` (prepare/verify/rollback логи worker'а после switch).
-- `p19-staging/ACCEPTANCE.md` + `probe3.json`; `p17-execution.md`; `p18-repack.md`; `p20-canary.md`; `p21-rollback-drill.md`;
+- `p19-staging/ACCEPTANCE.md` + `probe4.json` (repack3); `p17-execution.md`; `p18-repack.md`; `p20-canary.md`; `p21-rollback-drill.md`;
   `p17-f172-subagents.md`; `p17-staging-decisions.md`; `verification/m1-review.md`, `m1-delta-review.md`; `m0-summary.md`.
 - Registry: staging `migration-registry.json` (cutover:false → true после Verify).
 

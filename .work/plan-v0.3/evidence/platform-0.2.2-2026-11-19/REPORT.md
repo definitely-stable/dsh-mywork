@@ -87,17 +87,33 @@ Post-cutover live probe: PASS 16/16 (MyWork JSON exact routes, SSE, fences, limi
 Артефакты: `cutover/P23-switch-result.json`, `P23-verify-report.json`, `P23-registry.json`, `P24-live-probe.json`,
 `p24-post-cutover.md`; P-21 drill — `p21-rollback-drill.md`.
 
-## 6. M4 — ecosystem close / финальный gate (статус на момент отчёта)
+## 6. M4 — ecosystem close
 
-- P-25/P-28 (Tier2 prep): fail-state render в BoardPanel + retry — **сделано** (`4f7fd0f`, task-36; 10 новых тестов,
-  224/224 focused; НЕ входит в cutover-tarballs repack2, входит в repack3 — да, вошёл: tarball собран от 6147585,
-  который содержит 4f7fd0f).
-- P-33 prep: triage-предложение по 17 textual + 12 runtime R-* готово (`p33-triage-prep.md`); правки плана — после M3.
-- P-20 rehearsal + F-20-1: см. §2/§1.
-- Остальные Tier2 (P-25 product preflight, P-26 plugin-market index, P-27 sessionQuery diagnostics, P-28 UI borrows) и
-  Tier3 ADR (P-29…P-31), P-32/34 финализация — выполняются после M3 и фиксируются append-only; **публикация/релиз не
-  входят** в кампанию без отдельного поручения (D-08).
-- **Не закрыто и не заявляется:** Stage 5 (T05-остаток/T09/T10/T17 и др.), production-полезность/p95, будущие 0.2.x.
+- **P-25 (Tier2):** структурированный host-preflight получил стабильные class-коды и канонический `DiagnosticReport`
+  (`host.preflight` + `host.preflight.class:<code>`), доступный через doctor/service и structured event; untested =>
+  warning, refuse => error. **P-27:** opt-in `sessionQueryDiagnostics` (default false; off => 0 обращений; on => только
+  read-only `listSessions` c таймаутом, typed refuse `SESSION_QUERY_UNAVAILABLE|LISTING_UNAVAILABLE|READ_FAILED`).
+  Evidence `p25-p27.md`; focused 78/78; мутации red/restore.
+- **P-28:** fail-state render+retry (`4f7fd0f`) + SSE reconnecting-vs-error banner, apply-guard (aria-busy/disable),
+  semantic root `data-mw-*`; focused 165/165 + ui-attributes allowlist приведён в соответствие (task-50); браузерная
+  приёмка — owner. Evidence `p28-ui-borrows.md` (P-28 honest partials закрыты полностью).
+- **P-26 (draft):** `docs/plugin-market/index.json` (format 1, 2 бандла, version 0.2.0, engines.dsh `^0.2.2-rc.5`,
+  source git @ кампанийный commit) + README + structural test; публикация НЕ выполнялась (D-08, отдельное решение).
+  Evidence `p26-p33.md`.
+- **P-33 (applied):** 17 textual R-* размечены (6 FIX-IN-P-33, 9 HISTORICAL, 2 CLOSED-SUPERSEDED), 12 runtime —
+  7 closure-маркеров по шагам 9/10, 6 `trigger not observed` (не закрыты); stale status-блоки получили одну актуальную
+  строку (кампания 29; **Stage 5 не закрыт**: T05-остаток/T09-границы/T10/T17), append-only (R29-REV-3).
+- **P-29/P-30/P-31 (Tier3 ADR, Proposed, не adopted):** subagent transport (borrow semantics, keep MyWork durable
+  attempt runtime), board feed (keep revisioned snapshot+SSE, Tyrpert deferred), hosted forge/worktrees/team-run
+  (deferred, archive-cleanup risk документирован). `docs/decisions/ADR-029..031`.
+- **P-24/P-34:** cutover runtime-приёмка — live probe 16/16 PASS, no skipped, profile==marker; финальный полный гейт
+  P-34 на frozen HEAD — см. `p34-gate.log`/`p32-p34.md` (авторитетный; P-24 mixed-tree run зафиксирован как
+  невалидный tree-гейт, его 2 реальных падения исправлены task-49/50).
+- **Финализация:** `OWNER-PACKAGE.md` (что принять/решить/как проверить/откат), `BACKLOG.md` (14 строк, включая
+  taskgraph-adapter BL-09, publication BL-10, ADR BL-11, runtime-trigger R-* BL-14), независимое финальное ревью —
+  `verification/final-review.md`.
+- **Не закрыто и не заявляется:** Stage 5 (T05-остаток/T09/T10/T17 и др.), production-полезность/p95, будущие 0.2.x,
+  включение taskgraph-адаптера (board tasks на live), публикация plugin-market.
 
 ## 7. Backlog/ограничения
 

@@ -12,12 +12,12 @@
 |---|---|---|
 | Launcher | `C:\Users\Dmitry\.dsh\bin\dsh.cmd` заменён cutover-шимом (SHA `FC088E3FBFEB0A5111042DF3755C0C8548BAA16512C60BB0BDF4557BA5C1C45B`); вызывает `start-target.cmd` → pinned Node 24.22.1 + target checkout; старый `dsh-web.cmd` делегирует в него | PASS |
 | Процесс GUI | PID 27264: `C:\Users\Dmitry\.cache\...\node.exe --import tsx/esm C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\apps\cli\src\bin.ts web` | PASS |
-| Listener | **192.168.31.246:3080** (explicit LAN; прежний wildcard-листенер 0.0.0.0:3080 снят), staging-листенер отсутствует | PASS |
+| Listener | **192.168.31.246:3080** (explicit LAN; прежний wildcard-листенер 0.0.0.0:3080 снят), staging-листенер отсутствует (остановлен identity-check перед switch; stop-лог в cutover-ране) | PASS |
 | Live-профиль | `@dsh-mywork/controller|web` = `file:C:/DSH-Backups/.../mywork-pack/dsh-mywork-*-0.2.0.tgz`; 12 bundles; marker `cutover-validation.json` присутствует, SHA **28AE8D7C…** | PASS |
 | Манифесты профиля | `package.json 278857DE…`, `cordis.yml C300DCF2…`, `cordis.patch.yml FAA3F6CF…`, `pnpm-lock 937CEE96…` — **совпадают с маркером** | PASS |
 | Boot log | `server.err.log`: только transient mount-time preflight REFUSED (известный шум pre-appReady), **0** `skipping profile bundle`; `server.out.log`: listening on 192.168.31.246 | PASS |
 | Registry | cutover-ран registry `cutover:true`; staging registry не мутирован (`cutover:false`) | PASS |
-| Quarantine | старый профиль сохранён: `runs\cutover-20261120-035313\quarantine\profiles\web.pre-cutover-20261120-035452` (манифесты старого live: package.json `28B78302…` и т.д.); backup launcher/guad сохранён | PASS |
+| Quarantine | старый профиль сохранён: `cutover-20261120-035313\quarantine\profiles\web.pre-cutover-20261120-035452` (манифесты старого live: package.json `28B78302…` и т.д.); backup launcher/guard сохранён | PASS |
 | R-1 residuals | 8 элементов (3 реальные консольные команды старого запуска + 5 shortcuts/desktop/Chrome app) — записаны с ownerAction «не запускать старую команду; старт только `cmd /c "%USERPROFILE%\.dsh\bin\dsh-web.cmd"`» | PASS (owner-visible) |
 | Node launcher | pinned **24.22.1** (D-06/F-04); системный 26.13.0 не используется | PASS |
 | Downtime | 22.4 s (stop 1.0 s + profile swap 11.9 s + launcher 0.05 s + start/verify 8.1 s); в бюджете ≤120 s | PASS |
@@ -25,7 +25,7 @@
 ## 2. Live HTTP acceptance (independent probe на новом GUI)
 
 `node .tmp/p19-probe/probe.mjs --base http://192.168.31.246:3080` → **PASS, exit 0, 0 mandatory failures**,
-16/16 checks: snapshot GET `mywork-envelope`; HEAD 200; evidence 404 MyWork JSON; decisions pending/delivery 200 JSON;
+16 checks (15 PASS + 1 INFO control), 0 mandatory failures: snapshot GET `mywork-envelope`; HEAD 200; evidence 404 MyWork JSON; decisions pending/delivery 200 JSON;
 attention HEAD 405; control `/api/nonexistent` generic 404; foreign Host/Origin 403 MyWork JSON; missing auth 401
 MyWork JSON; moves GET 405+allow POST; oversized body 413; SSE `text/event-stream` retry/data; LAN bind explicit;
 `GET /` HTML 200. Token брался из boot-лога cutover-рана, в evidence redacted, 0 token-leaks.
@@ -72,3 +72,12 @@ P-24 по смыслу (runtime-cutover accept) закрыт фактами §1�
 
 **M3 достигнут и принят по процедуре READY_FOR_REVIEW; P-24 `READY_FOR_REVIEW`** после зелёного полного гейта
 (§3) и независимого ревью V-M2/M3. Приёмка M3 — за владельцем; publication/release не выполняются (D-08).
+
+## 7. Дополнение (после независимого ревью V-M2/M3)
+
+Findings V-M2/M3 (PASS WITH FINDINGS; 2 MAJOR — P-24 gate красный/mixed-tree и §3 не заполнен) закрыты:**ключается** P-34
+final gate на frozen HEAD  d2faa8: GATE_EXIT=0, 2746/2746 pass, 0 fail/cancelled/skipped, citation+ledgers PASS,
+duration 1182.3 s (p34-gate.log); §3 этого файла заполнен фактическим результатом и объяснением mixed-tree;
+MINOR/NIT (F3–F6 пути/hashes/staging-registry, F7 wording, F8 typo/staging-stop, F9 verify-promises) исправлены в
+evidence-документах (см. cutover/SHA256SUMS.txt, PRE-CUTOVER-REPORT.md, P22-freeze, POST-SWITCH-OWNER-NOTES).
+

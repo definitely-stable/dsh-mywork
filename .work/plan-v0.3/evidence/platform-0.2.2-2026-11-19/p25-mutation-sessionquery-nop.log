@@ -1,0 +1,82 @@
+▶ P-25: doctor-visible preflight report with class codes
+  ✔ a tested, ready host is an ok doctor entry per class code (0.9828ms)
+  ✔ an admitted-but-untested host produces a mandatory structured warning (not only a log line) (0.1801ms)
+  ✔ a missing required service is a typed error visible in the doctor, with the refusal named (0.1521ms)
+  ✔ the optional productTelemetry gap is a doctor warning, not an omission (0.1567ms)
+  ✔ createHostPreflight computes the class codes from the live host shape (4.7758ms)
+  ✔ source guard: removing the doctor mapping turns the preflight report unreadable (mutation control) (0.8931ms)
+✔ P-25: doctor-visible preflight report with class codes (8.3625ms)
+▶ P-27: opt-in read-only sessionQuery diagnostic
+  ✔ the event name and the code vocabulary are stable (0.304ms)
+  ✔ flag off: the probe performs no service lookup at all and reports disabled (0.4286ms)
+  ✖ flag on + capability: calls only the read-only listing and reports its count (1.4517ms)
+  ✔ flag on + absent capability: typed refusal with the stable code (0.3537ms)
+  ✖ a failing read is a typed refusal, never a fake success (0.5115ms)
+  ✖ source guard: the probe body is read-only and reached from apply() behind the flag (0.8404ms)
+✖ P-27: opt-in read-only sessionQuery diagnostic (4.4164ms)
+ℹ tests 12
+ℹ suites 2
+ℹ pass 9
+ℹ fail 3
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 152.4555
+
+✖ failing tests:
+
+test at tests\doctor-report.test.mjs:196:3
+✖ flag on + capability: calls only the read-only listing and reports its count (1.4517ms)
+  AssertionError [ERR_ASSERTION]: the probe must call the read-only listing exactly once
+  + actual - expected
+  
+  + []
+  - [
+  -   'listSessions'
+  - ]
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/doctor-report.test.mjs:207:12)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: [],
+    expected: [ 'listSessions' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\doctor-report.test.mjs:227:3
+✖ a failing read is a typed refusal, never a fake success (0.5115ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  'ok' !== 'refused'
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/doctor-report.test.mjs:230:12)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'ok',
+    expected: 'refused',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\doctor-report.test.mjs:235:3
+✖ source guard: the probe body is read-only and reached from apply() behind the flag (0.8404ms)
+  AssertionError [ERR_ASSERTION]: the probe must use the read-only listing
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/doctor-report.test.mjs:240:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Suite.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 'export async function collectSessionQueryDiagnostics (\r\n  ctx: Context,\r\n  enabled: boolean,\r\n  options: { readonly signal?: AbortSignal; readonly timeoutMs?: number } = {},\r\n): Promise<SessionQueryDiagnosticsReport> {\r\n  const checkedAt = Date.now()\r\n  if (!enabled) return sessionQueryDiagnosticsDisabled(checkedAt)\r\n  const service: unknown = ctx.get(DSH_SESSION_QUERY_SERVICE)\r\n  if (service === null || typeof service !== \'object\') {\r\n    return Object.freeze({\r\n      readOnly: true as const,\r\n      enabled: true,\r\n      status: \'refused\' as const,\r\n      code: SESSION_QUERY_DIAGNOSTICS_CODES.unavailable,\r\n      reason: `the host does not mount the "${DSH_SESSION_QUERY_SERVICE}" service`,\r\n      capabilities: Object.freeze({ listSessions: false, observeSession: false }),\r\n      checkedAt,\r\n    })\r\n  }\r\n  const query = service as DshSessionQuery\r\n  const listSessions = query.listSessions\r\n  const observeSession = query.observeSession\r\n  const capabilities = Object.freeze({\r\n    listSessions: typeof listSessions === \'function\',\r\n    observeSession: typeof observeSession === \'function\',\r\n  })\r\n  if (typeof listSessions !== \'function\') {\r\n    return Object.freeze({\r\n      readOnly: true as const,\r\n      enabled: true,\r\n      status: capabilities.observeSession ? \'ok\' as const : \'refused\' as const,\r\n      code: capabilities.observeSession\r\n        ? SESSION_QUERY_DIAGNOSTICS_CODES.listingUnavailable\r\n        : SESSION_QUERY_DIAGNOSTICS_CODES.unavailable,\r\n      reason: capabilities.observeSession\r\n        ? \'the host answers observeSession but exposes no read-only session listing\'\r\n        : \'the host answers neither a read-only session listing nor observeSession\',\r\n      capabilities,\r\n      checkedAt,\r\n    })\r\n  }\r\n  const signal = options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 5_000)\r\n  try {\r\n    const records: readonly unknown[] = []\r\n    const count = Array.isArray(records) ? records.length : 0\r\n    return Object.freeze({\r\n      readOnly: true as const,\r\n      enabled: true,\r\n      status: \'ok\' as const,\r\n      code: SESSION_QUERY_DIAGNOSTICS_CODES.ok,\r\n      capabilities,\r\n      sessions: Object.freeze({ count }),\r\n      checkedAt,\r\n    })\r\n  } catch (error) {\r\n    return Object.freeze({\r\n      readOnly: true as const,\r\n      enabled: true,\r\n      status: \'refused\' as const,\r\n      code: SESSION_QUERY_DIAGNOSTICS_CODES.readFailed,\r\n      reason: (error instanceof Error ? error.message : String(error)).slice(0, 300),\r\n      capabilities,\r\n      checkedAt,\r\n    })\r\n  }\r\n}',
+    expected: /listSessions\.call\(query, signal\)/,
+    operator: 'match',
+    diff: 'simple'
+  }

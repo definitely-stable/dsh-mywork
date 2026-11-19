@@ -39,7 +39,7 @@
 
 - Механизм: **Task Scheduler** (процесс не является потомком GUI-сервера и переживает его остановку; L-04)
   через launcher `C:\DSH-Backups\cutover-20261119-rc5\launch-switch.cmd`, task `DSH-Cutover-20261120`.
-- Точная команда: `cutover.ps1 -Phase Switch -OwnerApproved -StagedProfile C:\DSH-Backups\migration-20261119-rc5\home\profiles\web -AcceptResidualEntryPoints -CutoverDir C:\DSH-Backups\cutover-20261119-rc5\runs\real-20261120`
+- Точная команда: `cutover.ps1 -Phase Switch -OwnerApproved -StagedProfile C:\DSH-Backups\migration-20261119-rc5\home\profiles\web -AcceptResidualEntryPoints -CutoverDir C:\DSH-Backups\cutover-20261119-rc5\cutover-20261120-035313`
 - Запуск: `schtasks /Run /TN "DSH-Cutover-20261120"`; момент запуска и PID задачи фиксируются в этом файле
   append-строкой при вызове (если сессия переживёт — допишет Lead; иначе worker-лог в cutover-ране).
 - **Ожидаемое поведение:** worker останавливает live GUI (PID 6796) → coherent backup → quarantine профиля →
@@ -58,7 +58,7 @@
 - **2026-11-20 ~03:52 +05** — switch запускается через Task Scheduler (механизм проверен self-test: task создан/выполнен/
   Last Result=0). Launcher: `C:\DSH-Backups\cutover-20261119-rc5\launch-switch.cmd`; task `DSH-Cutover-20261120`;
   команда: `cutover.ps1 -Phase Switch -OwnerApproved -StagedProfile C:\DSH-Backups\migration-20261119-rc5\home\profiles\web
-  -ProbeHost 192.168.31.246 -AcceptResidualEntryPoints -CutoverDir C:\DSH-Backups\cutover-20261119-rc5\runs\real-20261120`.
+  -ProbeHost 192.168.31.246 -AcceptResidualEntryPoints -CutoverDir C:\DSH-Backups\cutover-20261119-rc5\cutover-20261120-035313`.
 - Preconditions на момент запуска: marker v1 valid (28AE8D7C…), P-21 drill PASS, P-19 repack3/P-20 PASS, staging
   остановлен, live baseline не изменён (dsh.cmd DFBDA4D5…, listener PID 6796), REPORT/PRE-CUTOVER/owner notes на диске.
 - Ожидаемый downtime ≤120 s; при провале — auto-rollback и BLOCKED-запись в cutover-ране.

@@ -32,13 +32,13 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "H:\Repo\DSH-MyWork\.work\plan-v0.
 - Если worker умер в неопределённой фазе: `... -Phase Recover -OwnerApproved -CutoverDir <каталог cutover-рана>`
   (каталог — `C:\DSH-Backups\cutover-20261119-rc5\runs\<timestamp>`, см. §4).
 - Ручное восстановление: `cutover\MANUAL-RECOVERY.md`; quarantine/backup — в
-  `C:\DSH-Backups\cutover-20261119-rc5\runs\<timestamp>\` (не удалять: retention P-24 + ≥7 дней).
+  `C:\DSH-Backups\cutover-20261119-rc5\cutover-20261120-035313\` / quarantine (не удалять: retention P-24 + ≥7 дней).
 - После rollback старый профиль/launcher восстанавливаются byte-for-byte (hash-verified), старый сервер стартует
   на прежнем адресе.
 
 ## 4. Где смотреть результат switch
 
-- Каталог рана: `C:\DSH-Backups\cutover-20261119-rc5\runs\` (самый свежий `real-*`); внутри:
+- Каталог рана: `C:\DSH-Backups\cutover-20261119-rc5\cutover-20261120-035313\` (реальный switch-ран; `runs\real-20261120` — неудачная pre-freeze попытка, Recover по ней откажется «not prepared»); внутри:
   `logs/switch.log`, `reports/switch-result.json`, `reports/verify-report.json`, `logs/server.out.log` (token URL),
   `logs/server.err.log` (не должно быть `skipping profile bundle` для MyWork), `migration-registry.json` (`cutover:true`).
 - Evidence кампании (на диске, до switch): `H:\Repo\DSH-MyWork\.work\plan-v0.3\evidence\platform-0.2.2-2026-11-19\`
