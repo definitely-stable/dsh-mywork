@@ -74,10 +74,18 @@ live baseline hashes (`dsh.cmd DFBDA4D5…`, profile patch `10EC336D…`, listen
 REPORT/evidence записаны на диск до switch; owner-инструкции — `cutover/POST-SWITCH-OWNER-NOTES.md`.
 Evidence: `p22-freeze.md`, `cutover/PRE-CUTOVER-REPORT.md`.
 
-## 5. M3 — cutover и post-cutover (append-only; заполняется worker'ом и после resume)
+## 5. M3 — cutover и post-cutover
 
-*Здесь будут: worker log/exit, quarantine paths, новые URL/Node, отсутствие skipped bundles, HTTP-таблица, P-24
-acceptance, rollback (если сработал), фактические hashes.*
+**SWITCH PASS** (2026-11-20 03:55 +05): detached worker (Task Scheduler) остановил старый GUI (PID 6796) →
+quarantine старого профиля/лаунчера → установил validated staged profile (repack3, marker `28AE8D7C…`) →
+заменил launcher (pinned Node 24.22.1 + target checkout) → запустил 0.2.2 → Verify PASS. **Downtime 22.4 s**;
+registry `cutover:true`. Новый live: `http://192.168.31.246:3080`, PID 27264, pinned Node 24.22.1, профиль
+12 bundles (MyWork 0.2.0 tarballs `2C5E7A11…/9E3729C1…`), 0 skipped bundles, live profile hashes == marker.
+Post-cutover live probe: PASS 16/16 (MyWork JSON exact routes, SSE, fences, limits, LAN bind), 0 failures;
+полный канонический гейт P-24 — см. `p24-gate.log`/`p24-post-cutover.md`. Откат: `-Phase Rollback -OwnerApproved`
+(quarantine+backup сохранены; retention до P-24+7 дней). R-1 residuals (8) — owner-visible.
+Артефакты: `cutover/P23-switch-result.json`, `P23-verify-report.json`, `P23-registry.json`, `P24-live-probe.json`,
+`p24-post-cutover.md`; P-21 drill — `p21-rollback-drill.md`.
 
 ## 6. M4 — ecosystem close / финальный gate (статус на момент отчёта)
 

@@ -1,0 +1,118 @@
+{
+  "attempts": [
+    {
+      "attempt": 1,
+      "failures": [],
+      "listener": {
+        "port": 3080,
+        "processes": [
+          {
+            "processId": 27264,
+            "name": "node.exe",
+            "executablePath": "C:\\Users\\Dmitry\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\node\\bin\\node.exe",
+            "commandLine": "\"C:\\Users\\Dmitry\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\node\\bin\\node.exe\"  --import tsx/esm \"C:\\Reposit\\deepseek-harness\\dsh-0.2.2-rc.5\\apps\\cli\\src\\bin.ts\" web",
+            "looksLikeDshWeb": true
+          }
+        ]
+      },
+      "listenerLooksDshWeb": true,
+      "listenerChain": [
+        {
+          "processId": 27264,
+          "name": "node.exe",
+          "executablePath": "C:\\Users\\Dmitry\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\node\\bin\\node.exe",
+          "commandLine": "\"C:\\Users\\Dmitry\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\node\\bin\\node.exe\"  --import tsx/esm \"C:\\Reposit\\deepseek-harness\\dsh-0.2.2-rc.5\\apps\\cli\\src\\bin.ts\" web",
+          "parentProcessId": 27684
+        },
+        {
+          "processId": 27684,
+          "name": "cmd.exe",
+          "executablePath": "C:\\WINDOWS\\System32\\cmd.exe",
+          "commandLine": "\"C:\\WINDOWS\\System32\\cmd.exe\" /d /s /c \"C:\\Users\\Dmitry\\.dsh\\bin\\dsh.cmd\" web",
+          "parentProcessId": 31644
+        },
+        {
+          "processId": 31644,
+          "name": "pwsh.exe",
+          "executablePath": "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+          "commandLine": "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -NoProfile -ExecutionPolicy Bypass -File H:\\Repo\\DSH-MyWork\\.work\\plan-v0.3\\evidence\\platform-0.2.2-2026-11-19\\cutover\\cutover.ps1 -Phase Switch -Detached -CutoverDir C:\\DSH-Backups\\cutover-20261119-rc5\\cutover-20261120-035313 -LiveHome C:\\Users\\Dmitry\\.dsh -TargetCheckout C:\\Reposit\\deepseek-harness\\dsh-0.2.2-rc.5 -PinnedNode C:\\Users\\Dmitry\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\node\\bin\\node.exe -PinnedNodeVersion 24.22.1 -TargetCommit 9c2670d3bce5275e0d1610272958121af87787bb -Port 3080 -BackupRoot C:\\DSH-Backups\\cutover-20261119-rc5 -StagedProfile C:\\DSH-Backups\\migration-20261119-rc5\\home\\profiles\\web -CliEntryMode source -PortTimeoutSec 120 -StopTimeoutSec 60 -ProbeHost 192.168.31.246 -VerifyAttempts 12 -VerifyIntervalSec 5 -LaunchArgs web -AcceptResidualEntryPoints",
+          "parentProcessId": 12112
+        }
+      ],
+      "targetCheckoutInChain": true,
+      "bootLog": {
+        "bytes": 416,
+        "skipMarkersFound": [],
+        "dshMyworkLines": [
+          "dsh-mywork: host preflight REFUSED (missing-required-service:sessionController,connection)"
+        ],
+        "myworkMountLineFound": false,
+        "verdict": "PASS"
+      },
+      "stagedProfileInstalled": {
+        "verdict": "PASS",
+        "mismatchedFiles": []
+      },
+      "stateDirs": {
+        "dirs": [
+          {
+            "dir": "sessions",
+            "before": 955,
+            "current": 955,
+            "removed": []
+          },
+          {
+            "dir": "storages",
+            "before": 951,
+            "current": 951,
+            "removed": []
+          },
+          {
+            "dir": "dsh-mywork",
+            "before": 2,
+            "current": 6,
+            "removed": []
+          },
+          {
+            "dir": "task-board",
+            "before": 2,
+            "current": 2,
+            "removed": []
+          }
+        ],
+        "verdict": "PASS",
+        "removed": [],
+        "missingManifests": []
+      },
+      "http": {
+        "mywork": {
+          "path": "/api/mywork/v1/board/snapshot",
+          "status": 401,
+          "contentType": "application/json; charset=utf-8",
+          "body": "{\"ok\":false,\"error\":{\"code\":\"unauthorized\",\"message\":\"the request is not authenticated\"}}",
+          "error": null
+        },
+        "control": {
+          "path": "/api/nonexistent",
+          "status": 401,
+          "contentType": "",
+          "body": "unauthorized",
+          "error": null
+        },
+        "verdict": "PASS-WITH-AUTH-REFUSAL",
+        "reason": "HTTP 401 with a MyWork-shaped JSON refusal",
+        "jsonKeys": [
+          "ok",
+          "error"
+        ]
+      },
+      "posture": {
+        "foreignOriginStatus": 403,
+        "verdict": "PASS"
+      }
+    }
+  ],
+  "startedAt": "2026-11-20T03:55:12.2629415+05:00",
+  "verdict": "PASS",
+  "finishedAt": "2026-11-20T03:55:13.7055294+05:00"
+}

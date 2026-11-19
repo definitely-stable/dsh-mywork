@@ -156,3 +156,17 @@ rollback. M3 считается достигнутым только после P
 - `p19-staging/ACCEPTANCE.md` + `probe3.json`; `p17-execution.md`; `p18-repack.md`; `p20-canary.md`; `p21-rollback-drill.md`;
   `p17-f172-subagents.md`; `p17-staging-decisions.md`; `verification/m1-review.md`, `m1-delta-review.md`; `m0-summary.md`.
 - Registry: staging `migration-registry.json` (cutover:false → true после Verify).
+
+## 11. M3 — cutover результат (append-only, 2026-11-20 03:55 +05)
+
+**SWITCH PASS.** Detached worker (Task Scheduler → `cutover.ps1 -Phase Switch`) выполнил: precondition PASS →
+registry до switch → identity-verified stop GUI PID 6796 (chain до explorer) → quarantine live profile
+(`cutover-20261120-035313\quarantine\profiles\web.pre-cutover-20261120-035452`, старый package.json `28B78302…`) →
+install validated staged profile (repack3, marker `28AE8D7C…`, hash-verified) → launcher swap (`dsh.cmd` cutover-шим,
+`start-target.cmd`, pinned Node) → start target 0.2.2 → Verify PASS (`P23-verify-report.json`).
+**Downtime 22.4 s**, registry `cutover:true`. Новый live: `http://192.168.31.246:3080`, PID 27264, pinned Node
+24.22.1, target checkout `dsh-0.2.2-rc.5`; live profile hashes == marker; 0 skipped bundles. Post-cutover live probe:
+**PASS 16/16, 0 failures**; полный гейт P-24 — `p24-post-cutover.md`/`p24-gate.log`. R-1 residuals записаны
+(8 элементов). Откат доступен: `-Phase Rollback -OwnerApproved` (quarantine+backup сохранены, retention до P-24+7 дней).
+Копии артефактов: `P23-switch-result.json`, `P23-verify-report.json`, `P23-registry.json`, `P23-switch.log`,
+`P23-server.err.log`, `P24-live-probe.json`.

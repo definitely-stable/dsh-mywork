@@ -1,0 +1,524 @@
+{
+  "campaign": "29",
+  "slice": "M3 cutover (P-23) - registry draft written BEFORE the switch",
+  "created": "2026-11-20T03:54:51.2898466+05:00",
+  "cutover": true,
+  "stagingHome": "C:\\DSH-Backups\\migration-20261119-rc5",
+  "profile": "web",
+  "source": {
+    "kind": "live profile (quarantined by rename during Switch; never deleted)",
+    "liveProfile": "C:\\Users\\Dmitry\\.dsh\\profiles\\web",
+    "liveManifestHashes": {
+      "package.json": "28b78302c95e6b593cb77365f730a2f7abc83a84e3488da0ca0114039df0fbef",
+      "pnpm-lock.yaml": "6d2f75a5672085003d3c199a2ffc4c1523fa36686df4c575cca26bbed2639713",
+      "cordis.patch.yml": "10ec336d9ddc0c41a6908d23717978f5995c1a80b51d7954cf670bb3183be4d2",
+      "cordis.yml": "c300dcf2ebc5f02062d6591268d29d3db6fe45e0cb138f5467276fe2ba06076e",
+      "pnpm-workspace.yaml": "8b9122a85314ee7749b4ef8d099a5b52b4809a5bf44042eb79cc21421e79917c"
+    },
+    "liveManifest": {
+      "dependencies": {
+        "@deepseek-ai/dsh-subagent": "link:C:/Reposit/deepseek-harness/deepseek-harness/packages/subagent/subagent",
+        "@deepseek-ai/dsh-subagent-acp": "link:C:/Reposit/deepseek-harness/deepseek-harness/packages/subagent/subagent-acp",
+        "@deepseek-ai/dsh-tool-subagent": "link:C:/Reposit/deepseek-harness/deepseek-harness/packages/subagent/tool-subagent",
+        "@dsh-mywork/controller": "file:H:/Repo/DSH-MyWork/.tmp/pack/dsh-mywork-controller-0.1.0.tgz",
+        "@dsh-mywork/web": "file:H:/Repo/DSH-MyWork/.tmp/pack/dsh-mywork-web-0.1.0.tgz",
+        "@goodandready/dsh-lanmode": "^0.8.19",
+        "@linxin666/dsh-client-ui-task-board": "^0.4.4",
+        "@linxin666/dsh-remote-web-ui": "^0.4.4",
+        "@linxin666/dsh-web-all": "^0.4.4",
+        "@liustack/modsearch": "^5.10.11",
+        "@nonamelego/dsh-catppuccin": "^0.5.9",
+        "dsh-client-auto-continue": "^0.12.1",
+        "dsh-context": "^0.62.3",
+        "dsh-locale-ru": "^0.1.1",
+        "dsh-locale-ru-plugins": "link:C:/Reposit/deepseek-harness/dsh-locale-ru-plugins",
+        "dsh-opencode-go-usage": "github:yascitom/dsh-opencode-go-box",
+        "dsh-opencode-session": "^0.1.1",
+        "dsh-plugin": "^1.4.13",
+        "dsh-rus": "link:C:/Reposit/deepseek-harness/dsh-locale",
+        "dshmarket": "^1.66.8",
+        "misakanet": "2.40.0"
+      },
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app",
+        "dsh-context",
+        "dsh-client-auto-continue",
+        "dshmarket",
+        "dsh-opencode-session",
+        "dsh-opencode-go-usage",
+        "@deepseek-ai/dsh-experimental-agent-team-profile",
+        "@deepseek-ai/dsh-experimental-auto-review",
+        "dsh-plugin",
+        "@deepseek-ai/dsh-experimental-schedule-bundle",
+        "dsh-rus",
+        "@dsh-mywork/controller",
+        "@dsh-mywork/web",
+        "@liustack/modsearch"
+      ]
+    },
+    "backupPath": "C:\\DSH-Backups\\cutover-20261119-rc5\\cutover-20261120-035313\\backup",
+    "entryPoints": {
+      "capturedAt": "2026-11-20T03:54:49.4065655+05:00",
+      "binFiles": [
+        {
+          "path": "bin\\dsh.cmd",
+          "exists": true,
+          "sha256": "dfbda4d5643105dde8452df0fb3ebc267572491f176739f7ac8dc21f94f99e5a"
+        },
+        {
+          "path": "bin\\dsh-web.cmd",
+          "exists": true,
+          "sha256": "ae8247a9811c305aafcc832958f8020856bafb42d0842f2759a29de493e5fe26"
+        },
+        {
+          "path": "bin\\dsh-guard.mjs",
+          "exists": true,
+          "sha256": "c20a213b6bd58a3174dd7b16f712c33a71b49a8787bea2c7dfeeee27c24d46d2"
+        }
+      ],
+      "shortcuts": [
+        {
+          "path": "C:\\Users\\Dmitry\\Desktop\\DeepSeek-Harness.lnk",
+          "target": "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+          "arguments": "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\\Users\\Dmitry\\.dsh\\desktop-launcher\\launcher.ps1",
+          "targetExists": true,
+          "kind": "powershell-wrapper"
+        },
+        {
+          "path": "C:\\Users\\Public\\Desktop\\DSH Desktop.lnk",
+          "target": "C:\\Program Files\\DSH Desktop\\DSH Desktop.exe",
+          "arguments": "",
+          "targetExists": true,
+          "kind": "separate-app"
+        },
+        {
+          "path": "C:\\Users\\Dmitry\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\DeepSeek Harness\\DeepSeek Harness.lnk",
+          "target": "C:\\Users\\Dmitry\\AppData\\Local\\Programs\\DeepSeekHarness\\DeepSeekHarness.cmd",
+          "arguments": "",
+          "targetExists": true,
+          "kind": "separate-app"
+        },
+        {
+          "path": "C:\\Users\\Dmitry\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Приложения Chrome\\DeepSeek Harness.lnk",
+          "target": "C:\\Program Files\\Google\\Chrome\\Application\\chrome_proxy.exe",
+          "arguments": " --profile-directory=Default --app-id=hgiemfgfjhalibdoboikeiepnnjapnpc",
+          "targetExists": true,
+          "kind": "browser-app"
+        },
+        {
+          "path": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\DSH Desktop.lnk",
+          "target": "C:\\Program Files\\DSH Desktop\\DSH Desktop.exe",
+          "arguments": "",
+          "targetExists": true,
+          "kind": "separate-app"
+        }
+      ],
+      "listenerChain": [
+        {
+          "processId": 6796,
+          "name": "node.exe",
+          "executablePath": "C:\\Program Files\\nodejs\\node.exe",
+          "commandLine": "node  --import tsx/esm apps/cli/src/bin.ts \"web\"",
+          "parentProcessId": 12700
+        },
+        {
+          "processId": 12700,
+          "name": "cmd.exe",
+          "executablePath": "C:\\WINDOWS\\system32\\cmd.exe",
+          "commandLine": "C:\\WINDOWS\\system32\\cmd.exe /d /s /c node --import tsx/esm apps/cli/src/bin.ts \"web\"",
+          "parentProcessId": 29320
+        },
+        {
+          "processId": 29320,
+          "name": "pnpm.exe",
+          "executablePath": "C:\\Users\\Dmitry\\AppData\\Local\\pnpm\\package-manager-store\\v11\\links\\@pnpm\\exe\\11.7.0\\4c4ff05a5337c8338e830707b053051362b52e4f365585f26645a171e94a00f8\\node_modules\\@pnpm\\exe\\pnpm.exe",
+          "commandLine": "\"C:\\Users\\Dmitry\\AppData\\Local\\pnpm\\package-manager-store\\v11\\links\\@pnpm\\exe\\11.7.0\\4c4ff05a5337c8338e830707b053051362b52e4f365585f26645a171e94a00f8\\node_modules\\@pnpm\\exe\\pnpm.exe\" --dir C:\\Reposit\\deepseek-harness\\deepseek-harness dsh web",
+          "parentProcessId": 28368
+        },
+        {
+          "processId": 28368,
+          "name": "pnpm.exe",
+          "executablePath": "C:\\Users\\Dmitry\\AppData\\Roaming\\npm\\node_modules\\pnpm\\pnpm.exe",
+          "commandLine": "\"C:\\Users\\Dmitry\\AppData\\Roaming\\npm\\\\node_modules\\pnpm\\pnpm.exe\"    --dir \"C:\\Reposit\\deepseek-harness\\deepseek-harness\" dsh web",
+          "parentProcessId": 28528
+        },
+        {
+          "processId": 28528,
+          "name": "cmd.exe",
+          "executablePath": "C:\\Windows\\System32\\cmd.exe",
+          "commandLine": "\"C:\\Windows\\System32\\cmd.exe\" /k pnpm --dir \"C:\\Reposit\\deepseek-harness\\deepseek-harness\" dsh web",
+          "parentProcessId": 8264
+        },
+        {
+          "processId": 8264,
+          "name": "explorer.exe",
+          "executablePath": "C:\\WINDOWS\\Explorer.EXE",
+          "commandLine": "C:\\WINDOWS\\Explorer.EXE",
+          "parentProcessId": 9872
+        }
+      ],
+      "residualOldEntryPoints": [
+        {
+          "kind": "console-command",
+          "processId": 29320,
+          "commandLine": "\"C:\\Users\\Dmitry\\AppData\\Local\\pnpm\\package-manager-store\\v11\\links\\@pnpm\\exe\\11.7.0\\4c4ff05a5337c8338e830707b053051362b52e4f365585f26645a171e94a00f8\\node_modules\\@pnpm\\exe\\pnpm.exe\" --dir C:\\Reposit\\deepseek-harness\\deepseek-harness dsh web",
+          "risk": "R-1 RESIDUAL: this is the REAL live entry point. Starting it again after the cutover launches the OLD 0.2.0 runtime from the old checkout (port conflict / two servers / stale sessions).",
+          "ownerAction": "AFTER CUTOVER DO NOT RUN this command. Start the GUI only with the new launcher: cmd /c \"%USERPROFILE%\\.dsh\\bin\\dsh-web.cmd\""
+        },
+        {
+          "kind": "console-command",
+          "processId": 28368,
+          "commandLine": "\"C:\\Users\\Dmitry\\AppData\\Roaming\\npm\\\\node_modules\\pnpm\\pnpm.exe\"    --dir \"C:\\Reposit\\deepseek-harness\\deepseek-harness\" dsh web",
+          "risk": "R-1 RESIDUAL: this is the REAL live entry point. Starting it again after the cutover launches the OLD 0.2.0 runtime from the old checkout (port conflict / two servers / stale sessions).",
+          "ownerAction": "AFTER CUTOVER DO NOT RUN this command. Start the GUI only with the new launcher: cmd /c \"%USERPROFILE%\\.dsh\\bin\\dsh-web.cmd\""
+        },
+        {
+          "kind": "console-command",
+          "processId": 28528,
+          "commandLine": "\"C:\\Windows\\System32\\cmd.exe\" /k pnpm --dir \"C:\\Reposit\\deepseek-harness\\deepseek-harness\" dsh web",
+          "risk": "R-1 RESIDUAL: this is the REAL live entry point. Starting it again after the cutover launches the OLD 0.2.0 runtime from the old checkout (port conflict / two servers / stale sessions).",
+          "ownerAction": "AFTER CUTOVER DO NOT RUN this command. Start the GUI only with the new launcher: cmd /c \"%USERPROFILE%\\.dsh\\bin\\dsh-web.cmd\""
+        },
+        {
+          "kind": "shortcut-powershell-wrapper",
+          "path": "C:\\Users\\Dmitry\\Desktop\\DeepSeek-Harness.lnk",
+          "target": "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+          "risk": "accepted residual (OQ-12): the cutover never modifies owner shortcuts/desktop; a shortcut may launch the old runtime or a separate frontend",
+          "ownerAction": "AFTER CUTOVER start the GUI only via cmd /c \"%USERPROFILE%\\.dsh\\bin\\dsh-web.cmd\"; re-point/remove the shortcut only as a separate owner decision"
+        },
+        {
+          "kind": "shortcut-separate-app",
+          "path": "C:\\Users\\Public\\Desktop\\DSH Desktop.lnk",
+          "target": "C:\\Program Files\\DSH Desktop\\DSH Desktop.exe",
+          "risk": "accepted residual (OQ-12): the cutover never modifies owner shortcuts/desktop; a shortcut may launch the old runtime or a separate frontend",
+          "ownerAction": "AFTER CUTOVER start the GUI only via cmd /c \"%USERPROFILE%\\.dsh\\bin\\dsh-web.cmd\"; re-point/remove the shortcut only as a separate owner decision"
+        },
+        {
+          "kind": "shortcut-separate-app",
+          "path": "C:\\Users\\Dmitry\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\DeepSeek Harness\\DeepSeek Harness.lnk",
+          "target": "C:\\Users\\Dmitry\\AppData\\Local\\Programs\\DeepSeekHarness\\DeepSeekHarness.cmd",
+          "risk": "accepted residual (OQ-12): the cutover never modifies owner shortcuts/desktop; a shortcut may launch the old runtime or a separate frontend",
+          "ownerAction": "AFTER CUTOVER start the GUI only via cmd /c \"%USERPROFILE%\\.dsh\\bin\\dsh-web.cmd\"; re-point/remove the shortcut only as a separate owner decision"
+        },
+        {
+          "kind": "shortcut-browser-app",
+          "path": "C:\\Users\\Dmitry\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Приложения Chrome\\DeepSeek Harness.lnk",
+          "target": "C:\\Program Files\\Google\\Chrome\\Application\\chrome_proxy.exe",
+          "risk": "accepted residual (OQ-12): the cutover never modifies owner shortcuts/desktop; a shortcut may launch the old runtime or a separate frontend",
+          "ownerAction": "AFTER CUTOVER start the GUI only via cmd /c \"%USERPROFILE%\\.dsh\\bin\\dsh-web.cmd\"; re-point/remove the shortcut only as a separate owner decision"
+        },
+        {
+          "kind": "shortcut-separate-app",
+          "path": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\DSH Desktop.lnk",
+          "target": "C:\\Program Files\\DSH Desktop\\DSH Desktop.exe",
+          "risk": "accepted residual (OQ-12): the cutover never modifies owner shortcuts/desktop; a shortcut may launch the old runtime or a separate frontend",
+          "ownerAction": "AFTER CUTOVER start the GUI only via cmd /c \"%USERPROFILE%\\.dsh\\bin\\dsh-web.cmd\"; re-point/remove the shortcut only as a separate owner decision"
+        }
+      ],
+      "controllable": [
+        "bin\\dsh.cmd (replaced by the target shim during Switch)",
+        "bin\\dsh-web.cmd (delegates to bin\\dsh.cmd; hash recorded, content unchanged)"
+      ],
+      "newStartCommand": "cmd /c \"%USERPROFILE%\\.dsh\\bin\\dsh-web.cmd\"",
+      "rollbackCommand": "pwsh -NoProfile -ExecutionPolicy Bypass -File \"H:\\Repo\\DSH-MyWork\\.work\\plan-v0.3\\evidence\\platform-0.2.2-2026-11-19\\cutover\\cutover.ps1\" -Phase Rollback -OwnerApproved",
+      "residualPolicy": "OQ-12: owner shortcuts/desktop are NOT modified by the cutover; residuals are listed and accepted via -AcceptResidualEntryPoints"
+    }
+  },
+  "launcher": {
+    "cliEntryMode": "source",
+    "decision": "OQ-11: source form (pinned node --import tsx/esm apps/cli/src/bin.ts) is the accepted launcher; built (apps/cli/lib/bin.js) is a documented fallback only",
+    "builtFallbackAllowed": false,
+    "startCommand": "bin\\dsh.cmd (target shim) -> bin\\start-target.cmd -> source CLI"
+  },
+  "markerSchemaVersion": 1,
+  "retention": {
+    "quarantineAndBackup": "keep until P-24 acceptance AND at least 7 days; never auto-deleted",
+    "retentionEnd": "P-24 acceptance + >= 7 days; deletion only by a separate owner decision (OQ-20)",
+    "measuredStateBackupMB": "~650 MB (dry-run measurement 2026-11-20; real value written per run)",
+    "acl": "cutover/quarantine dirs inherit the owner-only ACL from C:\\DSH-Backups (OQ-20); no credentials are copied",
+    "deletion": "manual owner decision only, after P-24 + 7 days and only when rollback is no longer needed"
+  },
+  "policy": {
+    "markerSchema": "cutover-validation.json schemaVersion=1 is FROZEN until M3 (OQ-18); a key rename requires changing the consumer + cutover-validation.schema.md and notifying the Lead",
+    "p21DrillMarker": "P-21 drill runs with -AllowIncompleteP21Drill; the final marker is re-emitted with the drill id/verdict before P-22/M3 (OQ-21)",
+    "cutoverFlag": "the registry cutover:true flag is set by the P-23 worker ONLY after a successful Verify; the Lead owns the P-23 decision (OQ-19)",
+    "immutableEvidenceCopy": ".work/plan-v0.3/evidence/platform-0.2.2-2026-11-19/cutover/ (post-switch registry + worker log + hash manifest; staging registry stays the source) (OQ-19)"
+  },
+  "stateDirs": {
+    "dirs": [
+      "sessions",
+      "storages",
+      "dsh-mywork",
+      "task-board"
+    ],
+    "policy": "never replaced by the profile swap; covered by the state backup/snapshot; no data deletion"
+  },
+  "target": {
+    "dshVersion": "0.2.2-rc.5",
+    "dshCommit": "9c2670d3bce5275e0d1610272958121af87787bb",
+    "checkout": "C:\\Reposit\\deepseek-harness\\dsh-0.2.2-rc.5",
+    "cliEntry": "C:\\Reposit\\deepseek-harness\\dsh-0.2.2-rc.5/apps/cli/src/bin.ts",
+    "cliEntryMode": "source",
+    "node": "C:\\Users\\Dmitry\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\node\\bin\\node.exe",
+    "nodeVersion": "24.22.1"
+  },
+  "stagedProfile": {
+    "path": "C:\\DSH-Backups\\migration-20261119-rc5\\home\\profiles\\web",
+    "validationMarker": "C:\\DSH-Backups\\migration-20261119-rc5\\home\\profiles\\web\\cutover-validation.json",
+    "validated": true,
+    "markerSchemaVersion": 1,
+    "markerHashes": {
+      "package.json": "278857de96e8cd20d3acaf876a421b7bc0d3cdd2b890dd0eb95ab2d5cecbb5c0",
+      "cordis.yml": "c300dcf2ebc5f02062d6591268d29d3db6fe45e0cb138f5467276fe2ba06076e",
+      "cordis.patch.yml": "faa3f6cf0da2c94519cffed19df92450b55e6e543267611649642894a2abd392",
+      "pnpm-lock.yaml": "937cee9604a34b8e4647cc1cce541a7f5830ab189f0d70fc00ec7f7f1be4e1fa"
+    },
+    "myworkPackTarballs": [
+      {
+        "path": "C:\\DSH-Backups\\migration-20261119-rc5\\mywork-pack\\dsh-mywork-controller-0.2.0.tgz",
+        "expected": "2C5E7A1155D6FE1A0D6A4043D228C7F58BE3AC9EBC77ED6EBA200CA0CE59535F",
+        "actual": "2c5e7a1155d6fe1a0d6a4043d228c7f58be3ac9ebc77ed6eba200ca0ce59535f"
+      },
+      {
+        "path": "C:\\DSH-Backups\\migration-20261119-rc5\\mywork-pack\\dsh-mywork-web-0.2.0.tgz",
+        "expected": "9E3729C1048D223A6B9FF3DC9AA5B622CE74641D0DC4F8A48F11EDBE5AB7BB61",
+        "actual": "9e3729c1048d223a6b9ff3dc9aa5b622ce74641d0dc4f8a48f11edbe5ab7bb61"
+      }
+    ],
+    "bootStderrLog": {
+      "path": "C:\\DSH-Backups\\migration-20261119-rc5\\logs\\p20fix-boot.err.redacted.log",
+      "expected": "55427C7865ABA669661C1DEBC3492684DD46FE0FD2118E79BAADB5CBF8F6EBCB",
+      "actual": "55427c7865aba669661c1debc3492684dd46fe0fd2118e79baadb5cbf8f6ebcb"
+    },
+    "noSkippedBundles": {
+      "proof": "P-17/P-20fix boot mount:evidence (both MyWork rows state=2/disabled=false, no skipping profile bundle) + p20fix-dumpcfg.err.log 0 B",
+      "skippedBundles": [],
+      "myworkControllerActive": true,
+      "myworkWebActive": true
+    },
+    "p19Acceptance": {
+      "id": "task-28 / P-19 repack3 (probe4 PASS; p19-staging/probe4.json, ACCEPTANCE.md)",
+      "verdict": "PASS"
+    },
+    "p21DrillEvidenceId": "P21-DRILL-20261120-033652 (switch+verify+rollback PASS, auto-rollback PASS, wrong-HEAD & corrupt-marker refusals PASS)",
+    "timestamp": "2026-11-20T03:40:00.0378476+05:00",
+    "headSha": "9c2670d3bce5275e0d1610272958121af87787bb"
+  },
+  "bundles": [
+    "@deepseek-ai/dsh-base",
+    "@deepseek-ai/dsh-web-app",
+    "dsh-context",
+    "dsh-client-auto-continue",
+    "dshmarket",
+    "dsh-opencode-session",
+    "dsh-opencode-go-usage",
+    "@deepseek-ai/dsh-experimental-auto-review",
+    "dsh-rus",
+    "@dsh-mywork/controller",
+    "@dsh-mywork/web",
+    "@liustack/modsearch"
+  ],
+  "inventoryDecisions": {
+    "decisionDoc": ".work/plan-v0.3/evidence/platform-0.2.2-2026-11-19/p17-staging-decisions.md",
+    "versionExemptions": 0,
+    "source": "C:\\DSH-Backups\\migration-20261119-rc5\\migration-registry.json"
+  },
+  "switch": {
+    "at": "2026-11-20T03:55:13.7347720+05:00",
+    "verdict": "PASS",
+    "stop": {
+      "stopped": true,
+      "port": 3080,
+      "processes": [
+        6796
+      ],
+      "chain": [
+        {
+          "processId": 6796,
+          "name": "node.exe",
+          "executablePath": "C:\\Program Files\\nodejs\\node.exe",
+          "commandLine": "node  --import tsx/esm apps/cli/src/bin.ts \"web\"",
+          "parentProcessId": 12700
+        },
+        {
+          "processId": 12700,
+          "name": "cmd.exe",
+          "executablePath": "C:\\WINDOWS\\system32\\cmd.exe",
+          "commandLine": "C:\\WINDOWS\\system32\\cmd.exe /d /s /c node --import tsx/esm apps/cli/src/bin.ts \"web\"",
+          "parentProcessId": 29320
+        },
+        {
+          "processId": 29320,
+          "name": "pnpm.exe",
+          "executablePath": "C:\\Users\\Dmitry\\AppData\\Local\\pnpm\\package-manager-store\\v11\\links\\@pnpm\\exe\\11.7.0\\4c4ff05a5337c8338e830707b053051362b52e4f365585f26645a171e94a00f8\\node_modules\\@pnpm\\exe\\pnpm.exe",
+          "commandLine": "\"C:\\Users\\Dmitry\\AppData\\Local\\pnpm\\package-manager-store\\v11\\links\\@pnpm\\exe\\11.7.0\\4c4ff05a5337c8338e830707b053051362b52e4f365585f26645a171e94a00f8\\node_modules\\@pnpm\\exe\\pnpm.exe\" --dir C:\\Reposit\\deepseek-harness\\deepseek-harness dsh web",
+          "parentProcessId": 28368
+        },
+        {
+          "processId": 28368,
+          "name": "pnpm.exe",
+          "executablePath": "C:\\Users\\Dmitry\\AppData\\Roaming\\npm\\node_modules\\pnpm\\pnpm.exe",
+          "commandLine": "\"C:\\Users\\Dmitry\\AppData\\Roaming\\npm\\\\node_modules\\pnpm\\pnpm.exe\"    --dir \"C:\\Reposit\\deepseek-harness\\deepseek-harness\" dsh web",
+          "parentProcessId": 28528
+        },
+        {
+          "processId": 28528,
+          "name": "cmd.exe",
+          "executablePath": "C:\\Windows\\System32\\cmd.exe",
+          "commandLine": "\"C:\\Windows\\System32\\cmd.exe\" /k pnpm --dir \"C:\\Reposit\\deepseek-harness\\deepseek-harness\" dsh web",
+          "parentProcessId": 8264
+        },
+        {
+          "processId": 8264,
+          "name": "explorer.exe",
+          "executablePath": "C:\\WINDOWS\\Explorer.EXE",
+          "commandLine": "C:\\WINDOWS\\Explorer.EXE",
+          "parentProcessId": 9872
+        }
+      ],
+      "possibleOrphans": []
+    },
+    "profile": {
+      "quarantine": "C:\\DSH-Backups\\cutover-20261119-rc5\\cutover-20261120-035313\\quarantine\\profiles\\web.pre-cutover-20261120-035452",
+      "method": "copy-verified",
+      "staged": "C:\\DSH-Backups\\migration-20261119-rc5\\home\\profiles\\web",
+      "verified": true
+    },
+    "launchArgs": [
+      "web"
+    ],
+    "launcher": {
+      "cliEntryMode": "source",
+      "decision": "OQ-11: source form (pinned node --import tsx/esm apps/cli/src/bin.ts) is the accepted launcher; built (apps/cli/lib/bin.js) is a documented fallback only",
+      "builtFallbackAllowed": false,
+      "startCommand": "bin\\dsh.cmd (target shim) -> bin\\start-target.cmd -> source CLI"
+    },
+    "markerSchemaVersion": 1,
+    "stagedProfile": {
+      "path": "C:\\DSH-Backups\\migration-20261119-rc5\\home\\profiles\\web",
+      "validationMarker": "C:\\DSH-Backups\\migration-20261119-rc5\\home\\profiles\\web\\cutover-validation.json",
+      "validated": true,
+      "markerSchemaVersion": 1,
+      "markerHashes": {
+        "package.json": "278857de96e8cd20d3acaf876a421b7bc0d3cdd2b890dd0eb95ab2d5cecbb5c0",
+        "cordis.yml": "c300dcf2ebc5f02062d6591268d29d3db6fe45e0cb138f5467276fe2ba06076e",
+        "cordis.patch.yml": "faa3f6cf0da2c94519cffed19df92450b55e6e543267611649642894a2abd392",
+        "pnpm-lock.yaml": "937cee9604a34b8e4647cc1cce541a7f5830ab189f0d70fc00ec7f7f1be4e1fa"
+      },
+      "myworkPackTarballs": [
+        {
+          "path": "C:\\DSH-Backups\\migration-20261119-rc5\\mywork-pack\\dsh-mywork-controller-0.2.0.tgz",
+          "expected": "2C5E7A1155D6FE1A0D6A4043D228C7F58BE3AC9EBC77ED6EBA200CA0CE59535F",
+          "actual": "2c5e7a1155d6fe1a0d6a4043d228c7f58be3ac9ebc77ed6eba200ca0ce59535f"
+        },
+        {
+          "path": "C:\\DSH-Backups\\migration-20261119-rc5\\mywork-pack\\dsh-mywork-web-0.2.0.tgz",
+          "expected": "9E3729C1048D223A6B9FF3DC9AA5B622CE74641D0DC4F8A48F11EDBE5AB7BB61",
+          "actual": "9e3729c1048d223a6b9ff3dc9aa5b622ce74641d0dc4f8a48f11edbe5ab7bb61"
+        }
+      ],
+      "bootStderrLog": {
+        "path": "C:\\DSH-Backups\\migration-20261119-rc5\\logs\\p20fix-boot.err.redacted.log",
+        "expected": "55427C7865ABA669661C1DEBC3492684DD46FE0FD2118E79BAADB5CBF8F6EBCB",
+        "actual": "55427c7865aba669661c1debc3492684dd46fe0fd2118e79baadb5cbf8f6ebcb"
+      },
+      "noSkippedBundles": {
+        "proof": "P-17/P-20fix boot mount:evidence (both MyWork rows state=2/disabled=false, no skipping profile bundle) + p20fix-dumpcfg.err.log 0 B",
+        "skippedBundles": [],
+        "myworkControllerActive": true,
+        "myworkWebActive": true
+      },
+      "p19Acceptance": {
+        "id": "task-28 / P-19 repack3 (probe4 PASS; p19-staging/probe4.json, ACCEPTANCE.md)",
+        "verdict": "PASS"
+      },
+      "p21DrillEvidenceId": "P21-DRILL-20261120-033652 (switch+verify+rollback PASS, auto-rollback PASS, wrong-HEAD & corrupt-marker refusals PASS)",
+      "timestamp": "2026-11-20T03:40:00.0378476+05:00",
+      "headSha": "9c2670d3bce5275e0d1610272958121af87787bb"
+    },
+    "diskHeadroom": {
+      "stateBackupMB": 658,
+      "safetyMarginMB": 1024,
+      "requiredFreeMB": 1682,
+      "liveVolumeFreeMB": 49599,
+      "backupVolumeFreeMB": 49599,
+      "sameVolume": true,
+      "liveOverride": false,
+      "verdict": "PASS"
+    },
+    "stateDirs": {
+      "dirs": [
+        "sessions",
+        "storages",
+        "dsh-mywork",
+        "task-board"
+      ],
+      "policy": "never replaced by the profile swap; covered by the state backup/snapshot; no data deletion"
+    },
+    "residualOldEntryPoints": [
+      {
+        "kind": "console-command",
+        "processId": 29320,
+        "commandLine": "\"C:\\Users\\Dmitry\\AppData\\Local\\pnpm\\package-manager-store\\v11\\links\\@pnpm\\exe\\11.7.0\\4c4ff05a5337c8338e830707b053051362b52e4f365585f26645a171e94a00f8\\node_modules\\@pnpm\\exe\\pnpm.exe\" --dir C:\\Reposit\\deepseek-harness\\deepseek-harness dsh web",
+        "risk": "R-1 RESIDUAL: this is the REAL live entry point. Starting it again after the cutover launches the OLD 0.2.0 runtime from the old checkout (port conflict / two servers / stale sessions).",
+        "ownerAction": "AFTER CUTOVER DO NOT RUN this command. Start the GUI only with the new launcher: cmd /c \"%USERPROFILE%\\.dsh\\bin\\dsh-web.cmd\""
+      },
+      {
+        "kind": "console-command",
+        "processId": 28368,
+        "commandLine": "\"C:\\Users\\Dmitry\\AppData\\Roaming\\npm\\\\node_modules\\pnpm\\pnpm.exe\"    --dir \"C:\\Reposit\\deepseek-harness\\deepseek-harness\" dsh web",
+        "risk": "R-1 RESIDUAL: this is the REAL live entry point. Starting it again after the cutover launches the OLD 0.2.0 runtime from the old checkout (port conflict / two servers / stale sessions).",
+        "ownerAction": "AFTER CUTOVER DO NOT RUN this command. Start the GUI only with the new launcher: cmd /c \"%USERPROFILE%\\.dsh\\bin\\dsh-web.cmd\""
+      },
+      {
+        "kind": "console-command",
+        "processId": 28528,
+        "commandLine": "\"C:\\Windows\\System32\\cmd.exe\" /k pnpm --dir \"C:\\Reposit\\deepseek-harness\\deepseek-harness\" dsh web",
+        "risk": "R-1 RESIDUAL: this is the REAL live entry point. Starting it again after the cutover launches the OLD 0.2.0 runtime from the old checkout (port conflict / two servers / stale sessions).",
+        "ownerAction": "AFTER CUTOVER DO NOT RUN this command. Start the GUI only with the new launcher: cmd /c \"%USERPROFILE%\\.dsh\\bin\\dsh-web.cmd\""
+      },
+      {
+        "kind": "shortcut-powershell-wrapper",
+        "path": "C:\\Users\\Dmitry\\Desktop\\DeepSeek-Harness.lnk",
+        "target": "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "risk": "accepted residual (OQ-12): the cutover never modifies owner shortcuts/desktop; a shortcut may launch the old runtime or a separate frontend",
+        "ownerAction": "AFTER CUTOVER start the GUI only via cmd /c \"%USERPROFILE%\\.dsh\\bin\\dsh-web.cmd\"; re-point/remove the shortcut only as a separate owner decision"
+      },
+      {
+        "kind": "shortcut-separate-app",
+        "path": "C:\\Users\\Public\\Desktop\\DSH Desktop.lnk",
+        "target": "C:\\Program Files\\DSH Desktop\\DSH Desktop.exe",
+        "risk": "accepted residual (OQ-12): the cutover never modifies owner shortcuts/desktop; a shortcut may launch the old runtime or a separate frontend",
+        "ownerAction": "AFTER CUTOVER start the GUI only via cmd /c \"%USERPROFILE%\\.dsh\\bin\\dsh-web.cmd\"; re-point/remove the shortcut only as a separate owner decision"
+      },
+      {
+        "kind": "shortcut-separate-app",
+        "path": "C:\\Users\\Dmitry\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\DeepSeek Harness\\DeepSeek Harness.lnk",
+        "target": "C:\\Users\\Dmitry\\AppData\\Local\\Programs\\DeepSeekHarness\\DeepSeekHarness.cmd",
+        "risk": "accepted residual (OQ-12): the cutover never modifies owner shortcuts/desktop; a shortcut may launch the old runtime or a separate frontend",
+        "ownerAction": "AFTER CUTOVER start the GUI only via cmd /c \"%USERPROFILE%\\.dsh\\bin\\dsh-web.cmd\"; re-point/remove the shortcut only as a separate owner decision"
+      },
+      {
+        "kind": "shortcut-browser-app",
+        "path": "C:\\Users\\Dmitry\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Приложения Chrome\\DeepSeek Harness.lnk",
+        "target": "C:\\Program Files\\Google\\Chrome\\Application\\chrome_proxy.exe",
+        "risk": "accepted residual (OQ-12): the cutover never modifies owner shortcuts/desktop; a shortcut may launch the old runtime or a separate frontend",
+        "ownerAction": "AFTER CUTOVER start the GUI only via cmd /c \"%USERPROFILE%\\.dsh\\bin\\dsh-web.cmd\"; re-point/remove the shortcut only as a separate owner decision"
+      },
+      {
+        "kind": "shortcut-separate-app",
+        "path": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\DSH Desktop.lnk",
+        "target": "C:\\Program Files\\DSH Desktop\\DSH Desktop.exe",
+        "risk": "accepted residual (OQ-12): the cutover never modifies owner shortcuts/desktop; a shortcut may launch the old runtime or a separate frontend",
+        "ownerAction": "AFTER CUTOVER start the GUI only via cmd /c \"%USERPROFILE%\\.dsh\\bin\\dsh-web.cmd\"; re-point/remove the shortcut only as a separate owner decision"
+      }
+    ]
+  },
+  "rollback": null,
+  "pending": [],
+  "notes": [
+    "no secrets in this registry: credentials are hash-only in critical-hashes.before.json",
+    "profile swapped: live profile quarantined at C:\\DSH-Backups\\cutover-20261119-rc5\\cutover-20261120-035313\\quarantine\\profiles\\web.pre-cutover-20261120-035452"
+  ]
+}

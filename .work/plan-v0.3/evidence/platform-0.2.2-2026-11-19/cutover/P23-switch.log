@@ -1,0 +1,23 @@
+# cutover v2 log 2026-11-20T03:54:48.9568469+05:00
+2026-11-20 03:54:48 preconditions: pinned Node C:\Users\Dmitry\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe
+2026-11-20 03:54:49 preconditions: node v24.22.1 ok
+2026-11-20 03:54:49 preconditions: launcher CLI mode = source (OQ-11 accepted form)
+2026-11-20 03:54:49 preconditions: target 9c2670d3bc ok, cliEntryMode=source
+2026-11-20 03:54:49 preconditions: live home layout ok
+2026-11-20 03:54:49 headroom: required 1682 MB; live volume 49599 MB free; backup volume 49599 MB free; sameVolume=True; verdict=PASS
+2026-11-20 03:54:49 staged profile validation: PASS (schema v1, marker C:\DSH-Backups\migration-20261119-rc5\home\profiles\web\cutover-validation.json)
+2026-11-20 03:54:51 registry: written C:\DSH-Backups\cutover-20261119-rc5\cutover-20261120-035313\migration-registry.json
+2026-11-20 03:54:51 switch: registry written BEFORE the switch (OQ-7)
+2026-11-20 03:54:52 stop: stopping identity-verified dsh-web PID 6796 (never a blind Get-Process kill)
+2026-11-20 03:54:52 port is free on port 3080
+2026-11-20 03:54:52 profile: quarantining live profile -> C:\DSH-Backups\cutover-20261119-rc5\cutover-20261120-035313\quarantine\profiles\web.pre-cutover-20261120-035452
+2026-11-20 03:54:52 profile: quarantine method = rename
+2026-11-20 03:54:52 profile: installing validated staged profile -> C:\Users\Dmitry\.dsh\profiles\web (copy; staging tree stays intact)
+2026-11-20 03:55:04 profile: staged profile installed and hash-verified
+2026-11-20 03:55:04 launcher: installed start-target.cmd into C:\Users\Dmitry\.dsh\bin
+2026-11-20 03:55:04 launcher: installed pnpm.cmd into C:\Users\Dmitry\.dsh\bin
+2026-11-20 03:55:04 launcher: bin\dsh.cmd atomically replaced with the target shim (dsh-web.cmd still delegates to it)
+2026-11-20 03:55:04 start: "C:\Users\Dmitry\.dsh\bin\dsh.cmd" web
+2026-11-20 03:55:10 port is listening on port 3080
+2026-11-20 03:55:13 switch: PASS -- target server running, profile matches the validated staged profile
+2026-11-20 03:55:13 registry: written C:\DSH-Backups\cutover-20261119-rc5\cutover-20261120-035313\migration-registry.json

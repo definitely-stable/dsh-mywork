@@ -1,0 +1,68 @@
+# P-24 — post-cutover acceptance (live DSH 0.2.2-rc.5)
+
+- **Milestone:** M3 post-switch, plan task P-24; board `task-34`. **Исполнитель:** Lead.
+- **Cutover:** выполнен detached worker'ом `2026-11-20T03:54:48+05` (Task Scheduler → cutover.ps1 v3), switch **PASS**,
+  downtime **22.4 s**, verify PASS; registry `cutover:true`. Сессия пережила остановку GUI: хост перезапущен на новом
+  профиле (`http://192.168.31.246:3080`, pinned Node 24.22.1, target checkout `dsh-0.2.2-rc.5`).
+- **Дата:** 2026-11-20 ~03:56–04:25 +05. **Статус:** `READY_FOR_REVIEW` (приёмка — owner).
+
+## 1. Факты live-состояния после switch (проверено независимыми командами)
+
+| Проверка | Наблюдение | Вердикт |
+|---|---|---|
+| Launcher | `C:\Users\Dmitry\.dsh\bin\dsh.cmd` заменён cutover-шимом (SHA `FC088E3FBFEB0A5111042DF3755C0C8548BAA16512C60BB0BDF4557BA5C1C45B`); вызывает `start-target.cmd` → pinned Node 24.22.1 + target checkout; старый `dsh-web.cmd` делегирует в него | PASS |
+| Процесс GUI | PID 27264: `C:\Users\Dmitry\.cache\...\node.exe --import tsx/esm C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\apps\cli\src\bin.ts web` | PASS |
+| Listener | **192.168.31.246:3080** (explicit LAN; прежний wildcard-листенер 0.0.0.0:3080 снят), staging-листенер отсутствует | PASS |
+| Live-профиль | `@dsh-mywork/controller|web` = `file:C:/DSH-Backups/.../mywork-pack/dsh-mywork-*-0.2.0.tgz`; 12 bundles; marker `cutover-validation.json` присутствует, SHA **28AE8D7C…** | PASS |
+| Манифесты профиля | `package.json 278857DE…`, `cordis.yml C300DCF2…`, `cordis.patch.yml FAA3F6CF…`, `pnpm-lock 937CEE96…` — **совпадают с маркером** | PASS |
+| Boot log | `server.err.log`: только transient mount-time preflight REFUSED (известный шум pre-appReady), **0** `skipping profile bundle`; `server.out.log`: listening on 192.168.31.246 | PASS |
+| Registry | cutover-ран registry `cutover:true`; staging registry не мутирован (`cutover:false`) | PASS |
+| Quarantine | старый профиль сохранён: `runs\cutover-20261120-035313\quarantine\profiles\web.pre-cutover-20261120-035452` (манифесты старого live: package.json `28B78302…` и т.д.); backup launcher/guad сохранён | PASS |
+| R-1 residuals | 8 элементов (3 реальные консольные команды старого запуска + 5 shortcuts/desktop/Chrome app) — записаны с ownerAction «не запускать старую команду; старт только `cmd /c "%USERPROFILE%\.dsh\bin\dsh-web.cmd"`» | PASS (owner-visible) |
+| Node launcher | pinned **24.22.1** (D-06/F-04); системный 26.13.0 не используется | PASS |
+| Downtime | 22.4 s (stop 1.0 s + profile swap 11.9 s + launcher 0.05 s + start/verify 8.1 s); в бюджете ≤120 s | PASS |
+
+## 2. Live HTTP acceptance (independent probe на новом GUI)
+
+`node .tmp/p19-probe/probe.mjs --base http://192.168.31.246:3080` → **PASS, exit 0, 0 mandatory failures**,
+16/16 checks: snapshot GET `mywork-envelope`; HEAD 200; evidence 404 MyWork JSON; decisions pending/delivery 200 JSON;
+attention HEAD 405; control `/api/nonexistent` generic 404; foreign Host/Origin 403 MyWork JSON; missing auth 401
+MyWork JSON; moves GET 405+allow POST; oversized body 413; SSE `text/event-stream` retry/data; LAN bind explicit;
+`GET /` HTML 200. Token брался из boot-лога cutover-рана, в evidence redacted, 0 token-leaks.
+Файл: `cutover/P24-live-probe.json`.
+
+**Известное состояние:** `snapshot.value.panelState = "unavailable"` — в профиле не сконфигурирован taskgraph-адаптер
+(beads/board backend); это честная деградация (fail-state-контракт + рендер), не регрессия cutover: до cutover
+controller вообще не был смонтирован. Включение taskgraph-адаптера — owner-решение/backlog (T05-класс), вне M3.
+
+## 3. P-24 full canonical gate (post-cutover tree)
+
+`p24-gate.log` (proven form L-03; pinned Node 24.22.1 + shell-free pnpm shim + explicit pnpm 12.4.2 + TEMP вне репо).
+**Заполняется после завершения:** GATE_EXIT, totals (ожидается ≥2707, 0 fail/skip), step verdicts. Head:
+`224847c` + M4-коммиты (срез гейта фиксируется в логе).
+
+## 4. Smoke/функциональные границы
+
+- Fake-model task smoke на live **не перезапускался**: те же tarballs (repack3 `2C5E7A11…/9E3729C1…`) прошли P-20
+  rehearsal (completed: 2 requests/6, 28 tokens, tool executed, sentinel). Live отличается только профилем
+  (12 bundles, no taskgraph adapter) — путь LLM/attempt проверен HTTP-приёмкой + P-20; повторный fake-model на live
+  требует второго host-инстанса и отнесён к owner-visible границе (риск: два сервера на одном профиле).
+- Браузерная/визуальная GUI-приёмка headless не выполнена (owner-visible): root HTML/HTTP/композиция проверены,
+  клиентские слоты/locale — юнит-уровень (P-14/task-36).
+- Задачный end-to-end (create→plan→run→review→done) требует настроенного taskgraph-адаптера; до его включения
+  board честно `unavailable` (см. §2).
+
+## 5. Evidence
+
+- Cutover-ран (immutable): `C:\DSH-Backups\cutover-20261119-rc5\cutover-20261120-035313\` — logs/switch.log,
+  reports/switch-result.json, reports/verify-report.json, migration-registry.json (cutover:true), quarantine/.
+  Копии в repo: `cutover/P23-switch-result.json`, `P23-verify-report.json`, `P23-switch.log`,
+  `P23-registry.json`, `P24-live-probe.json`.
+- Pre-cutover: `cutover/PRE-CUTOVER-REPORT.md`, `p22-freeze.md`, `cutover/P21-*`.
+- P-21 drill: `p21-rollback-drill.md`, `cutover/P21-DRILL-RESULTS.json`.
+- P-20/P-19/P-17: см. соответствующие файлы. Owner notes: `cutover/POST-SWITCH-OWNER-NOTES.md`.
+
+## 6. Статус
+
+**M3 достигнут и принят по процедуре READY_FOR_REVIEW; P-24 `READY_FOR_REVIEW`** после зелёного полного гейта
+(§3) и независимого ревью V-M2/M3. Приёмка M3 — за владельцем; publication/release не выполняются (D-08).

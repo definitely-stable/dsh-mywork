@@ -1,0 +1,139 @@
+{
+  "probe": "p19-staging acceptance harness (prep)",
+  "base": "http://192.168.31.246:3080",
+  "mode": "acceptance",
+  "tokenUsed": true,
+  "cookiePresent": true,
+  "checks": [
+    {
+      "id": "control-/api/nonexistent",
+      "category": "discriminator",
+      "mandatory": false,
+      "status": "INFO",
+      "classification": "generic-not-found",
+      "detail": "HTTP 404"
+    },
+    {
+      "id": "/api/mywork/v1/board/snapshot",
+      "category": "http",
+      "mandatory": true,
+      "status": "PASS",
+      "classification": "mywork-envelope",
+      "detail": "GET snapshot: HTTP 200"
+    },
+    {
+      "id": "/api/mywork/v1/board/snapshot (HEAD)",
+      "category": "http",
+      "mandatory": true,
+      "status": "PASS",
+      "classification": "head-200",
+      "detail": "HEAD snapshot: HTTP 200"
+    },
+    {
+      "id": "/api/mywork/v1/board/evidence?workspaceId=probe-workspace&taskId=probe-task&artifactId=probe-artifact",
+      "category": "http",
+      "mandatory": true,
+      "status": "PASS",
+      "classification": "mywork-refusal",
+      "detail": "GET evidence (sentinel ids): HTTP 404"
+    },
+    {
+      "id": "/api/mywork/v1/board/moves (HEAD)",
+      "category": "http",
+      "mandatory": true,
+      "status": "PASS",
+      "classification": "head-405",
+      "detail": "HEAD moves: HTTP 405"
+    },
+    {
+      "id": "/api/mywork/v1/decisions/pending?workspaceId=probe-workspace",
+      "category": "http",
+      "mandatory": false,
+      "status": "PASS",
+      "classification": "mounted-200",
+      "detail": "GET decisions pending (if composed): HTTP 200 (optional route mounted)"
+    },
+    {
+      "id": "/api/mywork/v1/decisions/delivery?workspaceId=probe-workspace&decisionId=probe-decision",
+      "category": "http",
+      "mandatory": false,
+      "status": "PASS",
+      "classification": "mounted-200",
+      "detail": "GET delivery (if composed): HTTP 200 (optional route mounted)"
+    },
+    {
+      "id": "/api/mywork/v1/board/attention/resolve (HEAD)",
+      "category": "http",
+      "mandatory": false,
+      "status": "PASS",
+      "classification": "head-405",
+      "detail": "HEAD attention resolve (if composed): HTTP 405"
+    },
+    {
+      "id": "GET / (page)",
+      "category": "page",
+      "mandatory": false,
+      "status": "PASS",
+      "classification": "html",
+      "detail": "HTTP 200, text/html; charset=utf-8, 43054 bytes"
+    },
+    {
+      "id": "foreign-host",
+      "category": "fence",
+      "mandatory": true,
+      "status": "PASS",
+      "classification": "mywork-refusal",
+      "detail": "foreign Host refused with 403"
+    },
+    {
+      "id": "foreign-origin",
+      "category": "fence",
+      "mandatory": true,
+      "status": "PASS",
+      "classification": "mywork-refusal",
+      "detail": "foreign Origin refused with 403"
+    },
+    {
+      "id": "missing-auth",
+      "category": "fence",
+      "mandatory": true,
+      "status": "PASS",
+      "classification": "mywork-refusal",
+      "detail": "unauthenticated snapshot refused with 401"
+    },
+    {
+      "id": "moves-405",
+      "category": "writeroute",
+      "mandatory": true,
+      "status": "PASS",
+      "classification": "status-405",
+      "detail": "GET moves → 405, allow: POST (mywork-refusal)"
+    },
+    {
+      "id": "body-limit-413",
+      "category": "writeroute",
+      "mandatory": true,
+      "status": "PASS",
+      "classification": "mywork-refusal",
+      "detail": "oversized body → 413 payload-too-large"
+    },
+    {
+      "id": "sse-stream",
+      "category": "stream",
+      "mandatory": true,
+      "status": "PASS",
+      "classification": "event-stream",
+      "detail": "content-type ok, retry=true, data=true, heartbeat=not waited for"
+    },
+    {
+      "id": "lan-bind",
+      "category": "listener",
+      "mandatory": true,
+      "status": "PASS",
+      "classification": "explicit-bind",
+      "detail": "listener binds 192.168.31.246"
+    }
+  ],
+  "mandatoryFailures": [],
+  "verdict": "PASS"
+}
