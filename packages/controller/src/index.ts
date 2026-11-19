@@ -1496,7 +1496,7 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   const meter = resolvedTokenMeter(() => ctx.get('tokenMeter'))
   mountModelRequestGuard(ctx as unknown as ModelRequestHost, modelRequests, {
     estimate: session => knownAmount(meter.measure(session).totalTokens),
-    sessionById: id => (ctx as unknown as { readonly sessions?: { get?(id: string): unknown } }).sessions?.get?.(id),
+    sessionById: id => sessionById(ctx, id),
     warn: message => ctx.logger?.warn?.(message),
   })
   // The reviewer's one way to state a verdict. It refuses every session but the
@@ -2014,6 +2014,25 @@ export function mountDshRuntimeWhenHostReady(
     const runtime = mountDshRuntime(scoped, adapters)
     onMount({ runtime, preflight: createHostPreflight(scoped, runtime) })
   })
+}
+
+/**
+ * Resolve one live Session by id through the public `ctx.get` accessor.
+ *
+ * The model-request guard needs the session header lineage for the budget book.
+ * Reading `ctx.sessions` directly requires the plugin fiber to declare an
+ * `inject` on that service; the controller intentionally declares none, and on
+ * Cordis 4.1.0 a raw read throws `cannot get property "sessions" without inject`
+ * even with optional chaining — every model request then failed at its first
+ * stream (P-20 rehearsal F-20-1). `ctx.get` is the supported, inject-free
+ * accessor and the same pattern the rest of this module already uses.
+ * @param ctx - the controller's plugin context.
+ * @param sessionId - session identity to resolve.
+ * @returns the live Session when one is attached, otherwise `undefined`.
+ */
+export function sessionById(ctx: Context, sessionId: string): unknown {
+  const sessions = ctx.get('sessions') as { get?(id: string): unknown } | undefined
+  return sessions?.get?.(sessionId)
 }
 
 /** The control-plane service published as `myworkController`. */

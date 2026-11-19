@@ -34,6 +34,7 @@ import {
   mountDshRuntime,
   mountDshRuntimeWhenHostReady,
   readDshSession,
+  sessionById,
 } from '../packages/controller/lib/index.js'
 import {
   BOARD_FAIL_STATES,
@@ -418,6 +419,37 @@ describe('F-17-1: runtime mount waits for the required host services (appReady o
     const source = readFileSync(join(REPOSITORY, 'packages/controller/src/index.ts'), 'utf8')
     assert.match(source, /mountDshRuntimeWhenHostReady\(ctx, adapters/)
     assert.doesNotMatch(source, /const runtimeMount = mountDshRuntime\(ctx, adapters\)/)
+  })
+})
+
+/**
+ * F-20-1: Cordis 4.1.0 rejects a raw `ctx.<service>` read without a declared
+ * inject, even through optional chaining. The model-request guard's session
+ * lookup must go through the supported `ctx.get` accessor; this was the first
+ * request of every MyWork attempt failing on 0.2.2 (P-20 rehearsal).
+ */
+describe('F-20-1: session lookup uses the inject-free ctx.get accessor', () => {
+  it('resolves a live Session through ctx.get without any inject declaration', () => {
+    const session = { id: 'session-f20-1' }
+    const ctx = { get: name => (name === 'sessions' ? { get: id => (id === session.id ? session : undefined) } : undefined) }
+    assert.equal(sessionById(ctx, 'session-f20-1'), session)
+    assert.equal(sessionById(ctx, 'session-other'), undefined)
+  })
+
+  it('a host without the sessions service resolves to undefined instead of throwing', () => {
+    const ctx = { get: () => undefined }
+    assert.equal(sessionById(ctx, 'session-f20-1'), undefined)
+    const throwing = { get: () => { throw new Error('getter must not be called for an absent service') } }
+    assert.throws(() => sessionById(throwing, 'x'), /absent service/)
+    const partial = { get: () => ({}) }
+    assert.equal(sessionById(partial, 'x'), undefined, 'a service without get() is not a lookup failure')
+  })
+
+  it('source guard: the controller keeps no raw ctx.sessions read', () => {
+    const source = readFileSync(join(REPOSITORY, 'packages/controller/src/index.ts'), 'utf8')
+    assert.doesNotMatch(source, /readonly sessions\?:/, 'the raw ctx.sessions cast must not come back')
+    assert.doesNotMatch(source, /\)\.sessions\?\.get\?\./, 'the raw ctx.sessions read must not come back')
+    assert.match(source, /ctx\.get\('sessions'\)/, 'the inject-free accessor must be used')
   })
 })
 
