@@ -62,3 +62,8 @@
 - Preconditions на момент запуска: marker v1 valid (28AE8D7C…), P-21 drill PASS, P-19 repack3/P-20 PASS, staging
   остановлен, live baseline не изменён (dsh.cmd DFBDA4D5…, listener PID 6796), REPORT/PRE-CUTOVER/owner notes на диске.
 - Ожидаемый downtime ≤120 s; при провале — auto-rollback и BLOCKED-запись в cutover-ране.
+
+- **2026-11-20 ~03:52 +05** — первая попытка через Task Scheduler завершилась exit 1 **до любых изменений live**:
+  `cutover directory not found: ...\runs\real-20261120` — каталог рана должен существовать заранее (dry-run
+  подтвердил; live PID 6796/launcher не изменены). Исправлено: каталог создан, launcher пишет `task.log` и
+  `TASK_EXIT`; добавлен независимый post-check task (пишет listener/registry/marker через 3 мин).
