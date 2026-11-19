@@ -47,7 +47,12 @@ function unquote(value) {
  * scalars. Unlike `tests/runner-canon.test.mjs` (which needs shell scalars only),
  * block-scalar bodies are kept here, because a multi-line PowerShell step is
  * still a step: a gate invoked inside one is wired, and one that is not must be
- * reported missing. Comments outside a body never appear in this list.
+ * reported missing.
+ *
+ * Comment lines are NOT part of a body: a line whose trim starts with `#` is
+ * never executed, so it must not satisfy the gate assertions (V-M0 MAJOR §3.1 —
+ * `# node scripts/verify-...` inside a `run: |` body is a disabled gate, not a
+ * wired one). The same rule applies to a plain scalar `run: '# …'`.
  *
  * @param {string} source - the workflow file.
  * @returns {{ line: number, body: string }[]} the executed command bodies.
@@ -68,7 +73,9 @@ function workflowRuns(source) {
     const indent = /^ */.exec(line)[0].length
     if (blockIndent >= 0) {
       if (line.trim() === '' || indent > blockIndent) {
-        body.push(line)
+        // Comment lines inside the body are not executed: keep them out of the
+        // text the gate assertions search.
+        if (!line.trim().startsWith('#')) body.push(line)
         return
       }
       flush()
@@ -82,7 +89,8 @@ function workflowRuns(source) {
       body = []
       return
     }
-    runs.push({ line: index + 1, body: unquote(value) })
+    const scalar = unquote(value)
+    if (!scalar.trim().startsWith('#')) runs.push({ line: index + 1, body: scalar })
   })
   flush()
   return runs
@@ -114,6 +122,43 @@ test('P-03 CI executes each DSH verify gate in a run step, not a comment', () =>
     assert.ok(executed.includes(`node ${gate.script}`),
       `CI has no run step invoking \`node ${gate.script}\`: E-02 counts that gate as deleted`)
   }
+})
+
+test('P-03 a commented-out gate call does not count as executed (V-M0 MAJOR regression)', () => {
+  // Falsification from the independent review: replace the real calls inside a
+  // `run: |` body with `# node scripts/...` and the suite stayed green. A
+  // synthetic workflow is parsed with the same helper, so this cannot recur.
+  const synthetic = [
+    'jobs:',
+    '  profile:',
+    '    runs-on: windows-latest',
+    '    steps:',
+    '      - name: commented block-scalar run body',
+    '        run: |',
+    '          # node scripts/verify-dsh-build.mjs --dsh-checkout C:\\target',
+    '          # node scripts/verify-dsh-compatibility.mjs --dsh-checkout C:\\target',
+    '      - name: quoted comment scalar',
+    "        run: '# node scripts/verify-dsh-build.mjs --dsh-checkout C:\\target'",
+    '',
+  ].join('\n')
+  const parsed = workflowRuns(synthetic)
+  const visible = parsed.map(run => run.body).join('\n')
+  for (const gate of GATES) {
+    assert.ok(!visible.includes(gate.script), `a commented-out call must never count as executed: ${gate.script}`)
+  }
+  // Positive control: the same helper DOES see a real call, so the assertion
+  // above is not passing because the parser silently drops every body.
+  const positive = workflowRuns([
+    'jobs:',
+    '  profile:',
+    '    steps:',
+    '      - name: real call',
+    '        run: |',
+    '          node scripts/verify-dsh-build.mjs --dsh-checkout C:\\target',
+    '',
+  ].join('\n'))
+  assert.ok(positive.map(run => run.body).join('\n').includes('node scripts/verify-dsh-build.mjs'),
+    'the parser must still accept a real invocation')
 })
 
 test('P-03 the gates derive from scripts/dsh-target.mjs instead of copying the target', () => {

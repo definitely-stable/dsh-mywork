@@ -9,7 +9,17 @@
  * @module @dsh-mywork/controller
  */
 
+import { readFileSync } from 'node:fs'
+
 import { Service, type Context } from '@deepseek-ai/cordis'
+
+// The repository's single target source (E-01). It is a plain JS module by
+// design (scripts, tests and CI import it), so the package carries no types for
+// it; the controller reads the constants at mount time for the E-03 preflight
+// instead of duplicating the strings (a copy that drifts is the exact defect
+// this campaign removes).
+// @ts-expect-error - scripts/dsh-target.mjs ships without declarations.
+import { SUPPORTED_RANGE, TESTED_VERSIONS, TARGET_VERSION } from '../../../scripts/dsh-target.mjs'
 import {
   createAdapterRegistry,
   type AdapterCapabilityManifest,
@@ -59,6 +69,7 @@ import {
   DSH_AGENT_RUNTIME_KIND,
   mountDshRuntime,
   resolveDshAgentLiveness,
+  type DshRuntimeRefusal,
 } from './dsh-session.ts'
 import { createProductionIsolation, readAttemptIsolationConfig } from './attempt-isolation.ts'
 import { createAttemptContextPort } from './attempt-context.ts'
@@ -739,12 +750,14 @@ export {
   DSH_SESSION_ADAPTER_ID,
   DSH_SESSION_CAPABILITIES,
   DSH_SESSION_KIND,
+  DSH_SESSION_QUERY_SERVICE,
   DSH_SESSION_SERVICE,
   DSH_TURN_STATE_UNKNOWN,
   DshAgentRuntime,
   DshSessionAdapter,
   DshSessionRefusal,
   lastTurnEndOf,
+  readDshSession,
   runTurnEndOf,
   type RunTurnEnd,
   mountDshRuntime,
@@ -756,11 +769,17 @@ export {
   type DshCommandRuntime,
   type DshFollowFrame,
   type DshFollowSnapshot,
+  type DshInspectedEvent,
   type DshLiveAgent,
   type DshModelSelection,
+  type DshRuntimeMount,
+  type DshRuntimeRefusal,
   type DshSessionAddress,
   type DshSessionApi,
   type DshSessionController,
+  type DshSessionInspection,
+  type DshSessionObservation,
+  type DshSessionQuery,
   type DshSessionSummary,
   type DshWireEvent,
   type DshWireHeader,
@@ -1506,10 +1525,16 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   mountModelCatalog(ctx, adapters)
   await app.start()
   reportInvariants(ctx, app.store)
-  // §22/§39: the DSH session controller becomes the session and agent-runtime
-  // ports, so one attempt runs in one real, scoped DSH session. Same rule as
-  // above: an absent platform surface is reported, not repaired.
-  mountDshRuntime(ctx, adapters)
+  // §22/§39 + E-03: the DSH session controller becomes the session and
+  // agent-runtime ports, so one attempt runs in one real, scoped DSH session.
+  // 0.2.2 moved the non-activating reader from `sessionController.inspect` to
+  // `sessionQuery.observeSession`; the adapter resolves either, and a host with
+  // neither is a typed refusal instead of a silent skip. The mount outcome and
+  // the host-version/service preflight are published as one structured report.
+  const runtimeMount = mountDshRuntime(ctx, adapters)
+  const hostPreflight = createHostPreflight(ctx, runtimeMount)
+  service.attachHostPreflight(hostPreflight)
+  emitHostPreflight(ctx, hostPreflight)
   // No catalog refresh happens here: `app.start()` already completed one before
   // arming the scheduler, and `listModels()` may touch a provider, so controller
   // availability must not depend on provider latency beyond that one observation.
@@ -1656,6 +1681,275 @@ function sqliteDiagnostic(): string {
   }
 }
 
+/** The target release this build is expected to run on (E-01 single source:
+ * `scripts/dsh-target.mjs`; never restated as a literal here).
+ */
+export const HOST_TARGET_VERSION: string = TARGET_VERSION
+
+/** Versions this repository holds runtime evidence for (E-01: `TESTED_VERSIONS`). */
+export const HOST_TESTED_VERSIONS: readonly string[] = Object.freeze([...TESTED_VERSIONS])
+
+/** Admission range both manifests declare (E-01: `SUPPORTED_RANGE`). */
+export const HOST_SUPPORTED_RANGE: string = SUPPORTED_RANGE
+
+/**
+ * Services this deployment cannot serve its ports without (E-03 required set).
+ *
+ * `sessionController` owns sessions, `agents`/`commands` are the live-agent and
+ * command seams the runtime drives, and `webServer`/`connection` are the board's
+ * HTTP and fence. Absence of any of them is a typed fail-closed refusal, not a
+ * silent skip.
+ */
+export const HOST_REQUIRED_SERVICES: readonly string[] = Object.freeze([
+  'sessionController', 'agents', 'commands', 'webServer', 'connection',
+])
+
+/**
+ * Services whose absence degrades one facility and is reported, without
+ * refusing the mount (the existing bindings already report the absence).
+ */
+export const HOST_OPTIONAL_SERVICES: readonly string[] = Object.freeze([
+  'tokenMeter', 'llm', 'tools', 'sessionQuery', 'productTelemetry',
+])
+
+/** How the running host's version relates to the repository's target evidence. */
+export type HostVersionClass = 'tested' | 'untested-in-range' | 'unsupported' | 'unknown'
+
+/** One required/optional host service as the preflight observed it. */
+export interface HostServiceState {
+  readonly service: string
+  readonly status: 'present' | 'missing'
+  readonly required: boolean
+}
+
+/** One structured preflight diagnostic (the machine-readable form of a warning). */
+export interface HostPreflightDiagnostic {
+  readonly code: string
+  readonly severity: 'info' | 'warning' | 'critical'
+  readonly message: string
+}
+
+/** The structured E-03 preflight report published through the controller service and event. */
+export interface HostPreflightReport {
+  readonly targetVersion: string
+  readonly supportedRange: string
+  readonly testedVersions: readonly string[]
+  readonly hostVersion?: string
+  readonly versionClass: HostVersionClass
+  readonly services: readonly HostServiceState[]
+  readonly missingRequired: readonly string[]
+  /** Which non-activating reader the mounted host answers (0.2.2 moved `inspect` to sessionQuery). */
+  readonly sessionReader: 'inspect' | 'observeSession' | 'missing'
+  readonly runtime: { readonly registered: true } | { readonly registered: false; readonly refusal: DshRuntimeRefusal }
+  readonly refused: boolean
+  readonly refusalCode?: string
+  readonly diagnostics: readonly HostPreflightDiagnostic[]
+}
+
+interface ParsedVersion {
+  readonly major: number
+  readonly minor: number
+  readonly patch: number
+  readonly prerelease: readonly string[]
+}
+
+/** Parse one semver version (`1.2.3`, `1.2.3-rc.4`); anything else is undefined. */
+function parseVersion (value: string): ParsedVersion | undefined {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(value.trim())
+  if (match === null) return undefined
+  const [, major, minor, patch, prerelease] = match
+  return {
+    major: Number(major), minor: Number(minor), patch: Number(patch),
+    prerelease: prerelease === undefined ? [] : prerelease.split('.'),
+  }
+}
+
+/** Compare two parsed versions field by field, semver precedence for the subset MyWork meets. */
+function compareVersions (left: ParsedVersion, right: ParsedVersion): number {
+  for (const field of ['major', 'minor', 'patch'] as const) {
+    if (left[field] !== right[field]) return left[field] < right[field] ? -1 : 1
+  }
+  // A release outranks its prereleases; prerelease identifiers compare numerically when both are numbers.
+  if (left.prerelease.length === 0 && right.prerelease.length === 0) return 0
+  if (left.prerelease.length === 0) return 1
+  if (right.prerelease.length === 0) return -1
+  for (let index = 0; index < Math.max(left.prerelease.length, right.prerelease.length); index += 1) {
+    const leftPart = left.prerelease[index]
+    const rightPart = right.prerelease[index]
+    if (leftPart === undefined) return -1
+    if (rightPart === undefined) return 1
+    if (leftPart === rightPart) continue
+    const leftNumber = /^\d+$/.test(leftPart) ? Number(leftPart) : undefined
+    const rightNumber = /^\d+$/.test(rightPart) ? Number(rightPart) : undefined
+    if (leftNumber !== undefined && rightNumber !== undefined) return leftNumber < rightNumber ? -1 : 1
+    return leftPart < rightPart ? -1 : 1
+  }
+  return 0
+}
+
+/** The exclusive upper bound of one caret range, for the target forms MyWork uses. */
+function caretUpperBound (lower: ParsedVersion): ParsedVersion {
+  if (lower.major > 0) return { major: lower.major + 1, minor: 0, patch: 0, prerelease: [] }
+  if (lower.minor > 0) return { major: 0, minor: lower.minor + 1, patch: 0, prerelease: [] }
+  return { major: 0, minor: 0, patch: lower.patch + 1, prerelease: [] }
+}
+
+/**
+ * Classify the running host's version against the repository's tested set and
+ * supported range (E-03; D-02=A policy).
+ *
+ * `tested` — this exact version has repository runtime evidence;
+ * `untested-in-range` — the range admits it but no run has proven it (a
+ * mandatory structured diagnostic, and the compat gate is unproven for it until
+ * P-10 is re-run); `unsupported` — outside the range (typed fail-closed);
+ * `unknown` — the host did not expose a readable version (loud, not silent).
+ * @param hostVersion - the running host's package version, when known.
+ * @returns the class of the version against the target evidence.
+ */
+export function classifyHostVersion (hostVersion: string | undefined): HostVersionClass {
+  if (hostVersion === undefined) return 'unknown'
+  const parsedHost = parseVersion(hostVersion)
+  if (parsedHost === undefined) return 'unknown'
+  if (HOST_TESTED_VERSIONS.includes(hostVersion.trim())) return 'tested'
+  const lower = parseVersion(HOST_SUPPORTED_RANGE.replace(/^[~^]/, ''))
+  if (lower === undefined) return 'unknown'
+  return compareVersions(parsedHost, lower) >= 0 && compareVersions(parsedHost, caretUpperBound(lower)) < 0
+    ? 'untested-in-range'
+    : 'unsupported'
+}
+
+/** Probe one optional/required Cordis service without letting a throwing getter mask the others. */
+function probeService (ctx: Context, service: string): 'present' | 'missing' {
+  try {
+    return ctx.get(service) === undefined ? 'missing' : 'present'
+  } catch {
+    return 'missing'
+  }
+}
+
+/** The deployment's own version, read from the launcher-provided installation anchor when present. */
+function hostVersionOf (ctx: Context): string | undefined {
+  try {
+    const profileContext = ctx.get('profileContext') as { readonly installAnchor?: unknown } | undefined
+    const anchor = profileContext?.installAnchor
+    if (typeof anchor !== 'string') return undefined
+    const manifest = JSON.parse(readFileSync(anchor, 'utf8')) as { readonly version?: unknown }
+    return typeof manifest.version === 'string' ? manifest.version : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Which non-activating session reader the mounted host answers. */
+function sessionReaderOf (ctx: Context): HostPreflightReport['sessionReader'] {
+  try {
+    const controller = ctx.get('sessionController') as { readonly inspect?: unknown } | undefined
+    if (typeof controller?.inspect === 'function') return 'inspect'
+    const sessionQuery = ctx.get('sessionQuery') as { readonly observeSession?: unknown } | undefined
+    if (typeof sessionQuery?.observeSession === 'function') return 'observeSession'
+    return 'missing'
+  } catch {
+    return 'missing'
+  }
+}
+
+/**
+ * Build the E-03 mount preflight: actual host version, required/optional
+ * services, the session-reader capability and the runtime-mount outcome.
+ *
+ * Read-only and non-throwing: an unreadable host version is `unknown` (loud),
+ * never "assume compatible".
+ * @param ctx - the plugin's host context.
+ * @param runtime - the result {@link mountDshRuntime} returned.
+ * @returns the report attached to `myworkController` and emitted as one structured event.
+ */
+export function createHostPreflight (
+  ctx: Context,
+  runtime: { readonly registered: true } | { readonly registered: false; readonly refusal: DshRuntimeRefusal },
+): HostPreflightReport {
+  const hostVersion = hostVersionOf(ctx)
+  const versionClass = classifyHostVersion(hostVersion)
+  const services: HostServiceState[] = []
+  const missingRequired: string[] = []
+  for (const service of HOST_REQUIRED_SERVICES) {
+    const status = probeService(ctx, service)
+    services.push({ service, status, required: true })
+    if (status === 'missing') missingRequired.push(service)
+  }
+  for (const service of HOST_OPTIONAL_SERVICES) {
+    services.push({ service, status: probeService(ctx, service), required: false })
+  }
+  const sessionReader = sessionReaderOf(ctx)
+  const diagnostics: HostPreflightDiagnostic[] = []
+  if (versionClass === 'unknown') {
+    diagnostics.push({ code: 'host-version-unknown', severity: 'warning', message: `the running DSH host version could not be read; the target is ${HOST_TARGET_VERSION} (${HOST_SUPPORTED_RANGE}) and no runtime evidence applies` })
+  } else if (versionClass === 'untested-in-range') {
+    diagnostics.push({ code: 'host-version-untested', severity: 'warning', message: `running DSH ${String(hostVersion)} is admitted by ${HOST_SUPPORTED_RANGE} but not in TESTED_VERSIONS (${HOST_TESTED_VERSIONS.join(', ')}); the compatibility gate is unproven for it until P-10 is re-run on this version` })
+  } else if (versionClass === 'unsupported') {
+    diagnostics.push({ code: 'host-version-unsupported', severity: 'critical', message: `running DSH ${String(hostVersion)} is outside ${HOST_SUPPORTED_RANGE}; this deployment is refused` })
+  }
+  for (const service of HOST_OPTIONAL_SERVICES) {
+    if (services.find(candidate => candidate.service === service)?.status === 'missing') {
+      diagnostics.push({ code: `host-service-optional-missing:${service}`, severity: 'warning', message: `optional host service "${service}" is not mounted; the facility that depends on it is degraded` })
+    }
+  }
+  if (sessionReader === 'missing') {
+    diagnostics.push({ code: 'session-reader-missing', severity: 'critical', message: 'the host answers neither sessionController.inspect (removed in DSH 0.2.2) nor sessionQuery.observeSession; session adoption cannot be served' })
+  }
+  if (!runtime.registered) {
+    diagnostics.push({ code: `runtime-refusal:${runtime.refusal.code}`, severity: 'critical', message: runtime.refusal.reason })
+  }
+  const refused = versionClass === 'unsupported'
+    || missingRequired.length > 0
+    || sessionReader === 'missing'
+    || !runtime.registered
+  const refusalCode = versionClass === 'unsupported'
+    ? 'host-version-unsupported'
+    : missingRequired.length > 0
+      ? `missing-required-service:${missingRequired.join(',')}`
+      : sessionReader === 'missing'
+        ? 'session-reader-missing'
+        : runtime.registered ? undefined : `runtime-refusal:${runtime.refusal.code}`
+  return {
+    targetVersion: HOST_TARGET_VERSION,
+    supportedRange: HOST_SUPPORTED_RANGE,
+    testedVersions: HOST_TESTED_VERSIONS,
+    ...(hostVersion === undefined ? {} : { hostVersion }),
+    versionClass,
+    services,
+    missingRequired,
+    sessionReader,
+    runtime,
+    refused,
+    ...(refusalCode === undefined ? {} : { refusalCode }),
+    diagnostics,
+  }
+}
+
+/** Event name of the structured preflight diagnostic (doctor/attention subscribers read it). */
+export const HOST_PREFLIGHT_EVENT = 'mywork/host-preflight'
+
+/**
+ * Publish one preflight report: always as a structured Cordis event, and as a
+ * loud error line when it refuses. This is the E-03 "not only console.warn"
+ * surface; the controller service also exposes the report to the doctor/CLI.
+ * @param ctx - the plugin's host context.
+ * @param report - the report to publish.
+ */
+export function emitHostPreflight (ctx: Context, report: HostPreflightReport): void {
+  const emitter = ctx as unknown as { emit?: (event: string, payload: unknown) => unknown }
+  try {
+    emitter.emit?.(HOST_PREFLIGHT_EVENT, report)
+  } catch (error) {
+    ctx.logger?.warn?.(`dsh-mywork: the host-preflight event could not be delivered: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (report.refused) {
+    ctx.logger?.error?.(`dsh-mywork: host preflight REFUSED (${String(report.refusalCode)}); session/agent-runtime capabilities are fail-closed. Diagnostics: ${report.diagnostics.map(diagnostic => diagnostic.code).join(', ')}`)
+  } else {
+    ctx.logger?.info?.(`dsh-mywork: host preflight ${report.versionClass} (host=${String(report.hostVersion)}, reader=${report.sessionReader})`)
+  }
+}
+
 /** The control-plane service published as `myworkController`. */
 export class MyWorkControllerService extends Service implements MyWorkController {
   // TypeScript-private, not `#`-private: Cordis hands services to callers
@@ -1665,6 +1959,8 @@ export class MyWorkControllerService extends Service implements MyWorkController
   private readonly clock: ClockPort
   /** The attached model-request doctor; absent until `apply` composes the book. */
   private modelRequestDoctor: (() => readonly DiagnosticReport[]) | undefined
+  /** The E-03 mount preflight; attached by `apply` after the runtime mount attempt. */
+  private hostPreflightReport: HostPreflightReport | undefined
 
   /**
    * @param ctx - the context the service is registered in; the owning fiber
@@ -1702,6 +1998,32 @@ export class MyWorkControllerService extends Service implements MyWorkController
    */
   attachModelRequestDiagnostics(read: () => readonly DiagnosticReport[]): void {
     this.modelRequestDoctor = read
+  }
+
+  /**
+   * Attach the E-03 mount preflight to the published service.
+   *
+   * The doctor/CLI reaches the controller through the service, so a preflight
+   * refusal or an admitted-but-untested host version is readable there rather
+   * than only in a stderr line. The same report is emitted as one structured
+   * `mywork/host-preflight` event by {@link emitHostPreflight}.
+   * @param report - the preflight report built at mount.
+   */
+  attachHostPreflight(report: HostPreflightReport): void {
+    this.hostPreflightReport = report
+    if (report.refused) this.write(`dsh-mywork: host preflight REFUSED (${String(report.refusalCode)})`)
+  }
+
+  /**
+   * The E-03 mount preflight: host version class, required/optional services,
+   * session-reader capability and the runtime-mount outcome.
+   *
+   * Read-only door for the doctor/CLI (T17); `undefined` before `apply` reaches
+   * the mount, which is an honest "not measured yet", not an empty success.
+   * @returns the attached report, or `undefined` when the mount has not run.
+   */
+  hostPreflight(): HostPreflightReport | undefined {
+    return this.hostPreflightReport
   }
 
   /**

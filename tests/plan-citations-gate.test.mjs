@@ -51,6 +51,12 @@ const gateSource = join(repoRoot, 'scripts', 'check-plan-citations.mjs')
 /** The superseded peer range the gate exists to keep out of the surface. */
 const SUPERSEDED_RANGE = '>=0.1.7-rc.2 <0.2.0'
 
+/**
+ * The range that replaced the one above on 2026-10-03 and was itself retired by
+ * D-02 of campaign 29 (V-M0 §3.2): the gate must treat it like the older form.
+ */
+const RETIRED_RANGE = '>=0.1.7-rc.2 <0.3.0-0'
+
 /** Synthetic target values: deliberately unlike the repository's own pin. */
 const FIXTURE_TARGET_VERSION = '0.0.0-test'
 const FIXTURE_TARGET_COMMIT = 'a'.repeat(40)
@@ -252,6 +258,29 @@ test('the retired target may be cited where the line says it is historical', () 
     corpusDoc: '# fixture card edits\n\n'
       + `Историческая база: ${FIXTURE_BASELINE_VERSION} — предыдущая цель, заменена.\n`
       + `Прежний commit ${FIXTURE_BASELINE_COMMIT.slice(0, 9)} остаётся negative control.\n`,
+  })
+  const result = run([])
+  assert.equal(result.status, 0, result.stdout)
+  assert.match(result.stdout, /check-plan-citations: PASS \(scope=full\)/)
+})
+
+test('an unmarked retired range in an active document fails the gate (V-M0 §3.2)', () => {
+  const { run } = fixture({
+    corpus: true,
+    corpusDoc: '# fixture card edits\n\n'
+      + `We still publish the peer range ${RETIRED_RANGE}.\n`,
+  })
+  const result = run([])
+  assert.equal(result.status, 1, result.stdout)
+  assert.match(result.stdout, /retired-range-unmarked: 30-CARD-EDITS\.md:3/)
+  assert.match(result.stdout, /FAIL \(1 findings, 0 control failures\)/)
+})
+
+test('the retired range may be cited where the line says it is historical (V-M0 §3.2)', () => {
+  const { run } = fixture({
+    corpus: true,
+    corpusDoc: '# fixture card edits\n\n'
+      + `Историческое состояние: ${RETIRED_RANGE} — диапазон снят кампанией 29.\n`,
   })
   const result = run([])
   assert.equal(result.status, 0, result.stdout)

@@ -91,6 +91,16 @@ export const DSH_AGENTS_SERVICE = 'agents'
 /** Cordis service name of the DSH command runtime. */
 export const DSH_COMMANDS_SERVICE = 'commands'
 
+/**
+ * Cordis service name of the DSH session-query reader.
+ *
+ * 0.2.2 removed `sessionController.inspect` (target commit `0c23ad233d`); the
+ * non-activating read that proves an adopted identity and its event prefix moved
+ * to `sessionQuery.observeSession`. A 0.2.2 profile mounts it alongside the
+ * session controller; an older profile has the controller's `inspect` instead.
+ */
+export const DSH_SESSION_QUERY_SERVICE = 'sessionQuery'
+
 /** Adapter id the session binding registers in `myworkAdapters`. */
 export const DSH_SESSION_ADAPTER_ID = 'dsh-session'
 
@@ -190,6 +200,47 @@ export interface DshFollowOtherFrame {
 /** One frame of the `follow` stream. */
 export type DshFollowFrame = DshFollowSnapshot | DshFollowOtherFrame
 
+/** One event of a session log as the reader returns it, payload included. */
+export interface DshInspectedEvent {
+  readonly type: string
+  /**
+   * Durable position of the event in the session log. The platform reports it
+   * on every event; declared optional because a reader that only folds types
+   * does not need it (the delivery observer does).
+   */
+  readonly seq?: number
+  readonly data?: Readonly<Record<string, unknown>>
+}
+
+/** One non-activating session read: immutable identity metadata plus its event prefix. */
+export interface DshSessionInspection {
+  readonly meta: { readonly id: string; readonly cwd?: string; readonly agentPreset?: string }
+  readonly events: readonly DshInspectedEvent[]
+}
+
+/**
+ * One caller-owned observation lease from the 0.2.2 session-query reader.
+ *
+ * Structural mirror of the platform's `SessionObservation`
+ * (`session-query/src/observation.ts:17-41` in the target checkout): the
+ * header, the inherited prefix length, and the contiguous events at the cut.
+ * The lease is disposed by {@link readDshSession} once the caller's copy exists.
+ */
+export interface DshSessionObservation {
+  readonly header: { readonly id: string; readonly cwd?: string; readonly agentPreset?: string }
+  readonly inheritedEventCount?: number
+  readonly events: readonly DshInspectedEvent[]
+  [Symbol.dispose]?(): void
+}
+
+/** The session-query reader the 0.2.2 profile mounts beside the session controller. */
+export interface DshSessionQuery {
+  observeSession(
+    sessionId: string,
+    options?: { readonly signal?: AbortSignal; readonly projectionMode?: 'all' | 'none' },
+  ): Promise<DshSessionObservation>
+}
+
 /**
  * The part of the DSH session controller this binding uses.
  *
@@ -200,20 +251,15 @@ export type DshFollowFrame = DshFollowSnapshot | DshFollowOtherFrame
  * or as a loud refusal rather than as a silent no-op.
  */
 export interface DshSessionController {
-  /** Read an existing session without creating or activating it. */
-  inspect(sessionId: string, signal?: AbortSignal): Promise<{
-    readonly meta: { readonly id: string; readonly cwd?: string; readonly agentPreset?: string }
-    readonly events: readonly {
-      readonly type: string
-      /**
-       * Durable position of the event in the session log. The platform reports
-       * it on every event; declared optional because a reader that only folds
-       * types does not need it (the delivery observer does).
-       */
-      readonly seq?: number
-      readonly data?: Readonly<Record<string, unknown>>
-    }[]
-  }>
+  /**
+   * Read an existing session without creating or activating it.
+   *
+   * Optional because 0.2.2 removed this method (commit `0c23ad233d`); the
+   * 0.2.2 reader is {@link DshSessionQuery.observeSession} and
+   * {@link readDshSession} is the one place that prefers whichever the mounted
+   * host answers.
+   */
+  inspect?(sessionId: string, signal?: AbortSignal): Promise<DshSessionInspection>
   /** Activate the exact existing identity; never mint a replacement. */
   resolveAgent(sessionId: string): Promise<{ readonly agent: DshAgent } | { readonly error: unknown }>
   /** Create a conversation; DSH may replace a nonblank requested identity. */
@@ -327,6 +373,8 @@ export interface DshCommandRuntime {
 export interface DshSessionApi {
   /** The session controller. */
   readonly controller: DshSessionController
+  /** The 0.2.2 non-activating session reader; absent on older hosts (which answer `inspect`). */
+  readonly sessionQuery?: DshSessionQuery
   /** The agent registry; absent when the profile mounts none. */
   readonly agents?: DshAgentRegistry
   /** The command runtime; absent when the profile mounts none. */
@@ -343,6 +391,64 @@ export interface DshSessionApi {
 }
 
 /**
+ * Read one existing session without creating or activating it.
+ *
+ * 0.2.2 moved this capability: `sessionController.inspect` is gone (target
+ * commit `0c23ad233d`, "remove unused inspection facade") and
+ * `sessionQuery.observeSession(sessionId, { projectionMode: 'none' })` is the
+ * target's own replacement reader (it is what the target migrated its internal
+ * callers to). The platform's contract makes observations caller-owned leases,
+ * so the lease is disposed here after the caller's copy is materialized; the
+ * event objects are copied field by field because the lease's array is not
+ * guaranteed to outlive it.
+ * @param api - the live DSH services this binding drives.
+ * @param sessionId - Session identity to read.
+ * @param signal - caller cancellation for persistence reads.
+ * @returns the identity metadata and event prefix, in the shape the call sites used before 0.2.2.
+ * @throws {DshSessionRefusal} `runtime-unavailable` when the host answers neither reader.
+ */
+export async function readDshSession(
+  api: DshSessionApi,
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<DshSessionInspection> {
+  const inspect = api.controller.inspect
+  if (typeof inspect === 'function') {
+    return inspect.call(api.controller, sessionId, signal)
+  }
+  const observeSession = api.sessionQuery?.observeSession
+  if (typeof observeSession !== 'function') {
+    throw new DshSessionRefusal(
+      'runtime-unavailable',
+      'dsh-mywork: this host answers neither sessionController.inspect nor sessionQuery.observeSession, so an existing session cannot be read',
+      { details: { sessionId, required: 'sessionQuery.observeSession' } },
+    )
+  }
+  const observation = await observeSession.call(api.sessionQuery, sessionId, {
+    projectionMode: 'none',
+    ...(signal === undefined ? {} : { signal }),
+  })
+  try {
+    const events = [...observation.events].map(event => ({
+      type: event.type,
+      ...(typeof event.seq === 'number' ? { seq: event.seq } : {}),
+      ...(event.data === undefined ? {} : { data: event.data }),
+    }))
+    return {
+      meta: {
+        id: String(observation.header.id),
+        ...(observation.header.cwd === undefined ? {} : { cwd: observation.header.cwd }),
+        ...(observation.header.agentPreset === undefined ? {} : { agentPreset: observation.header.agentPreset }),
+      },
+      events,
+    }
+  } finally {
+    const dispose = observation[Symbol.dispose]
+    if (typeof dispose === 'function') dispose.call(observation)
+  }
+}
+
+/**
  * The signal passed to a platform call the caller did not want to cancel.
  *
  * It is shared and never aborted on purpose: the controller's `list` and
@@ -351,8 +457,8 @@ export interface DshSessionApi {
  */
 const NEVER_ABORTED = new AbortController().signal
 
-/** One event of a session log as `inspect` returns it, payload included. */
-type InspectedEvent = Awaited<ReturnType<DshSessionController['inspect']>>['events'][number]
+/** One event of a session log, payload included. */
+type InspectedEvent = DshInspectedEvent
 
 /** The turn number an owner event carries, when it carries a usable one. */
 function turnOf(event: InspectedEvent): number | undefined {
@@ -710,7 +816,7 @@ export class DshSessionAdapter implements SessionPort {
   ): Promise<SessionDescription> {
     try {
       if (request.sessionId !== undefined) {
-        const checkScope = (inspected: Awaited<ReturnType<DshSessionController['inspect']>>): string | undefined => {
+        const checkScope = (inspected: DshSessionInspection): string | undefined => {
           let preset: unknown = inspected.meta.agentPreset
           let cwd: unknown = inspected.meta.cwd
           for (const event of inspected.events) {
@@ -727,7 +833,7 @@ export class DshSessionAdapter implements SessionPort {
           }
           return typeof preset === 'string' ? preset : undefined
         }
-        checkScope(await this.#api.controller.inspect(request.sessionId, signal))
+        checkScope(await readDshSession(this.#api, request.sessionId, signal))
         refuseIfAborted(signal, 'adopting a session')
         const resolved = await this.#api.controller.resolveAgent(request.sessionId)
         refuseIfAborted(signal, 'adopting a session')
@@ -735,7 +841,7 @@ export class DshSessionAdapter implements SessionPort {
         if (resolved.agent.session.id !== request.sessionId) {
           throw new DshSessionRefusal('session-scope-mismatch', 'dsh-mywork: session adoption returned a different identity')
         }
-        const preset = checkScope(await this.#api.controller.inspect(request.sessionId, signal))
+        const preset = checkScope(await readDshSession(this.#api, request.sessionId, signal))
         refuseIfAborted(signal, 'adopting a session')
         return { sessionId: request.sessionId, ...(preset === undefined ? {} : { agentPreset: preset }) }
       }
@@ -854,7 +960,7 @@ export class DshAgentRuntime implements AgentRuntimePort {
     // run's turn is the one above it.
     let turnFloor: number
     try {
-      turnFloor = sessionTurnFloor((await this.#api.controller.inspect(session.sessionId, options.signal)).events)
+      turnFloor = sessionTurnFloor((await readDshSession(this.#api, session.sessionId, options.signal)).events)
     } catch (error) {
       if (options.signal?.aborted === true) throw cancelled(`starting run "${request.runId}"`)
       if (error instanceof AdapterError) throw error
@@ -933,7 +1039,7 @@ export class DshAgentRuntime implements AgentRuntimePort {
         // How the turn ended is read from the log; a log that cannot be read
         // leaves it unobserved, and the caller must not read that as completed.
         try {
-          const events = (await this.#api.controller.inspect(handle.sessionId, options.signal)).events
+          const events = (await readDshSession(this.#api, handle.sessionId, options.signal)).events
           const floor = handle.turnFloor
           if (typeof floor === 'number' && Number.isSafeInteger(floor) && floor >= 0) {
             const reading = runTurnEndOf(events, floor)
@@ -1050,7 +1156,7 @@ export class DshAgentRuntime implements AgentRuntimePort {
     refuseIfAborted(options.signal, `observing the log of session "${handle.sessionId}"`)
     let events: readonly { readonly type: string; readonly seq?: number; readonly data?: Readonly<Record<string, unknown>> }[]
     try {
-      events = (await this.#api.controller.inspect(handle.sessionId, options.signal ?? NEVER_ABORTED)).events
+      events = (await readDshSession(this.#api, handle.sessionId, options.signal ?? NEVER_ABORTED)).events
     } catch {
       if (options.signal?.aborted === true) throw cancelled(`reading the log of session "${handle.sessionId}"`)
       return Object.freeze({ readable: false })
@@ -1199,36 +1305,83 @@ export class DshAgentRuntime implements AgentRuntimePort {
   }
 }
 
+/** Why the session/agent-runtime adapters could not be registered, in machine-readable form. */
+export type DshRuntimeRefusalCode =
+  | 'session-service-missing'
+  | 'session-controller-incompatible'
+  | 'session-reader-missing'
+
+/** A typed refusal from {@link mountDshRuntime}; nothing is registered when it is returned. */
+export interface DshRuntimeRefusal {
+  readonly code: DshRuntimeRefusalCode
+  /** Human-readable cause; callers branch on `code`, never on this sentence. */
+  readonly reason: string
+  /** Whether the cause is the 0.2.2 `inspect` removal rather than an absent service. */
+  readonly contractChange: boolean
+}
+
+/** The outcome of one mount attempt: registered, or a typed refusal. */
+export type DshRuntimeMount =
+  | { readonly registered: true }
+  | { readonly registered: false; readonly refusal: DshRuntimeRefusal }
+
 /**
  * Mount the DSH session and agent-runtime adapters in `myworkAdapters`.
  *
  * Both registrations belong to the calling plugin's fiber, so unloading the
  * controller removes them with it (§44). A profile that mounts no session
- * controller is reported instead of repaired, exactly as a profile without the
- * `llm` service is: the controller still mounts, and nothing negotiates a port
- * this deployment cannot serve.
+ * controller is reported as a typed refusal instead of a silent skip: an
+ * operator (and the E-03 preflight) reads `code` rather than a sentence.
+ *
+ * The reader capability is resolved in one place ({@link readDshSession}): the
+ * 0.2.1/0.2.0 `sessionController.inspect`, or the 0.2.2
+ * `sessionQuery.observeSession` replacement. A controller with neither reader is
+ * refused with `session-reader-missing` — that is the loud form of the platform
+ * change (target commit `0c23ad233d`) that would otherwise leave adoption
+ * silently unavailable.
  * @param ctx - the controller's plugin context.
  * @param adapters - the registry the controller published.
- * @returns whether the adapters were registered; `false` means no session controller is mounted.
+ * @returns `{ registered: true }`, or the typed refusal that explains what is missing.
  */
-export function mountDshRuntime(ctx: Context, adapters: MyWorkAdapters<undefined>): boolean {
+export function mountDshRuntime(ctx: Context, adapters: MyWorkAdapters<undefined>): DshRuntimeMount {
   const controller: unknown = ctx.get(DSH_SESSION_SERVICE)
   if (controller === undefined) {
-    ctx.logger?.warn?.(
-      `dsh-mywork: the DSH service "${DSH_SESSION_SERVICE}" is not mounted, so no session or agent-runtime adapter was registered`,
-    )
-    return false
+    return {
+      registered: false,
+      refusal: {
+        code: 'session-service-missing',
+        reason: `the DSH service "${DSH_SESSION_SERVICE}" is not mounted, so no session or agent-runtime adapter was registered`,
+        contractChange: false,
+      },
+    }
   }
   if (!isSessionController(controller)) {
-    ctx.logger?.warn?.(
-      `dsh-mywork: the DSH service "${DSH_SESSION_SERVICE}" does not answer inspect/resolveAgent/create/list/selectModel/prompt/cancel/follow, so no session or agent-runtime adapter was registered`,
-    )
-    return false
+    return {
+      registered: false,
+      refusal: {
+        code: 'session-controller-incompatible',
+        reason: `the DSH service "${DSH_SESSION_SERVICE}" does not answer resolveAgent/create/list/selectModel/prompt/cancel/follow, so no session or agent-runtime adapter was registered`,
+        contractChange: false,
+      },
+    }
+  }
+  const sessionQuery = asSessionQuery(ctx.get(DSH_SESSION_QUERY_SERVICE))
+  const hasReader = typeof controller.inspect === 'function' || sessionQuery !== undefined
+  if (!hasReader) {
+    return {
+      registered: false,
+      refusal: {
+        code: 'session-reader-missing',
+        reason: 'this host answers neither sessionController.inspect (removed in DSH 0.2.2, commit 0c23ad233d) nor the replacement sessionQuery.observeSession, so an adopted session could never be read; no session or agent-runtime adapter was registered',
+        contractChange: true,
+      },
+    }
   }
   const agents: unknown = ctx.get(DSH_AGENTS_SERVICE)
   const commands: unknown = ctx.get(DSH_COMMANDS_SERVICE)
   const api: DshSessionApi = {
     controller,
+    ...(sessionQuery === undefined ? {} : { sessionQuery }),
     ...(isAgentRegistry(agents) ? { agents } : {}),
     ...(isCommandRuntime(commands) ? { commands } : {}),
   }
@@ -1253,21 +1406,27 @@ export function mountDshRuntime(ctx: Context, adapters: MyWorkAdapters<undefined
   ctx.effect(() => () => {
     for (const handle of handles) handle.unregister()
   })
-  return true
+  return { registered: true }
 }
 
-/** Whether a value carries the session-controller methods this binding calls. */
+/** Whether a value carries the session-controller methods this binding calls (the reader is separate). */
 function isSessionController(value: unknown): value is DshSessionController {
   if (value === null || typeof value !== 'object') return false
   const candidate = value as Partial<Record<keyof DshSessionController, unknown>>
   return typeof candidate.create === 'function'
-    && typeof candidate.inspect === 'function'
     && typeof candidate.resolveAgent === 'function'
     && typeof candidate.list === 'function'
     && typeof candidate.selectModel === 'function'
     && typeof candidate.prompt === 'function'
     && typeof candidate.cancel === 'function'
     && typeof candidate.follow === 'function'
+}
+
+/** The 0.2.2 session reader, when the mounted service answers the read form this binding calls. */
+function asSessionQuery(value: unknown): DshSessionQuery | undefined {
+  if (value === null || typeof value !== 'object') return undefined
+  const candidate = value as DshSessionQuery
+  return typeof candidate.observeSession === 'function' ? candidate : undefined
 }
 
 /**

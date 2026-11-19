@@ -17,6 +17,7 @@
  */
 
 import { defineStore } from '@deepseek-ai/dsh-client-store'
+import { createBoardBootSelfCheck, type BoardProbeOutcome } from '../index.ts'
 import { browserEnvironment, createBoardFeed, createEvidenceBodies, type BoardFeed, type EvidenceBodies } from './feed.ts'
 import { browserMovesEnvironment, createBoardMoves, type BoardMoves } from './moves.ts'
 import { browserAttentionEnvironment, createAttention, type AttentionHandle } from './attention.ts'
@@ -238,6 +239,26 @@ function mountStyles(): () => void {
 }
 
 /**
+ * Probe the board's own snapshot route once, for the boot self-check.
+ *
+ * A 2xx answer means the MyWork route handled the request (the connection fence
+ * answers generic 401/403 before it), so only that answer may render an empty
+ * board as "no tasks". Everything else becomes a named fail state.
+ * @returns the probe outcome in the fail-state contract's vocabulary.
+ */
+async function probeBoardSnapshot (): Promise<BoardProbeOutcome> {
+  try {
+    const response = await fetch('/api/mywork/v1/board/snapshot', {
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(8_000),
+    })
+    return { status: response.status }
+  } catch (error) {
+    return { error }
+  }
+}
+
+/**
  * Mount the browser half for one client row.
  *
  * Both registrations wait for their seats with `ctx.slots.inject`, so load
@@ -247,6 +268,15 @@ function mountStyles(): () => void {
  */
 export function apply(ctx: ClientContext): void {
   const feed = createBoardFeed(browserEnvironment())
+  // E-03 / plan §6D: one capability probe at mount, so a missing or refusing
+  // host half becomes an operator-visible fail state instead of an empty board.
+  const selfCheck = createBoardBootSelfCheck(probeBoardSnapshot, state => {
+    if (state !== undefined) console.error(`[dsh-mywork] board boot self-check: ${state}`)
+  })
+  ctx.effect(() => {
+    selfCheck.start()
+    return () => selfCheck.stop()
+  }, 'mywork: boot self-check')
   mountBoard(
     ctx,
     feed,

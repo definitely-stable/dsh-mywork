@@ -68,11 +68,19 @@ function scalars(body, key) {
 }
 
 /**
- * Bodies of every executed `run:` command in the workflow (plain scalars and
- * block scalars alike; comments are not code and never appear here).
+ * Bodies of every executed `run:` command in a workflow (plain scalars and
+ * block scalars alike).
+ *
+ * Comment lines are NOT executed: a line whose trim starts with `#` and a plain
+ * scalar value that starts with `#` are dropped, so a commented-out step can
+ * never satisfy a pin/gate assertion (V-M0 MAJOR §3.1). The docstring of this
+ * file promises "never about comment prose"; that promise is implemented here.
+ *
+ * @param {string} source - the workflow file.
  * @returns {string[]} the command bodies.
  */
-function runBodies() {
+function runBodies(source) {
+  const sourceLines = source.split(/\r?\n/)
   const bodies = []
   let blockIndent = -1
   let body = []
@@ -82,11 +90,11 @@ function runBodies() {
     blockIndent = -1
     body = []
   }
-  lines.forEach(line => {
+  sourceLines.forEach(line => {
     const indent = /^ */.exec(line)[0].length
     if (blockIndent >= 0) {
       if (line.trim() === '' || indent > blockIndent) {
-        body.push(line)
+        if (!line.trim().startsWith('#')) body.push(line)
         return
       }
       flush()
@@ -99,14 +107,15 @@ function runBodies() {
       body = []
       return
     }
-    bodies.push(value.replace(/^(['"])(.*)\1$/, '$2'))
+    const scalar = value.replace(/^(['"])(.*)\1$/, '$2')
+    if (!scalar.trim().startsWith('#')) bodies.push(scalar)
   })
   flush()
   return bodies
 }
 
 const jobs = workflowJobs()
-const runs = runBodies()
+const runs = runBodies(ci)
 const executed = runs.join('\n')
 
 test('P-04 the CI installs the exact target CLI and no other DSH pin', () => {
@@ -140,6 +149,41 @@ test('P-04 both DSH source-tree verify gates have CI steps', () => {
   // a bare runner, so the step is conditional on `vars.DSH_CHECKOUT`.
   assert.match(ci, /vars\.DSH_CHECKOUT/, 'the source-gate step must be gated on vars.DSH_CHECKOUT')
   assert.match(ci, /local\/staging/i, 'the workflow must document that the source gates are local/staging only')
+})
+
+test('P-04 a commented-out call is not an executed run body (V-M0 MAJOR regression)', () => {
+  // Falsification from the independent review: commenting out the real calls
+  // inside the `run: |` body left the suites green. The same parser now drops
+  // comment lines, and a real call is still visible (positive control).
+  const synthetic = [
+    'jobs:',
+    '  profile:',
+    '    runs-on: windows-latest',
+    '    steps:',
+    '      - name: commented block-scalar run body',
+    '        run: |',
+    '          # node scripts/verify-dsh-build.mjs --dsh-checkout C:\\target',
+    '          # node scripts/verify-dsh-compatibility.mjs --dsh-checkout C:\\target',
+    '          echo not-a-gate',
+    '      - name: quoted comment scalar',
+    "        run: '# node scripts/verify-dsh-build.mjs --dsh-checkout C:\\target'",
+    '',
+  ].join('\n')
+  const visible = runBodies(synthetic).join('\n')
+  for (const script of ['scripts/verify-dsh-build.mjs', 'scripts/verify-dsh-compatibility.mjs']) {
+    assert.ok(!visible.includes(script), `a commented-out call must never count as executed: ${script}`)
+  }
+  const positive = runBodies([
+    'jobs:',
+    '  profile:',
+    '    steps:',
+    '      - name: real call',
+    '        run: |',
+    '          node scripts/verify-dsh-build.mjs --dsh-checkout C:\\target',
+    '',
+  ].join('\n'))
+  assert.ok(positive.join('\n').includes('node scripts/verify-dsh-build.mjs'),
+    'the parser must still accept a real invocation')
 })
 
 test('P-04 the Node-22 refusal negative control is alive and still refuses', () => {

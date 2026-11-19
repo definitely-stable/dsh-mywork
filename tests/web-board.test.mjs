@@ -348,7 +348,9 @@ test('B-29: the locale service supplies the words when the page has one', () => 
     bind: () => key => (key === 'board.title' ? 'Доска' : key),
   }
   const { tree, context } = page({ link: 'live', now: 1, snapshot: snapshotWith([['T-1', 'ready']]) }, { locale })
-  assert.deepEqual(registered, [['dsh-mywork.web', ['en', 'ru', 'zh']]])
+  // P-14: the registration payload is the eight built-in platform locales; `ru`
+  // is native, every other non-English locale deliberately reuses English.
+  assert.deepEqual(registered, [['dsh-mywork.web', ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh']]])
   assert.equal(tree.props['aria-label'], 'Доска', 'a bound word wins')
   const row = context.registrations.find(entry => entry.options.name === 'sidebar.panellist')
   assert.equal(row.options.label(), 'My Work', 'an unresolved key falls back to the dictionary, never the raw key')

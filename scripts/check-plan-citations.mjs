@@ -74,6 +74,14 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 /** The peer range that was superseded on 2026-10-03. */
 const SUPERSEDED_RANGE = '>=0.1.7-rc.2 <0.2.0'
 
+/**
+ * The range that replaced the one above on 2026-10-03 and was itself retired by
+ * D-02 of campaign 29 (2026-11-19): `>=0.1.7-rc.2 <0.3.0-0`. Like the older value
+ * it may survive only in a dated record or on a line that says it is historical
+ * (V-M0 §3.2: the gate used to check only the older `<0.2.0` form).
+ */
+const RETIRED_RANGE = '>=0.1.7-rc.2 <0.3.0-0'
+
 /** Escape a literal string for use inside a RegExp. */
 const escapeRegExp = literal => literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
@@ -102,6 +110,12 @@ const HISTORICAL_ARTIFACTS = [
   /^91-VERIFICATION-B\.md$/,
   /^92-[^\\/]*\.md$/,
   /^93-VERIFICATION-SURFACE\.md$/,
+  // Dated decision records (ADRs) are append-only: their job is to record what
+  // was decided when, so a retired range inside them is history, not a claim.
+  /^adr[\\/]/,
+  // Dated deltas of the previous targets: records, not active claims. The
+  // current target's delta (02-PLATFORM-DELTA-0.2.2-rc.5.md) stays active.
+  /^02-PLATFORM-DELTA-0\.2\.0-rc\.2\.md$/,
   // Dated records of the previous migration target: its delta document and the
   // closed-campaign plan documents (20–28, all dated before campaign 29). They
   // keep naming `0.2.1-rc.5` because that is what was true when they were
@@ -324,6 +338,9 @@ function scanFile(planDir, relative) {
     if (line.includes(SUPERSEDED_RANGE) && !historical && !excused) {
       findings.push({ file: relative, line: lineNumber, rule: 'superseded-range', text: line.trim() })
     }
+    if (line.includes(RETIRED_RANGE) && !historical && !excused) {
+      findings.push({ file: relative, line: lineNumber, rule: 'retired-range-unmarked', text: line.trim() })
+    }
     if (!historical) {
       if (STALE_VERSION_PATTERN.test(line) && !excused) {
         findings.push({ file: relative, line: lineNumber, rule: 'stale-version-unmarked', text: line.trim() })
@@ -412,6 +429,9 @@ for (const manifest of ['packages/controller/package.json', 'packages/web/packag
   text.split(/\r?\n/).forEach((line, index) => {
     if (line.includes(SUPERSEDED_RANGE)) {
       findings.push({ file: manifest, line: index + 1, rule: 'superseded-range', text: line.trim() })
+    }
+    if (line.includes(RETIRED_RANGE)) {
+      findings.push({ file: manifest, line: index + 1, rule: 'retired-range-unmarked', text: line.trim() })
     }
   })
 }

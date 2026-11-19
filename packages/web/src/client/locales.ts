@@ -2,9 +2,16 @@
  * Panel dictionaries (B-29): a closed key set in Russian and English.
  *
  * The platform's locale service owns the active language; this module only
- * supplies the words. `zh` is answered with the English dictionary, because the
- * platform ships `zh` and `en` and a missing language must not blank the
- * panel. A key outside the dictionary is a compile error, and at runtime it is
+ * supplies the words. The platform ships eight built-in locales
+ * (`de,en,es,fr,ja,pt,ru,zh`, P-14 / W1 05) and MyWork writes two dictionaries:
+ *
+ *   - `ru` is **native** — Russian readers get the Russian dictionary;
+ *   - `en` is the **declared fallback** — every other platform locale
+ *     (`de,es,fr,ja,pt,zh`) deliberately shares the English dictionary, and an
+ *     unsupported language also resolves to English. The fallback is a policy
+ *     statement in {@link DICTIONARIES}, not an accidental miss in a lookup.
+ *
+ * A key outside the dictionary is a compile error, and at runtime it is
  * rendered as the key itself — visibly wrong rather than silently empty.
  * @module
  */
@@ -24,6 +31,22 @@ import type { DropRefusal } from './board/moves.ts'
 
 /** Locale namespace the dictionaries are registered under. */
 export const NS = 'dsh-mywork.web'
+
+/**
+ * The eight built-in platform locales (DSH 0.2.2, W1 05). The registration
+ * payload below carries words for each of them, so the fallback is declared per
+ * platform locale instead of being discovered when a lookup misses.
+ */
+export const PLATFORM_LOCALES = ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh'] as const
+
+/** One of the platform's built-in locales. */
+export type PlatformLocale = (typeof PLATFORM_LOCALES)[number]
+
+/** Locale every non-native language resolves to: the panel must never blank. */
+export const FALLBACK_LANGUAGE: PlatformLocale = 'en'
+
+/** Languages MyWork writes natively; all other platform locales use the fallback. */
+export const NATIVE_LOCALES = ['en', 'ru'] as const
 
 /** One dictionary: every key the panel renders. */
 export interface Dictionary {
@@ -852,8 +875,48 @@ const ru: Words = {
   'provenance.unavailable': 'недоступно',
 }
 
-/** Dictionaries by language id, as the locale service registers them. */
-export const DICTIONARIES: Readonly<Record<'en' | 'ru' | 'zh', Words>> = Object.freeze({ en, ru, zh: en })
+/**
+ * Normalize a language id to one of the platform's locales, or to the fallback.
+ *
+ * Accepts the BCP-47-ish ids the page hands over: `ru-RU`/`ru_RU`/`RU` → `ru`,
+ * `de-DE` → `de`; an unsupported language (`nl`) → {@link FALLBACK_LANGUAGE}.
+ * @param language - the language id (`document.documentElement.lang`, or the locale service's).
+ * @returns the platform locale that owns the words.
+ */
+export function languageOf(language: string): PlatformLocale {
+  const base = language.trim().toLowerCase().split(/[-_]/)[0] ?? ''
+  return (PLATFORM_LOCALES as readonly string[]).includes(base) ? (base as PlatformLocale) : FALLBACK_LANGUAGE
+}
+
+/**
+ * The dictionary for one language id, with the module's fallback policy applied:
+ * `ru` is native, everything else (including unsupported ids) is English.
+ * @param language - the language id.
+ * @returns the dictionary object the translate path reads.
+ */
+export function dictionaryFor(language: string): Words {
+  return languageOf(language) === 'ru' ? ru : en
+}
+
+/**
+ * Dictionaries by language id, as the locale service registers them.
+ *
+ * The payload covers exactly the eight built-in platform locales (P-14): `ru` is
+ * native, `en` is its own dictionary, and every other locale is the English
+ * dictionary **by reference**. That reference equality is the policy made
+ * visible: a `de`/`fr`/`ja`/`es`/`pt`/`zh` reader gets English deliberately, not
+ * because a per-locale dictionary happened to be missing.
+ */
+export const DICTIONARIES: Readonly<Record<PlatformLocale, Words>> = Object.freeze({
+  de: en,
+  en,
+  es: en,
+  fr: en,
+  ja: en,
+  pt: en,
+  ru,
+  zh: en,
+})
 
 /** A translate function: key plus named parameters. */
 export type Translate = (key: WordKey, params?: Readonly<Record<string, string | number>>) => string
@@ -873,10 +936,12 @@ export function format(template: string, params?: Readonly<Record<string, string
 
 /**
  * A translate function over one fixed dictionary; the fallback when the page
- * has no locale service, and the one tests use.
- * @param language - `ru` or anything else for English.
+ * has no locale service, and the one tests use. The fallback policy of this
+ * module applies here too: only Russian gets the Russian dictionary, every other
+ * language — platform locale or unsupported — gets English.
+ * @param language - the language id to resolve words for.
  */
 export function staticTranslate(language: string): Translate {
-  const words = language.toLowerCase().startsWith('ru') ? ru : en
+  const words = dictionaryFor(language)
   return (key, params) => format(words[key] ?? key, params)
 }
