@@ -1,0 +1,16 @@
+Scope: all 16 workspace projects
+Error: ERR_PNPM_OUTDATED_LOCKFILE
+
+  × installing dependencies
+  ╰─▶ Cannot install with "frozen-lockfile" because pnpm-lock.yaml is not up
+      to date with package.json.
+      
+        Failure reason:
+        specifiers in the lockfile don't match specifiers in package.json:
+      * in importers["."]:
+      * 1 dependency is mismatched:
+        - @deepseek-ai/cordis (lockfile: 4.1.0, manifest: 4.0.5)
+  help: Regenerate the lockfile with `pnpm install --lockfile-only` so that
+        pnpm-lock.yaml reflects the current package.json, then re-run `pnpm
+        install --frozen-lockfile`.
+

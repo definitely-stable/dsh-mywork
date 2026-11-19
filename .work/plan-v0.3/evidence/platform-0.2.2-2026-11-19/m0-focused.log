@@ -1,0 +1,78 @@
+=== M0 focused gate 2026-11-19T23:17:25.9766241+05:00 ===
+ℹ tests 41
+ℹ pass 41
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+BASELINE_FOCUSED_EXIT=0
+
+=== check:plan (repo-only) ===
+check-plan-citations: target=repository — version and commit come from scripts/dsh-target.mjs, not from a source checkout; the positive controls are repository-scoped, not runtime-verified (pass --dsh-checkout for a runtime-anchored run)
+check-plan-citations: PASS (scope=full)
+CHECKPLAN_REPO_EXIT=0
+=== check:plan (--dsh-checkout) ===
+check-plan-citations: PASS (scope=full)
+CHECKPLAN_CHECKOUT_EXIT=0
+=== git diff --check ===
+GITDIFFCHECK_EXIT=0
+warning: in the working copy of 'pnpm-lock.yaml', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'scripts/check-plan-citations.mjs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'scripts/verify-dsh-build.mjs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'scripts/verify-dsh-compatibility.mjs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/dsh-target-version.test.mjs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/plan-citations-gate.test.mjs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/publish-manifest.test.mjs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/scripts-pack-idempotent.test.mjs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/ui-package.test.mjs', LF will be replaced by CRLF the next time Git touches it
+=== evidence presence p01..p08 ===
+p01-target.md => True
+p02-manifests.md => True
+p03-gates.md => True
+p04-ci.md => True
+p05-p07-docs.md => True
+p08-node22.md => True
+=== M0 mutation controls 2026-11-19T23:17:53.5554740+05:00 ===
+pre-mutation hashes: controller=E04E6860E6AD6F90DF9414DD5DF4A3E23662946FD553E09851E1CC0E6FBD8C45 root=474D165AD070D22C12B5BDA4E6654A8BBF48F703EF00FB3D4A98486E607C05A5 ci=1BBAFDB3F7F320A4D284A95A3D53B07B2515A912BBF9209B8766764931324784
+
+--- M-A: controller engines.dsh -> 0.2.1-rc.5 (expect RED) ---
+✖ both delivered MyWork bundles declare the supported DSH range (D-02) (12.5592ms)
+✖ P-01 both delivered bundles declare the supported range (D-02) (1.8927ms)
+ℹ tests 5
+ℹ pass 3
+ℹ fail 2
+✖ failing tests:
+✖ both delivered MyWork bundles declare the supported DSH range (D-02) (12.5592ms)
+✖ P-01 both delivered bundles declare the supported range (D-02) (1.8927ms)
+MUT_A_EXIT=1 (expect 1)
+restore controller sha match: True
+
+--- M-B: remove verify:dsh-build npm script (expect RED) ---
+✖ P-03 each DSH verify gate has a root npm script that invokes it (5.69ms)
+ℹ tests 10
+ℹ pass 9
+ℹ fail 1
+✖ failing tests:
+✖ P-03 each DSH verify gate has a root npm script that invokes it (5.69ms)
+MUT_B_EXIT=1 (expect 1)
+restore root sha match: True
+
+--- M-C: remove node22-refusal job (expect RED) ---
+✖ P-04 the Node-22 refusal negative control is alive and still refuses (0.8668ms)
+✖ P-04 the workflow still has the split gates and valid basic structure (0.7318ms)
+✖ every production CI job runs the pin the runtime gate enforces (2.7916ms)
+ℹ tests 10
+ℹ pass 7
+ℹ fail 3
+✖ failing tests:
+✖ P-04 the Node-22 refusal negative control is alive and still refuses (0.8668ms)
+✖ P-04 the workflow still has the split gates and valid basic structure (0.7318ms)
+✖ every production CI job runs the pin the runtime gate enforces (2.7916ms)
+MUT_C_EXIT=1 (expect 1)
+restore ci sha match: True
+
+--- post-restore re-run (expect GREEN) ---
+ℹ tests 19
+ℹ pass 19
+ℹ fail 0
+POST_RESTORE_EXIT=0 (expect 0)
+restored hashes: controller=E04E6860E6AD6F90DF9414DD5DF4A3E23662946FD553E09851E1CC0E6FBD8C45 root=474D165AD070D22C12B5BDA4E6654A8BBF48F703EF00FB3D4A98486E607C05A5 ci=1BBAFDB3F7F320A4D284A95A3D53B07B2515A912BBF9209B8766764931324784

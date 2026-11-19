@@ -1,0 +1,28 @@
+CMD: "C:\Users\Dmitry\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe" "C:\Reposit\deepseek-harness\dsh-0.2.1-rc.5\node_modules\.pnpm\pnpm@11.28.5\node_modules\pnpm\bin\pnpm.mjs" run build (workdir=C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5)
+GIT_HEAD=9c2670d3bce5275e0d1610272958121af87787bb; GIT_STATUS_COUNT=0
+$ tsx scripts/build.ts
+run-gates: build running 10 gate(s) with 8 worker(s) from 8 local default worker(s) of 8 CPU(s).
+run-gates: start native addon
+run-gates: start Host Typert
+run-gates: PASS native addon (1.70s)
+run-gates: PASS Host Typert (23.73s)
+run-gates: start host compiler
+run-gates: PASS host compiler (120.87s)
+run-gates: start Host bundle
+run-gates: start host aggregate check
+run-gates: PASS Host bundle (40.51s)
+run-gates: start Desktop bundle
+run-gates: PASS Desktop bundle (9.72s)
+run-gates: start client compiler
+run-gates: PASS client compiler (141.78s)
+run-gates: start Client bundle
+run-gates: start client aggregate check
+run-gates: PASS host aggregate check (195.58s)
+run-gates: PASS Client bundle (57.67s)
+run-gates: start Web build
+run-gates: PASS Web build (24.15s)
+run-gates: PASS client aggregate check (123.08s)
+
+run-gates: 10 passed, 0 failed, 0 skipped in 459.72s.
+build: recorded 371 client artifact(s) with 2 public value(s)
+BUILD_EXIT=0 DURATION_S=465.8

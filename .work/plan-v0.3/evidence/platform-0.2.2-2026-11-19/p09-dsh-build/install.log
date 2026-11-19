@@ -1,0 +1,233 @@
+CMD: "C:\Users\Dmitry\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe" "C:\Reposit\deepseek-harness\dsh-0.2.1-rc.5\node_modules\.pnpm\pnpm@11.28.5\node_modules\pnpm\bin\pnpm.mjs" install --frozen-lockfile (workdir=C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5)
+ENV: node=v24.22.1; pnpm=11.28.5; TEMP=C:\Users\Dmitry\AppData\Local\Temp; pnpm_store=True
+native/system/packages/darwin-arm64      | [WARN] Unsupported platform: wanted: {"cpu":["arm64"],"os":["darwin"],"libc":["any"]} (current: {"os":"win32","cpu":"x64","libc":"unknown"})
+native/system/packages/darwin-x64        | [WARN] Unsupported platform: wanted: {"cpu":["x64"],"os":["darwin"],"libc":["any"]} (current: {"os":"win32","cpu":"x64","libc":"unknown"})
+native/system/packages/linux-arm64       | [WARN] Unsupported platform: wanted: {"cpu":["arm64"],"os":["linux"],"libc":["any"]} (current: {"os":"win32","cpu":"x64","libc":"unknown"})
+native/system/packages/linux-x64         | [WARN] Unsupported platform: wanted: {"cpu":["x64"],"os":["linux"],"libc":["any"]} (current: {"os":"win32","cpu":"x64","libc":"unknown"})
+packages/experimental/cua-macos          | [WARN] Unsupported platform: wanted: {"cpu":["any"],"os":["darwin"],"libc":["any"]} (current: {"os":"win32","cpu":"x64","libc":"unknown"})
+Scope: all 398 workspace projects
+[WARN] There are cyclic workspace dependencies: C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\apps\cli, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\sdk\client; C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\apps\web, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\test-support\client-runtime, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\bundle\web-app; C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\api\gateway, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\api\remote-access; C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\api\remotes, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\client\ui-trajectory, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\client\ui-chat, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\client\ui-sidebar-documentpreview, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\client\ui-sidebar-files; C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\client\ui-conversation, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\client\ui-workspace; C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\compaction\compaction, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\interaction\commands, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\core\agent, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\session\session-projection, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\test-support\loader-smoke, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\core\tools, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\test-support\agent-loop-testkit, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\core\agent-loop, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\session\session-persistence-jsonl, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\session\session-format-catalog, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\compaction\compaction-image-offload, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\compaction\compaction-basic, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\compaction\compaction-tool-result-pruner; C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\core\agent-default-model, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\settings\settings; C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\experimental\client-ui-creation-recommendations, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\experimental\creation-recommendations; C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\experimental\client-ui-plugin-recommendations, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\experimental\plugin-recommendations; C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\llm\llm-deepseek, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\llm\llm-deepseek-api-key; C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\preset\agent-preset, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\preset\agent-preset-registry; C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\sandbox\sandbox-local, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\sandbox\sandbox-windows-acl; C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\session\tool-working-directory, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\session\working-directory; C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\ssh\fs-ssh, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\ssh\ssh; C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\subagent\subagent-spawn-in-process, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\subagent\tool-subagent; C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\vendor\cordis, C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5\vendor\include
+? Verifying lockfile against supply-chain policies (1755 entries)...
+Lockfile is up to date, resolution step is skipped
+Progress: resolved 1, reused 0, downloaded 0, added 0
+Packages: +1436
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Progress: resolved 1436, reused 34, downloaded 0, added 0
+Progress: resolved 1436, reused 121, downloaded 0, added 0
+Progress: resolved 1436, reused 155, downloaded 0, added 0
+Progress: resolved 1436, reused 199, downloaded 0, added 0
+Progress: resolved 1436, reused 270, downloaded 0, added 0
+Progress: resolved 1436, reused 367, downloaded 0, added 0
+Progress: resolved 1436, reused 533, downloaded 0, added 0
+Progress: resolved 1436, reused 551, downloaded 0, added 0
+Progress: resolved 1436, reused 577, downloaded 0, added 0
+Progress: resolved 1436, reused 688, downloaded 0, added 0
+[WARN] Request took 13659ms: https://registry.npmjs.org/pnpm
+Update available! 11.28.5 → 12.21.0.
+Changelog: https://pnpm.io/v/12.21.0
+To update, run: pnpm self-update
+Progress: resolved 1436, reused 833, downloaded 0, added 0
+Progress: resolved 1436, reused 926, downloaded 0, added 0
+Progress: resolved 1436, reused 987, downloaded 0, added 0
+Progress: resolved 1436, reused 1052, downloaded 0, added 0
+Progress: resolved 1436, reused 1175, downloaded 0, added 0
+Progress: resolved 1436, reused 1299, downloaded 0, added 0
+Progress: resolved 1436, reused 1395, downloaded 0, added 0
+Progress: resolved 1436, reused 1395, downloaded 6, added 0
+Progress: resolved 1436, reused 1395, downloaded 7, added 0
+Packages are hard linked from the content-addressable store to the virtual store.
+  Content-addressable store is at: C:\Users\Dmitry\AppData\Local\pnpm\store\v11
+  Virtual store is at:             node_modules/.pnpm
+Progress: resolved 1436, reused 1395, downloaded 7, added 1
+Progress: resolved 1436, reused 1395, downloaded 7, added 2
+Progress: resolved 1436, reused 1395, downloaded 7, added 3
+Progress: resolved 1436, reused 1395, downloaded 8, added 4
+Progress: resolved 1436, reused 1395, downloaded 12, added 4
+[WARN] Request took 13601ms: https://registry.npmjs.org/caniuse-lite
+Progress: resolved 1436, reused 1395, downloaded 17, added 4
+[WARN] Request took 12113ms: https://registry.npmjs.org/got
+[WARN] Request took 12227ms: https://registry.npmjs.org/google-auth-library
+Progress: resolved 1436, reused 1395, downloaded 21, added 4
+Progress: resolved 1436, reused 1395, downloaded 22, added 4
+[WARN] Request took 15114ms: https://registry.npmjs.org/esbuild
+Progress: resolved 1436, reused 1395, downloaded 24, added 4
+[WARN] Request took 12499ms: https://registry.npmjs.org/immer
+Progress: resolved 1436, reused 1395, downloaded 27, added 4
+Progress: resolved 1436, reused 1395, downloaded 27, added 6
+[WARN] Request took 18759ms: https://registry.npmjs.org/eslint
+Progress: resolved 1436, reused 1395, downloaded 29, added 15
+[WARN] Request took 18322ms: https://registry.npmjs.org/hono
+[WARN] Request took 24070ms: https://registry.npmjs.org/@types%2Fnode
+Progress: resolved 1436, reused 1395, downloaded 29, added 23
+[WARN] Request took 21853ms: https://registry.npmjs.org/electron-builder
+Progress: resolved 1436, reused 1395, downloaded 30, added 31
+[WARN] Request took 21290ms: https://registry.npmjs.org/happy-dom
+Progress: resolved 1436, reused 1395, downloaded 30, added 35
+Progress: resolved 1436, reused 1395, downloaded 30, added 39
+Progress: resolved 1436, reused 1395, downloaded 30, added 46
+Progress: resolved 1436, reused 1395, downloaded 30, added 51
+Progress: resolved 1436, reused 1395, downloaded 30, added 55
+Progress: resolved 1436, reused 1395, downloaded 30, added 66
+Progress: resolved 1436, reused 1395, downloaded 31, added 74
+[WARN] Request took 30111ms: https://registry.npmjs.org/electron-to-chromium
+[WARN] Request took 31439ms: https://registry.npmjs.org/chrome-devtools-frontend
+Progress: resolved 1436, reused 1395, downloaded 31, added 94
+[WARN] Request took 30488ms: https://registry.npmjs.org/es-toolkit
+Progress: resolved 1436, reused 1395, downloaded 31, added 114
+[WARN] Request took 10432ms: https://registry.npmjs.org/react-is
+[WARN] Request took 35837ms: https://registry.npmjs.org/@typescript-eslint%2Ftypes
+Progress: resolved 1436, reused 1395, downloaded 31, added 121
+[WARN] Request took 10706ms: https://registry.npmjs.org/react
+[WARN] Request took 11141ms: https://registry.npmjs.org/react-refresh
+[WARN] Request took 11528ms: https://registry.npmjs.org/react-dom
+Progress: resolved 1436, reused 1395, downloaded 32, added 125
+[WARN] Request took 13914ms: https://registry.npmjs.org/playwright
+Progress: resolved 1436, reused 1395, downloaded 32, added 154
+[WARN] Request took 14358ms: https://registry.npmjs.org/playwright-core
+Progress: resolved 1436, reused 1395, downloaded 32, added 169
+Progress: resolved 1436, reused 1395, downloaded 32, added 187
+Progress: resolved 1436, reused 1395, downloaded 33, added 206
+✓ Lockfile passes supply-chain policies (1755 entries in 57s)
+Progress: resolved 1436, reused 1395, downloaded 33, added 212
+Progress: resolved 1436, reused 1395, downloaded 33, added 240
+Progress: resolved 1436, reused 1395, downloaded 33, added 285
+Progress: resolved 1436, reused 1395, downloaded 33, added 306
+Progress: resolved 1436, reused 1395, downloaded 33, added 316
+Progress: resolved 1436, reused 1395, downloaded 33, added 345
+Progress: resolved 1436, reused 1395, downloaded 33, added 394
+Progress: resolved 1436, reused 1395, downloaded 33, added 434
+Progress: resolved 1436, reused 1395, downloaded 33, added 457
+Progress: resolved 1436, reused 1395, downloaded 33, added 486
+Progress: resolved 1436, reused 1395, downloaded 33, added 521
+Progress: resolved 1436, reused 1395, downloaded 33, added 526
+Progress: resolved 1436, reused 1395, downloaded 33, added 548
+Progress: resolved 1436, reused 1395, downloaded 33, added 561
+Progress: resolved 1436, reused 1395, downloaded 33, added 568
+Progress: resolved 1436, reused 1395, downloaded 33, added 569
+Progress: resolved 1436, reused 1395, downloaded 33, added 591
+Progress: resolved 1436, reused 1395, downloaded 33, added 610
+Progress: resolved 1436, reused 1395, downloaded 33, added 632
+Progress: resolved 1436, reused 1395, downloaded 33, added 661
+Progress: resolved 1436, reused 1395, downloaded 33, added 670
+Progress: resolved 1436, reused 1395, downloaded 33, added 813
+Progress: resolved 1436, reused 1395, downloaded 33, added 852
+Progress: resolved 1436, reused 1395, downloaded 33, added 939
+Progress: resolved 1436, reused 1395, downloaded 33, added 1000
+Progress: resolved 1436, reused 1395, downloaded 33, added 1027
+Progress: resolved 1436, reused 1395, downloaded 33, added 1104
+Progress: resolved 1436, reused 1395, downloaded 33, added 1191
+Progress: resolved 1436, reused 1395, downloaded 33, added 1323
+Progress: resolved 1436, reused 1395, downloaded 33, added 1402
+Progress: resolved 1436, reused 1395, downloaded 34, added 1429
+Progress: resolved 1436, reused 1395, downloaded 34, added 1431
+Progress: resolved 1436, reused 1395, downloaded 34, added 1434
+Progress: resolved 1436, reused 1395, downloaded 34, added 1436, done
+.../esbuild@0.28.2/node_modules/esbuild postinstall$ node install.js
+.../esbuild@0.28.1/node_modules/esbuild postinstall$ node install.js
+.../node_modules/lefthook postinstall$ node postinstall.js
+.../.pnpm/koffi@3.1.1/node_modules/koffi install$ node ./cnoke.cjs -P . -D src/koffi --prebuild --release
+.../esbuild@0.28.1/node_modules/esbuild postinstall: Done
+.../esbuild@0.28.2/node_modules/esbuild postinstall: Done
+.../.pnpm/koffi@3.1.1/node_modules/koffi install: Done
+.../esbuild@0.25.12/node_modules/esbuild postinstall$ node install.js
+.../node_modules/lefthook postinstall: sync hooks: ✔️(pre-commit, pre-push, pre-merge-commit)
+.../node_modules/lefthook postinstall: Done
+.../esbuild@0.25.12/node_modules/esbuild postinstall: Done
+.../esbuild@0.21.5/node_modules/esbuild postinstall$ node install.js
+.../esbuild@0.21.5/node_modules/esbuild postinstall: Done
+
+devDependencies:
++ @deepseek-ai/dsh-action-cards 0.2.2-rc.5 <- packages\experimental\action-cards
++ @deepseek-ai/dsh-agent 0.2.2-rc.5 <- packages\core\agent
++ @deepseek-ai/dsh-browser-use 0.2.2-rc.5 <- packages\browser-use\browser-use
++ @deepseek-ai/dsh-computer-use 0.2.2-rc.5 <- packages\computer-use\computer-use
++ @deepseek-ai/dsh-cua 0.2.2-rc.5 <- packages\experimental\cua
++ @deepseek-ai/dsh-cua-bundle 0.2.2-rc.5 <- packages\experimental\cua-bundle
++ @deepseek-ai/dsh-experimental-browser-use-chrome-devtools-mcp 0.2.2-rc.5 <- packages\experimental\browser-use-chrome-devtools-mcp
++ @deepseek-ai/dsh-experimental-browser-use-playwright-mcp 0.2.2-rc.5 <- packages\experimental\browser-use-playwright-mcp
++ @deepseek-ai/dsh-experimental-browser-use-runtime 0.2.2-rc.5 <- packages\experimental\browser-use-runtime
++ @deepseek-ai/dsh-experimental-browser-use-stagehand-native 0.2.2-rc.5 <- packages\experimental\browser-use-stagehand-native
++ @deepseek-ai/dsh-experimental-claude-code-mods 0.2.2-rc.5 <- packages\experimental\claude-code-mods
++ @deepseek-ai/dsh-experimental-computer-use-cua-driver-mcp 0.2.2-rc.5 <- packages\experimental\computer-use-cua-driver-mcp
++ @deepseek-ai/dsh-experimental-computer-use-cua-driver-native 0.2.2-rc.5 <- packages\experimental\computer-use-cua-driver-native
++ @deepseek-ai/dsh-experimental-cua-macos 0.2.2-rc.5 <- packages\experimental\cua-macos
++ @deepseek-ai/dsh-experimental-forge 0.2.2-rc.5 <- packages\experimental\forge
++ @deepseek-ai/dsh-experimental-forge-github 0.2.2-rc.5 <- packages\experimental\forge-github
++ @deepseek-ai/dsh-experimental-forge-session 0.2.2-rc.5 <- packages\experimental\forge-session
++ @deepseek-ai/dsh-experimental-subagent-oar 0.2.2-rc.5 <- packages\experimental\subagent-oar
++ @deepseek-ai/dsh-experimental-tool-subagent-oar 0.2.2-rc.5 <- packages\experimental\tool-subagent-oar
++ @deepseek-ai/dsh-experimental-tool-worktree 0.2.2-rc.5 <- packages\experimental\tool-worktree
++ @deepseek-ai/dsh-experimental-worktree 0.2.2-rc.5 <- packages\experimental\worktree
++ @deepseek-ai/dsh-hooks-claude-code 0.2.2-rc.5 <- packages\experimental\hooks-claude-code
++ @deepseek-ai/dsh-hooks-codex 0.2.2-rc.5 <- packages\experimental\hooks-codex
++ @deepseek-ai/dsh-llm 0.2.2-rc.5 <- packages\llm\llm
++ @deepseek-ai/dsh-llm-replay 0.2.2-rc.5 <- packages\test-support\llm-replay
++ @deepseek-ai/dsh-mcp-client 0.2.2-rc.5 <- packages\mcp\mcp-client
++ @deepseek-ai/dsh-skill-office 0.2.2-rc.5 <- packages\skill\skill-office
++ @deepseek-ai/dsh-subagent-dsh-sdk 0.2.2-rc.5 <- packages\subagent\subagent-dsh-sdk
++ @deepseek-ai/dsh-terminal-panel 0.2.2-rc.5 <- packages\experimental\terminal-panel
++ @deepseek-ai/dsh-tool-executor-native 0.2.2-rc.5 <- packages\core\tool-executor-native
++ @deepseek-ai/dsh-tool-executor-ptc 0.2.2-rc.5 <- packages\core\tool-executor-ptc
++ @deepseek-ai/dsh-tool-ralph 0.2.2-rc.5 <- packages\experimental\tool-ralph
++ @deepseek-ai/dsh-tool-session-query 0.2.2-rc.5 <- packages\experimental\tool-session-query
++ @deepseek-ai/dsh-tool-terminal 0.2.2-rc.5 <- packages\experimental\tool-terminal
++ @deepseek-ai/dsh-tool-working-directory 0.2.2-rc.5 <- packages\session\tool-working-directory
++ @deepseek-ai/dsh-tool-workspace-dependencies 0.2.2-rc.5 <- packages\skill\tool-workspace-dependencies
++ @deepseek-ai/dsh-web-fetch-http 0.2.2-rc.5 <- packages\web\web-fetch-http
++ @deepseek-ai/dsh-working-directory 0.2.2-rc.5 <- packages\session\working-directory
++ @stylistic/eslint-plugin 5.10.0
++ @testing-library/dom 10.4.2
++ @testing-library/react 16.3.3
++ @types/js-yaml 4.0.9
++ @types/jsdom 28.0.3
++ @types/mdast 4.0.4
++ @types/node 22.20.1
++ @types/papaparse 5.5.2
++ @types/react 18.3.31
++ @types/react-dom 18.3.7
++ @types/semver 7.8.0
++ @types/spdx-expression-parse 4.0.0
++ @vitest/coverage-v8 4.1.11
++ @yao-pkg/pkg 6.21.0
++ @yarnpkg/cli-dist 4.18.0
++ eslint-plugin-sonarjs 4.2.0
++ execa 10.0.1
++ extract-zip 2.0.1
++ fast-check 4.9.0
++ fflate 0.8.3
++ istanbul-lib-report 3.0.1
++ js-yaml 4.3.2
++ jscpd 5.1.2
++ jsdom 29.1.1
++ lefthook 2.1.12
++ lightningcss 1.33.0
++ mdast-util-from-markdown 2.0.3
++ mdast-util-gfm 3.1.0
++ mermaid 11.17.2
++ micromark-extension-gfm 3.0.0
++ oxlint 1.81.0
++ oxlint-tsgolint 7.0.2001
++ papaparse 5.5.3
++ pnpm 11.28.5
++ publint 0.3.24
++ semver 7.8.5
++ smol-toml 1.9.0
++ spdx-expression-parse 5.0.0
++ tar 7.5.22
++ tsdown 0.22.2
++ tsx 4.23.13
++ typescript 6.0.3
++ vite 8.2.2
++ vite-tsconfig-paths 6.1.1
++ vitest 4.1.11
++ zod 4.6.6
+
+packages/subprocess/subprocess-local postinstall$ node scripts/ensure-spawn-helper.mjs
+packages/subprocess/subprocess-local postinstall: Done
+. postinstall$ node scripts/install-lefthook.mjs
+. postinstall: sync hooks: ✔️(pre-push, pre-commit, pre-merge-commit)
+. postinstall: (node:31420) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.
+. postinstall: (Use `node --trace-deprecation ...` to show where the warning was created)
+. postinstall: Done
+Done in 2m 5.6s using pnpm v11.28.5
+INSTALL_EXIT=0 DURATION_S=126.1

@@ -1,0 +1,742 @@
+# P-02 evidence logs — campaign 29, slice P-02 (manifests + version ripple)
+# HEAD e990018da232e1dd7f543604a527638e8a52fc64, branch stage5/board-surface
+
+
+====================================================================================================
+## RED-BASELINE (before any P-02 edit): pinned node --test on tests/dsh-target.test.mjs + 5 ripple files
+## source: .tmp/p02/red-baseline.log
+====================================================================================================
+✔ both delivered MyWork bundles explicitly require the tested DSH release (1.7964ms)
+✔ P-01 target constants are one coherent statement (7.5776ms)
+✖ P-01 both delivered bundles declare the supported range (D-02) (3.0181ms)
+✖ P-01 CI installs the exact target CLI and carries no stale DSH pin (P-04) (0.6995ms)
+✖ P-01 README names the target and the range, not the retired single-version claim (P-06) (0.8373ms)
+✔ the development workspace and delivered bundles share the supported Node floor (4.7189ms)
+✔ every production CI job runs the pin the runtime gate enforces (11.4133ms)
+✔ the README names the same pin (1.0258ms)
+✔ only the delivered bundles declare the exact tested DSH release (21.9662ms)
+✔ every package manifest declares a non-empty files allowlist without sources (9.2392ms)
+✔ every package stays private, except the single D18 web package (4.2531ms)
+✔ every shipped bundle patch is inside its own files allowlist and on disk (18.4419ms)
+✔ the controller keeps the private flag and the tarball allowlist it ships today (2.7936ms)
+✔ packController returns an existing non-empty tarball on two consecutive runs (1160.224ms)
+✔ a leftover same-named tarball in the package directory does not break a run (467.0934ms)
+✔ the twelve existing packages stay private, and the UI package alone is publishable (19.0483ms)
+✔ the UI manifest declares the client half the platform scanner requires (0.7514ms)
+✔ the browser half survives the full build as a classic script (22.1977ms)
+✔ the bundle registers one factory on the page module system (18.3589ms)
+✔ the panel row is declared by the package that owns the half, by bare name (1.9462ms)
+ℹ tests 20
+ℹ suites 0
+ℹ pass 17
+ℹ fail 3
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1862.7545
+
+✖ failing tests:
+
+test at tests\dsh-target.test.mjs:56:1
+✖ P-01 both delivered bundles declare the supported range (D-02) (3.0181ms)
+  AssertionError [ERR_ASSERTION]: controller: engines.dsh
+  + actual - expected
+  
+  + '0.2.1-rc.5'
+  - '^0.2.2-rc.5'
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/dsh-target.test.mjs:59:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: '0.2.1-rc.5',
+    expected: '^0.2.2-rc.5',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\dsh-target.test.mjs:67:1
+✖ P-01 CI installs the exact target CLI and carries no stale DSH pin (P-04) (0.6995ms)
+  AssertionError [ERR_ASSERTION]: CI must install @deepseek-ai/dsh@0.2.2-rc.5
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/dsh-target.test.mjs:69:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\dsh-target.test.mjs:77:1
+✖ P-01 README names the target and the range, not the retired single-version claim (P-06) (0.8373ms)
+  AssertionError [ERR_ASSERTION]: README must name 0.2.2-rc.5
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/dsh-target.test.mjs:79:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+EXIT=1
+
+
+====================================================================================================
+## RED-RIPPLE (ripple tests edited to import SUPPORTED_RANGE/0.2.0, manifests still old): 5 ripple files
+## source: .tmp/p02/red-ripple.log
+====================================================================================================
+✖ both delivered MyWork bundles declare the supported DSH range (D-02) (8.1813ms)
+✔ the development workspace and delivered bundles share the supported Node floor (2.4609ms)
+✔ every production CI job runs the pin the runtime gate enforces (2.4902ms)
+✔ the README names the same pin (1.9496ms)
+✖ only the delivered bundles declare the supported DSH range (4.6739ms)
+✔ every package manifest declares a non-empty files allowlist without sources (13.5453ms)
+✔ every package stays private, except the single D18 web package (3.6886ms)
+✔ every shipped bundle patch is inside its own files allowlist and on disk (5.2195ms)
+✖ the controller keeps the private flag and the tarball allowlist it ships today (4.6147ms)
+✔ packController returns an existing non-empty tarball on two consecutive runs (1369.6938ms)
+✔ a leftover same-named tarball in the package directory does not break a run (612.5083ms)
+✔ the twelve existing packages stay private, and the UI package alone is publishable (10.3857ms)
+✖ the UI manifest declares the client half the platform scanner requires (7.0811ms)
+✔ the browser half survives the full build as a classic script (22.5247ms)
+✔ the bundle registers one factory on the page module system (25.6539ms)
+✔ the panel row is declared by the package that owns the half, by bare name (2.8346ms)
+ℹ tests 16
+ℹ suites 0
+ℹ pass 12
+ℹ fail 4
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2317.3472
+
+✖ failing tests:
+
+test at tests\dsh-target-version.test.mjs:7:1
+✖ both delivered MyWork bundles declare the supported DSH range (D-02) (8.1813ms)
+  AssertionError [ERR_ASSERTION]: controller
+  + actual - expected
+  
+  + '0.2.1-rc.5'
+  - '^0.2.2-rc.5'
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/dsh-target-version.test.mjs:10:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: '0.2.1-rc.5',
+    expected: '^0.2.2-rc.5',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\peer-gate.test.mjs:71:1
+✖ only the delivered bundles declare the supported DSH range (4.6739ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + '0.2.1-rc.5'
+  - '^0.2.2-rc.5'
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/peer-gate.test.mjs:75:14)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '0.2.1-rc.5',
+    expected: '^0.2.2-rc.5',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\publish-manifest.test.mjs:93:1
+✖ the controller keeps the private flag and the tarball allowlist it ships today (4.6147ms)
+  AssertionError [ERR_ASSERTION]: the tarball name is version-derived (scripts/pack.mjs)
+  
+  '0.1.0' !== '0.2.0'
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/publish-manifest.test.mjs:98:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: '0.1.0',
+    expected: '0.2.0',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\ui-package.test.mjs:136:1
+✖ the UI manifest declares the client half the platform scanner requires (7.0811ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + '0.2.1-rc.5'
+  - '^0.2.2-rc.5'
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/ui-package.test.mjs:162:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '0.2.1-rc.5',
+    expected: '^0.2.2-rc.5',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+EXIT=1
+
+
+====================================================================================================
+## BUILD (controller only, build lock): with-build-lock controller tsdown
+## source: .tmp/p02/build-controller.log
+====================================================================================================
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\controller\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 2 files
+ℹ lib\index.js  2.24 MB
+ℹ 1 files, total: 2.24 MB
+✔ Build complete in 828ms
+BUILD_EXIT=0
+
+
+====================================================================================================
+## GREEN-FOCUSED (manifests+constant edited): dsh-target.test.mjs + 5 ripple files
+## source: .tmp/p02/green-focused.log
+====================================================================================================
+✔ both delivered MyWork bundles declare the supported DSH range (D-02) (4.1898ms)
+✔ P-01 target constants are one coherent statement (10.651ms)
+✔ P-01 both delivered bundles declare the supported range (D-02) (1.8764ms)
+✖ P-01 CI installs the exact target CLI and carries no stale DSH pin (P-04) (2.6473ms)
+✖ P-01 README names the target and the range, not the retired single-version claim (P-06) (0.9738ms)
+✔ the development workspace and delivered bundles share the supported Node floor (1.9472ms)
+✔ every production CI job runs the pin the runtime gate enforces (2.1313ms)
+✔ the README names the same pin (1.3527ms)
+✔ only the delivered bundles declare the supported DSH range (10.383ms)
+✔ every package manifest declares a non-empty files allowlist without sources (7.0519ms)
+✔ every package stays private, except the single D18 web package (7.8769ms)
+✔ every shipped bundle patch is inside its own files allowlist and on disk (6.8597ms)
+✔ the controller keeps the private flag and the tarball allowlist it ships today (1.2451ms)
+✔ packController returns an existing non-empty tarball on two consecutive runs (1187.8889ms)
+✔ a leftover same-named tarball in the package directory does not break a run (560.6704ms)
+✔ the twelve existing packages stay private, and the UI package alone is publishable (7.1972ms)
+✔ the UI manifest declares the client half the platform scanner requires (0.8807ms)
+✔ the browser half survives the full build as a classic script (2.564ms)
+✔ the bundle registers one factory on the page module system (15.8712ms)
+✔ the panel row is declared by the package that owns the half, by bare name (1.7455ms)
+ℹ tests 20
+ℹ suites 0
+ℹ pass 18
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2063.0966
+
+✖ failing tests:
+
+test at tests\dsh-target.test.mjs:67:1
+✖ P-01 CI installs the exact target CLI and carries no stale DSH pin (P-04) (2.6473ms)
+  AssertionError [ERR_ASSERTION]: CI must install @deepseek-ai/dsh@0.2.2-rc.5
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/dsh-target.test.mjs:69:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\dsh-target.test.mjs:77:1
+✖ P-01 README names the target and the range, not the retired single-version claim (P-06) (0.9738ms)
+  AssertionError [ERR_ASSERTION]: README must name 0.2.2-rc.5
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/dsh-target.test.mjs:79:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+EXIT=1
+
+
+====================================================================================================
+## SMOKE (after CONTROLLER_VERSION bump): node scripts/smoke.mjs
+## source: .tmp/p02/smoke.log
+====================================================================================================
+ok   plugin module exposes the bundle entry shape
+ok   mount publishes myworkController and freezes its snapshot
+ok   the mount opens controller.sqlite in the isolated home
+ok   unload removes the service and settles the controller
+ok   the state database carries the canonical schema
+dsh-mywork: controller mounted service=myworkController version=0.2.0 contexts=control sqlite=3.53.4 sqliteWalResetSafe=true
+dsh-mywork: review path not composed (missing-seams): evidence, isolation
+dsh-mywork: reconciled H:\Repo\DSH-MyWork\.tmp\smoke-home\dsh-mywork\state\controller.sqlite: 0 staged operation(s), 0 open claim(s), 0 stale lease(s)
+dsh-mywork: scheduler not armed (incomplete-observation): missing sources: instances
+dsh-mywork: controller stopped service=myworkController version=0.2.0 uptimeMs=213
+dsh-mywork: scheduler disarmed (stopped) at 1795110663882
+ok   diagnostics config writes one line each for mount, reconciliation, and stop
+ok   configuration resolution accepts defaults and rejects malformed rows
+ok   a malformed row config fails the plugin load loudly
+ok   FakeClock advances, resolves, and cancels deterministically
+ok   FakeAgentRuntime records runs and fails like the port contract
+ok   adapter manifests validate before registration
+ok   the controller publishes myworkAdapters and accepts a compatible adapter
+ok   an incompatible revision or a required capability is refused explicitly
+ok   unload drops the registrations together with the service
+smoke: all steps passed
+EXIT=0
+
+
+====================================================================================================
+## TYPECHECK controller/web: tsc --noEmit -p tsconfig.json
+## source: .tmp/p02/typecheck-both.log
+====================================================================================================
+CONTROLLER_TYPECHECK_EXIT=0 (tsc --noEmit -p tsconfig.json, pinned node, empty output)
+WEB_TYPECHECK_EXIT=0 (tsc --noEmit -p tsconfig.json, pinned node, empty output)
+
+
+====================================================================================================
+## MUTATION 1 (controller engines.dsh reverted to exact 0.2.1-rc.5): dsh-target-version + peer-gate + dsh-target tests
+## source: .tmp/p02/mutation1-old-pin.log
+====================================================================================================
+✖ both delivered MyWork bundles declare the supported DSH range (D-02) (5.1629ms)
+✔ P-01 target constants are one coherent statement (9.1803ms)
+✖ P-01 both delivered bundles declare the supported range (D-02) (1.7621ms)
+✖ P-01 CI installs the exact target CLI and carries no stale DSH pin (P-04) (0.6693ms)
+✖ P-01 README names the target and the range, not the retired single-version claim (P-06) (0.981ms)
+✔ the development workspace and delivered bundles share the supported Node floor (1.8865ms)
+✔ every production CI job runs the pin the runtime gate enforces (1.4918ms)
+✔ the README names the same pin (0.7251ms)
+✖ only the delivered bundles declare the supported DSH range (2.2015ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 4
+ℹ fail 5
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 231.7358
+
+✖ failing tests:
+
+test at tests\dsh-target-version.test.mjs:7:1
+✖ both delivered MyWork bundles declare the supported DSH range (D-02) (5.1629ms)
+  AssertionError [ERR_ASSERTION]: controller
+  + actual - expected
+  
+  + '0.2.1-rc.5'
+  - '^0.2.2-rc.5'
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/dsh-target-version.test.mjs:10:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: '0.2.1-rc.5',
+    expected: '^0.2.2-rc.5',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\dsh-target.test.mjs:56:1
+✖ P-01 both delivered bundles declare the supported range (D-02) (1.7621ms)
+  AssertionError [ERR_ASSERTION]: controller: engines.dsh
+  + actual - expected
+  
+  + '0.2.1-rc.5'
+  - '^0.2.2-rc.5'
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/dsh-target.test.mjs:59:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: '0.2.1-rc.5',
+    expected: '^0.2.2-rc.5',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\dsh-target.test.mjs:67:1
+✖ P-01 CI installs the exact target CLI and carries no stale DSH pin (P-04) (0.6693ms)
+  AssertionError [ERR_ASSERTION]: CI must install @deepseek-ai/dsh@0.2.2-rc.5
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/dsh-target.test.mjs:69:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\dsh-target.test.mjs:77:1
+✖ P-01 README names the target and the range, not the retired single-version claim (P-06) (0.981ms)
+  AssertionError [ERR_ASSERTION]: README must name 0.2.2-rc.5
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/dsh-target.test.mjs:79:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\peer-gate.test.mjs:71:1
+✖ only the delivered bundles declare the supported DSH range (2.2015ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + '0.2.1-rc.5'
+  - '^0.2.2-rc.5'
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/peer-gate.test.mjs:75:14)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '0.2.1-rc.5',
+    expected: '^0.2.2-rc.5',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+EXIT=1
+
+
+====================================================================================================
+## MUTATION 2a (controller manifest version reverted to 0.1.0): publish-manifest + pack-idempotent tests
+## source: .tmp/p02/mutation2-version-literal-tests.log
+====================================================================================================
+✔ every package manifest declares a non-empty files allowlist without sources (7.1136ms)
+✔ every package stays private, except the single D18 web package (2.6609ms)
+✔ every shipped bundle patch is inside its own files allowlist and on disk (2.6975ms)
+✖ the controller keeps the private flag and the tarball allowlist it ships today (4.1738ms)
+✔ packController returns an existing non-empty tarball on two consecutive runs (1309.7935ms)
+✔ a leftover same-named tarball in the package directory does not break a run (625.1049ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 5
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2113.9998
+
+✖ failing tests:
+
+test at tests\publish-manifest.test.mjs:93:1
+✖ the controller keeps the private flag and the tarball allowlist it ships today (4.1738ms)
+  AssertionError [ERR_ASSERTION]: the tarball name is version-derived (scripts/pack.mjs)
+  
+  '0.1.0' !== '0.2.0'
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/publish-manifest.test.mjs:98:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: '0.1.0',
+    expected: '0.2.0',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+TESTS_EXIT=1
+
+
+====================================================================================================
+## MUTATION 2a smoke (manifest 0.1.0 vs CONTROLLER_VERSION 0.2.0): scripts/smoke.mjs
+## source: .tmp/p02/mutation2-smoke.log
+====================================================================================================
+FAIL plugin module exposes the bundle entry shape
+AssertionError [ERR_ASSERTION]: CONTROLLER_VERSION must match package.json
+
+'0.2.0' !== '0.1.0'
+
+    at file:///H:/Repo/DSH-MyWork/scripts/smoke.mjs:109:10
+    at step (file:///H:/Repo/DSH-MyWork/scripts/smoke.mjs:78:11)
+    at file:///H:/Repo/DSH-MyWork/scripts/smoke.mjs:106:7 {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: '0.2.0',
+  expected: '0.1.0',
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+FAIL mount publishes myworkController and freezes its snapshot
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+'0.2.0' !== '0.1.0'
+
+    at file:///H:/Repo/DSH-MyWork/scripts/smoke.mjs:131:10
+    at async step (file:///H:/Repo/DSH-MyWork/scripts/smoke.mjs:78:5)
+    at async file:///H:/Repo/DSH-MyWork/scripts/smoke.mjs:113:1 {
+  generatedMessage: true,
+  code: 'ERR_ASSERTION',
+  actual: '0.2.0',
+  expected: '0.1.0',
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+FAIL the mount opens controller.sqlite in the isolated home
+AssertionError [ERR_ASSERTION]: the mount step must run first
+    at file:///H:/Repo/DSH-MyWork/scripts/smoke.mjs:143:10
+    at step (file:///H:/Repo/DSH-MyWork/scripts/smoke.mjs:78:11)
+    at file:///H:/Repo/DSH-MyWork/scripts/smoke.mjs:142:7 {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+FAIL unload removes the service and settles the controller
+AssertionError [ERR_ASSERTION]: the mount step must run first
+    at file:///H:/Repo/DSH-MyWork/scripts/smoke.mjs:154:10
+    at step (file:///H:/Repo/DSH-MyWork/scripts/smoke.mjs:78:11)
+    at file:///H:/Repo/DSH-MyWork/scripts/smoke.mjs:153:7 {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+ok   the state database carries the canonical schema
+dsh-mywork: controller mounted service=myworkController version=0.2.0 contexts=control sqlite=3.53.4 sqliteWalResetSafe=true
+dsh-mywork: review path not composed (missing-seams): evidence, isolation
+dsh-mywork: reconciled H:\Repo\DSH-MyWork\.tmp\smoke-home\dsh-mywork\state\controller.sqlite: 0 staged operation(s), 0 open claim(s), 0 stale lease(s)
+dsh-mywork: scheduler not armed (incomplete-observation): missing sources: instances
+dsh-mywork: controller stopped service=myworkController version=0.2.0 uptimeMs=147
+dsh-mywork: scheduler disarmed (stopped) at 1795110748167
+ok   diagnostics config writes one line each for mount, reconciliation, and stop
+ok   configuration resolution accepts defaults and rejects malformed rows
+ok   a malformed row config fails the plugin load loudly
+ok   FakeClock advances, resolves, and cancels deterministically
+ok   FakeAgentRuntime records runs and fails like the port contract
+ok   adapter manifests validate before registration
+ok   the controller publishes myworkAdapters and accepts a compatible adapter
+ok   an incompatible revision or a required capability is refused explicitly
+ok   unload drops the registrations together with the service
+smoke: 4 step(s) failed
+SMOKE_EXIT=1
+
+
+====================================================================================================
+## MUTATION 2b (pack-idempotent stale literal 0.1.0 instead of manifest-derived): tests/scripts-pack-idempotent.test.mjs
+## source: .tmp/p02/mutation3-pack-stale-literal.log
+====================================================================================================
+✔ packController returns an existing non-empty tarball on two consecutive runs (1702.7692ms)
+✖ a leftover same-named tarball in the package directory does not break a run (595.7505ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2682.813
+
+✖ failing tests:
+
+test at tests\scripts-pack-idempotent.test.mjs:44:1
+✖ a leftover same-named tarball in the package directory does not break a run (595.7505ms)
+  AssertionError [ERR_ASSERTION]: the packer writes the version-derived name it cleaned up
+  + actual - expected
+  
+  + 'dsh-mywork-controller-0.2.0.tgz'
+  - 'dsh-mywork-controller-0.1.0.tgz'
+                             ^
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/scripts-pack-idempotent.test.mjs:52:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 'dsh-mywork-controller-0.2.0.tgz',
+    expected: 'dsh-mywork-controller-0.1.0.tgz',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+EXIT=1
+
+
+====================================================================================================
+## FINAL (all mutations restored): dsh-target.test.mjs + 5 ripple files
+## source: .tmp/p02/final-focused.log
+====================================================================================================
+✔ both delivered MyWork bundles declare the supported DSH range (D-02) (2.404ms)
+✔ P-01 target constants are one coherent statement (2.9732ms)
+✔ P-01 both delivered bundles declare the supported range (D-02) (3.9336ms)
+✖ P-01 CI installs the exact target CLI and carries no stale DSH pin (P-04) (6.1659ms)
+✖ P-01 README names the target and the range, not the retired single-version claim (P-06) (1.0358ms)
+✔ the development workspace and delivered bundles share the supported Node floor (2.9208ms)
+✔ every production CI job runs the pin the runtime gate enforces (2.3803ms)
+✔ the README names the same pin (0.8207ms)
+✔ only the delivered bundles declare the supported DSH range (4.1172ms)
+✔ every package manifest declares a non-empty files allowlist without sources (5.3854ms)
+✔ every package stays private, except the single D18 web package (6.8205ms)
+✔ every shipped bundle patch is inside its own files allowlist and on disk (6.6323ms)
+✔ the controller keeps the private flag and the tarball allowlist it ships today (1.6579ms)
+✔ packController returns an existing non-empty tarball on two consecutive runs (1997.583ms)
+✔ a leftover same-named tarball in the package directory does not break a run (730.6439ms)
+✔ the twelve existing packages stay private, and the UI package alone is publishable (5.3588ms)
+✔ the UI manifest declares the client half the platform scanner requires (1.0554ms)
+✔ the browser half survives the full build as a classic script (4.8954ms)
+✔ the bundle registers one factory on the page module system (19.2497ms)
+✔ the panel row is declared by the package that owns the half, by bare name (2.0415ms)
+ℹ tests 20
+ℹ suites 0
+ℹ pass 18
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3316.3819
+
+✖ failing tests:
+
+test at tests\dsh-target.test.mjs:67:1
+✖ P-01 CI installs the exact target CLI and carries no stale DSH pin (P-04) (6.1659ms)
+  AssertionError [ERR_ASSERTION]: CI must install @deepseek-ai/dsh@0.2.2-rc.5
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/dsh-target.test.mjs:69:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\dsh-target.test.mjs:77:1
+✖ P-01 README names the target and the range, not the retired single-version claim (P-06) (1.0358ms)
+  AssertionError [ERR_ASSERTION]: README must name 0.2.2-rc.5
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/dsh-target.test.mjs:79:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+EXIT=1
+
+
+====================================================================================================
+## FINAL smoke (all mutations restored): scripts/smoke.mjs
+## source: .tmp/p02/final-smoke.log
+====================================================================================================
+ok   plugin module exposes the bundle entry shape
+ok   mount publishes myworkController and freezes its snapshot
+ok   the mount opens controller.sqlite in the isolated home
+ok   unload removes the service and settles the controller
+ok   the state database carries the canonical schema
+dsh-mywork: controller mounted service=myworkController version=0.2.0 contexts=control sqlite=3.53.4 sqliteWalResetSafe=true
+dsh-mywork: review path not composed (missing-seams): evidence, isolation
+dsh-mywork: reconciled H:\Repo\DSH-MyWork\.tmp\smoke-home\dsh-mywork\state\controller.sqlite: 0 staged operation(s), 0 open claim(s), 0 stale lease(s)
+dsh-mywork: scheduler not armed (incomplete-observation): missing sources: instances
+dsh-mywork: controller stopped service=myworkController version=0.2.0 uptimeMs=394
+dsh-mywork: scheduler disarmed (stopped) at 1795110822262
+ok   diagnostics config writes one line each for mount, reconciliation, and stop
+ok   configuration resolution accepts defaults and rejects malformed rows
+ok   a malformed row config fails the plugin load loudly
+ok   FakeClock advances, resolves, and cancels deterministically
+ok   FakeAgentRuntime records runs and fails like the port contract
+ok   adapter manifests validate before registration
+ok   the controller publishes myworkAdapters and accepts a compatible adapter
+ok   an incompatible revision or a required capability is refused explicitly
+ok   unload drops the registrations together with the service
+smoke: all steps passed
+SMOKE_EXIT=0
+
+

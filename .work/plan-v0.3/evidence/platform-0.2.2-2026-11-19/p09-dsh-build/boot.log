@@ -1,0 +1,2 @@
+CMD: "C:\Users\Dmitry\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe" --import tsx/esm apps/cli/src/bin.ts --profile p09-clean  (stdin=NUL; workdir=C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5; DSH_HOME=C:\Users\Dmitry\AppData\Local\Temp\dsh-022-p09-clean-home)
+BOOT_EXIT=0 DURATION_S=9.4 STDIN=NUL

@@ -1,0 +1,554 @@
+# P-05+P-06+P-07 evidence logs — campaign 29, board task-5 (m0-target)
+# base HEAD e990018da232e1dd7f543604a527638e8a52fc64, branch stage5/board-surface
+# pinned node v24.22.1; TEMP/TMP outside the repository
+
+
+====================================================================================================
+## RED — rewritten citation-gate tests against the unchanged gate (P-05 RED-first)
+## source: .tmp/p05/red-p05-tests.log
+====================================================================================================
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'later.txt', LF will be replaced by CRLF the next time Git touches it
+✖ without the corpus the gate reports repository-only scope and still checks the README (181.2176ms)
+✔ a stale citation in the README fails the repository-only scope (113.3577ms)
+✔ an explicitly requested corpus that is missing stays a hard error (103.3092ms)
+✖ with the corpus present the gate reports full scope and the repository target source (143.6589ms)
+✖ full scope fails when the delta document stops naming the runtime version (136.3008ms)
+✖ full scope still fails on a stale citation inside the corpus (134.8357ms)
+✔ the workspace manifests are scanned in either scope (108.4574ms)
+✖ an unmarked retired-target citation in an active document fails the gate (154.8771ms)
+✖ the retired target may be cited where the line says it is historical (136.8442ms)
+✖ a checkout is the target source and its commit is the positive control (1187.8715ms)
+✖ a checkout whose HEAD the delta document does not name fails the positive control (1234.8823ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 3
+ℹ fail 8
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3915.1837
+
+✖ failing tests:
+
+test at tests\plan-citations-gate.test.mjs:173:1
+✖ without the corpus the gate reports repository-only scope and still checks the README (181.2176ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /target=repository/. Input:
+  
+  'check-plan-citations: plan corpus not present (C:\\Users\\Dmitry\\AppData\\Local\\Temp\\dsh-mywork-plancite-Zlv9qi\\.work\\plan-v0.3) — scope=repository-only; README.md and the workspace manifests are still checked\n' +
+    'check-plan-citations: scope=repository-only plan=C:\\Users\\Dmitry\\AppData\\Local\\Temp\\dsh-mywork-plancite-Zlv9qi\\.work\\plan-v0.3 version=0.2.1-rc.5 commit=b830ec950\n' +
+    '  control(skipped): positive controls need the plan corpus: the delta document names the commit and version, and §1.4 of the master plan\n' +
+    'check-plan-citations: PASS (scope=repository-only)\n'
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/plan-citations-gate.test.mjs:182:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'check-plan-citations: plan corpus not present (C:\\Users\\Dmitry\\AppData\\Local\\Temp\\dsh-mywork-plancite-Zlv9qi\\.work\\plan-v0.3) — scope=repository-only; README.md and the workspace manifests are still checked\ncheck-plan-citations: scope=repository-only plan=C:\\Users\\Dmitry\\AppData\\Local\\Temp\\dsh-mywork-plancite-Zlv9qi\\.work\\plan-v0.3 version=0.2.1-rc.5 commit=b830ec950\n  control(skipped): positive controls need the plan corpus: the delta document names the commit and version, and §1.4 of the master plan\ncheck-plan-citations: PASS (scope=repository-only)\n',
+    expected: /target=repository/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at tests\plan-citations-gate.test.mjs:202:1
+✖ with the corpus present the gate reports full scope and the repository target source (143.6589ms)
+  AssertionError [ERR_ASSERTION]: check-plan-citations: scope=full plan=C:\Users\Dmitry\AppData\Local\Temp\dsh-mywork-plancite-Z1B8r7\.work\plan-v0.3 version=0.2.1-rc.5 commit=b830ec950
+    control: the delta document 02-PLATFORM-DELTA-0.2.1-rc.5.md is missing
+  check-plan-citations: FAIL (0 findings, 1 control failures)
+  
+  
+  1 !== 0
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/plan-citations-gate.test.mjs:205:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\plan-citations-gate.test.mjs:212:1
+✖ full scope fails when the delta document stops naming the runtime version (136.3008ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /control: the delta document does not name the current version 0\.0\.0-test/. Input:
+  
+  'check-plan-citations: scope=full plan=C:\\Users\\Dmitry\\AppData\\Local\\Temp\\dsh-mywork-plancite-GTKNph\\.work\\plan-v0.3 version=0.2.1-rc.5 commit=b830ec950\n' +
+    '  control: the delta document 02-PLATFORM-DELTA-0.2.1-rc.5.md is missing\n' +
+    'check-plan-citations: FAIL (0 findings, 1 control failures)\n'
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/plan-citations-gate.test.mjs:216:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'check-plan-citations: scope=full plan=C:\\Users\\Dmitry\\AppData\\Local\\Temp\\dsh-mywork-plancite-GTKNph\\.work\\plan-v0.3 version=0.2.1-rc.5 commit=b830ec950\n  control: the delta document 02-PLATFORM-DELTA-0.2.1-rc.5.md is missing\ncheck-plan-citations: FAIL (0 findings, 1 control failures)\n',
+    expected: /control: the delta document does not name the current version 0\.0\.0-test/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at tests\plan-citations-gate.test.mjs:220:1
+✖ full scope still fails on a stale citation inside the corpus (134.8357ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /FAIL \(1 findings, 0 control failures\)/. Input:
+  
+  'check-plan-citations: scope=full plan=C:\\Users\\Dmitry\\AppData\\Local\\Temp\\dsh-mywork-plancite-flSaay\\.work\\plan-v0.3 version=0.2.1-rc.5 commit=b830ec950\n' +
+    '  superseded-range: 01-MASTER-PLAN.md:5: The peer range >=0.1.7-rc.2 <0.2.0 is in force.\n' +
+    '  control: the delta document 02-PLATFORM-DELTA-0.2.1-rc.5.md is missing\n' +
+    'check-plan-citations: FAIL (1 findings, 1 control failures)\n'
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/plan-citations-gate.test.mjs:225:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'check-plan-citations: scope=full plan=C:\\Users\\Dmitry\\AppData\\Local\\Temp\\dsh-mywork-plancite-flSaay\\.work\\plan-v0.3 version=0.2.1-rc.5 commit=b830ec950\n  superseded-range: 01-MASTER-PLAN.md:5: The peer range >=0.1.7-rc.2 <0.2.0 is in force.\n  control: the delta document 02-PLATFORM-DELTA-0.2.1-rc.5.md is missing\ncheck-plan-citations: FAIL (1 findings, 1 control failures)\n',
+    expected: /FAIL \(1 findings, 0 control failures\)/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at tests\plan-citations-gate.test.mjs:235:1
+✖ an unmarked retired-target citation in an active document fails the gate (154.8771ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /retired-version-unmarked: 30-CARD-EDITS\.md:3/. Input:
+  
+  'check-plan-citations: scope=full plan=C:\\Users\\Dmitry\\AppData\\Local\\Temp\\dsh-mywork-plancite-nXGsSr\\.work\\plan-v0.3 version=0.2.1-rc.5 commit=b830ec950\n' +
+    '  control: the delta document 02-PLATFORM-DELTA-0.2.1-rc.5.md is missing\n' +
+    'check-plan-citations: FAIL (0 findings, 1 control failures)\n'
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/plan-citations-gate.test.mjs:244:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'check-plan-citations: scope=full plan=C:\\Users\\Dmitry\\AppData\\Local\\Temp\\dsh-mywork-plancite-nXGsSr\\.work\\plan-v0.3 version=0.2.1-rc.5 commit=b830ec950\n  control: the delta document 02-PLATFORM-DELTA-0.2.1-rc.5.md is missing\ncheck-plan-citations: FAIL (0 findings, 1 control failures)\n',
+    expected: /retired-version-unmarked: 30-CARD-EDITS\.md:3/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at tests\plan-citations-gate.test.mjs:249:1
+✖ the retired target may be cited where the line says it is historical (136.8442ms)
+  AssertionError [ERR_ASSERTION]: check-plan-citations: scope=full plan=C:\Users\Dmitry\AppData\Local\Temp\dsh-mywork-plancite-EwCu57\.work\plan-v0.3 version=0.2.1-rc.5 commit=b830ec950
+    control: the delta document 02-PLATFORM-DELTA-0.2.1-rc.5.md is missing
+  check-plan-citations: FAIL (0 findings, 1 control failures)
+  
+  
+  1 !== 0
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/plan-citations-gate.test.mjs:257:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\plan-citations-gate.test.mjs:261:1
+✖ a checkout is the target source and its commit is the positive control (1187.8715ms)
+  AssertionError [ERR_ASSERTION]: check-plan-citations: scope=full plan=C:\Users\Dmitry\AppData\Local\Temp\dsh-mywork-plancite-3OYyv0\.work\plan-v0.3 version=9.9.9-checkout commit=d62334c0e
+    control: the delta document 02-PLATFORM-DELTA-0.2.1-rc.5.md is missing
+  check-plan-citations: FAIL (0 findings, 1 control failures)
+  
+  
+  1 !== 0
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/plan-citations-gate.test.mjs:265:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\plan-citations-gate.test.mjs:271:1
+✖ a checkout whose HEAD the delta document does not name fails the positive control (1234.8823ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /control: the delta document does not name the current commit/. Input:
+  
+  'check-plan-citations: scope=full plan=C:\\Users\\Dmitry\\AppData\\Local\\Temp\\dsh-mywork-plancite-thdN4M\\.work\\plan-v0.3 version=9.9.9-checkout commit=2f31c2b51\n' +
+    '  control: the delta document 02-PLATFORM-DELTA-0.2.1-rc.5.md is missing\n' +
+    'check-plan-citations: FAIL (0 findings, 1 control failures)\n'
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/plan-citations-gate.test.mjs:281:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'check-plan-citations: scope=full plan=C:\\Users\\Dmitry\\AppData\\Local\\Temp\\dsh-mywork-plancite-thdN4M\\.work\\plan-v0.3 version=9.9.9-checkout commit=2f31c2b51\n  control: the delta document 02-PLATFORM-DELTA-0.2.1-rc.5.md is missing\ncheck-plan-citations: FAIL (0 findings, 1 control failures)\n',
+    expected: /control: the delta document does not name the current commit/,
+    operator: 'match',
+    diff: 'simple'
+  }
+EXIT=1
+
+
+====================================================================================================
+## GREEN — citation-gate tests after the single-source implementation
+## source: .tmp/p05/green-p05-tests1.log
+====================================================================================================
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'later.txt', LF will be replaced by CRLF the next time Git touches it
+✔ without the corpus the gate reports repository-only scope and still checks the README (121.8859ms)
+✔ a stale citation in the README fails the repository-only scope (133.7534ms)
+✔ an explicitly requested corpus that is missing stays a hard error (133.3408ms)
+✔ with the corpus present the gate reports full scope and the repository target source (136.556ms)
+✔ full scope fails when the delta document stops naming the runtime version (125.7167ms)
+✔ full scope still fails on a stale citation inside the corpus (123.3276ms)
+✔ the workspace manifests are scanned in either scope (109.8168ms)
+✔ an unmarked retired-target citation in an active document fails the gate (127.4831ms)
+✔ the retired target may be cited where the line says it is historical (127.302ms)
+✔ a checkout is the target source and its commit is the positive control (831.1586ms)
+✔ a checkout whose HEAD the delta document does not name fails the positive control (1344.7393ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3616.1391
+EXIT=0
+
+
+====================================================================================================
+## REAL GATE BEFORE plan-29 annotations — exit 1, 8 findings (1 delta wrap + 7 active plan-29 dated facts)
+## source: .tmp/p05/gate-run1.log
+====================================================================================================
+check-plan-citations: scope=full plan=H:\Repo\DSH-MyWork\.work\plan-v0.3 version=0.2.2-rc.5 commit=9c2670d3b target=repository
+check-plan-citations: target=repository — version and commit come from scripts/dsh-target.mjs, not from a source checkout; the positive controls are repository-scoped, not runtime-verified (pass --dsh-checkout for a runtime-anchored run)
+  retired-version-unmarked: 02-PLATFORM-DELTA-0.2.2-rc.5.md:111: - **P-05:** этот документ — positive control citation-гейта; ветхая цель `0.2.1-rc.5` в активных документах
+  retired-version-unmarked: 29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md:3: **Goal:** привести MyWork из состояния «исходники и установленные бандлы целят устаревший DSH `0.2.1-rc.5`, живой GUI работает на `0.2.0-rc.2` и молча не монтир
+  retired-commit-unmarked: 29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md:5: **Spec:** [24-STAGE5-CONTINUATION §1.1/§11](24-STAGE5-CONTINUATION-2026-11-02.md), [28-FULL-T09](28-FULL-T09-2026-11-08.md), [02-PLATFORM-DELTA-0.2.1-rc.5](02-P
+  retired-version-unmarked: 29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md:17: 2. **Текущая цель MyWork `0.2.1-rc.5` на 0.2.2 не деградирует, а исчезает**: оба бандла пиннят `engines.dsh` точной строкой, admission 0.2.2 вернёт отказ, и `co
+  retired-version-unmarked: 29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md:40: | Установленный controller | 0.1.0, `engines.dsh`/peer ровно `0.2.1-rc.5`, mtime 07.11 | `profiles/web/node_modules/@dsh-mywork/controller/package.json` |
+  retired-version-unmarked: 29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md:42: | Исходники MyWork | `engines.dsh`/peer ровно `0.2.1-rc.5`; Cordis devDep 4.0.5, peer ^4.0.2; Node `^24.22.1` | `packages/controller/package.json:19-37`, `packa
+  retired-commit-unmarked: 29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md:43: | Staging | checkout `C:\Reposit\deepseek-harness\dsh-0.2.1-rc.5` @ `b830ec950`, staging-home `C:/DSH-Backups/migration-20261031-rc5`, `cutover:false` | W2 02 §
+  retired-version-unmarked: 29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md:291: **P-10. Compat evidence.** Files: `scripts/verify-dsh-compatibility.mjs` (готов P-03). Шаги: прогон против нового checkout; матрица: **refused** — существующие 
+check-plan-citations: FAIL (8 findings, 0 control failures)
+check-plan-citations: advisory — 30 line references to other plan documents (canon §15.6 prefers step/card IDs; not enforced here)
+  advisory: 01-MASTER-PLAN.md:531
+  advisory: 01-MASTER-PLAN.md:567
+  advisory: 01-MASTER-PLAN.md:580
+  advisory: 10-DECISIONS.md:143
+  advisory: 10-DECISIONS.md:278
+  advisory: 10-DECISIONS.md:292
+  advisory: 10-DECISIONS.md:298
+  advisory: 10-DECISIONS.md:300
+  advisory: 10-DECISIONS.md:343
+  advisory: 10-DECISIONS.md:355
+  advisory: … 20 more
+EXIT=1
+
+
+====================================================================================================
+## REAL GATE AFTER annotations — repository scope, exit 0
+## source: .tmp/p05/gate-run2.log
+====================================================================================================
+check-plan-citations: scope=full plan=H:\Repo\DSH-MyWork\.work\plan-v0.3 version=0.2.2-rc.5 commit=9c2670d3b target=repository
+check-plan-citations: target=repository — version and commit come from scripts/dsh-target.mjs, not from a source checkout; the positive controls are repository-scoped, not runtime-verified (pass --dsh-checkout for a runtime-anchored run)
+check-plan-citations: PASS (scope=full)
+check-plan-citations: advisory — 30 line references to other plan documents (canon §15.6 prefers step/card IDs; not enforced here)
+  advisory: 01-MASTER-PLAN.md:531
+  advisory: 01-MASTER-PLAN.md:567
+  advisory: 01-MASTER-PLAN.md:580
+  advisory: 10-DECISIONS.md:143
+  advisory: 10-DECISIONS.md:278
+  advisory: 10-DECISIONS.md:292
+  advisory: 10-DECISIONS.md:298
+  advisory: 10-DECISIONS.md:300
+  advisory: 10-DECISIONS.md:343
+  advisory: 10-DECISIONS.md:355
+  advisory: … 20 more
+REPO_EXIT=0
+
+
+====================================================================================================
+## REAL GATE AFTER annotations — checkout scope (P-09 checkout), exit 0
+## source: .tmp/p05/gate-run2-checkout.log
+====================================================================================================
+check-plan-citations: scope=full plan=H:\Repo\DSH-MyWork\.work\plan-v0.3 version=0.2.2-rc.5 commit=9c2670d3b target=checkout
+check-plan-citations: PASS (scope=full)
+check-plan-citations: advisory — 30 line references to other plan documents (canon §15.6 prefers step/card IDs; not enforced here)
+  advisory: 01-MASTER-PLAN.md:531
+  advisory: 01-MASTER-PLAN.md:567
+  advisory: 01-MASTER-PLAN.md:580
+  advisory: 10-DECISIONS.md:143
+  advisory: 10-DECISIONS.md:278
+  advisory: 10-DECISIONS.md:292
+  advisory: 10-DECISIONS.md:298
+  advisory: 10-DECISIONS.md:300
+  advisory: 10-DECISIONS.md:343
+  advisory: 10-DECISIONS.md:355
+  advisory: … 20 more
+CHECKOUT_EXIT=0
+
+
+====================================================================================================
+## MUTATION A — target commit removed from the delta document -> exit 1 (control failure)
+## source: .tmp/p05/mutA-delta-commit.log
+====================================================================================================
+check-plan-citations: scope=full plan=H:\Repo\DSH-MyWork\.work\plan-v0.3 version=0.2.2-rc.5 commit=9c2670d3b target=repository
+check-plan-citations: target=repository — version and commit come from scripts/dsh-target.mjs, not from a source checkout; the positive controls are repository-scoped, not runtime-verified (pass --dsh-checkout for a runtime-anchored run)
+  control: the delta document does not name the current commit 9c2670d3b
+check-plan-citations: FAIL (0 findings, 1 control failures)
+check-plan-citations: advisory — 30 line references to other plan documents (canon §15.6 prefers step/card IDs; not enforced here)
+  advisory: 01-MASTER-PLAN.md:531
+  advisory: 01-MASTER-PLAN.md:567
+  advisory: 01-MASTER-PLAN.md:580
+  advisory: 10-DECISIONS.md:143
+  advisory: 10-DECISIONS.md:278
+  advisory: 10-DECISIONS.md:292
+  advisory: 10-DECISIONS.md:298
+  advisory: 10-DECISIONS.md:300
+  advisory: 10-DECISIONS.md:343
+  advisory: 10-DECISIONS.md:355
+  advisory: … 20 more
+MUT_A_EXIT=1
+
+
+====================================================================================================
+## MUTATION A RESTORE — gate exit 0; delta doc SHA256 restored (verified in the run output)
+## source: .tmp/p05/mutA-restore.log
+====================================================================================================
+check-plan-citations: scope=full plan=H:\Repo\DSH-MyWork\.work\plan-v0.3 version=0.2.2-rc.5 commit=9c2670d3b target=repository
+check-plan-citations: target=repository — version and commit come from scripts/dsh-target.mjs, not from a source checkout; the positive controls are repository-scoped, not runtime-verified (pass --dsh-checkout for a runtime-anchored run)
+check-plan-citations: PASS (scope=full)
+check-plan-citations: advisory — 30 line references to other plan documents (canon §15.6 prefers step/card IDs; not enforced here)
+  advisory: 01-MASTER-PLAN.md:531
+  advisory: 01-MASTER-PLAN.md:567
+  advisory: 01-MASTER-PLAN.md:580
+  advisory: 10-DECISIONS.md:143
+  advisory: 10-DECISIONS.md:278
+  advisory: 10-DECISIONS.md:292
+  advisory: 10-DECISIONS.md:298
+  advisory: 10-DECISIONS.md:300
+  advisory: 10-DECISIONS.md:343
+  advisory: 10-DECISIONS.md:355
+  advisory: … 20 more
+MUT_A_RESTORE_EXIT=0
+
+
+====================================================================================================
+## MUTATION B — one added historical marker stripped from plan 29 line 40 -> exit 1 (retired-version-unmarked)
+## source: .tmp/p05/mutB-plan-marker.log
+====================================================================================================
+check-plan-citations: scope=full plan=H:\Repo\DSH-MyWork\.work\plan-v0.3 version=0.2.2-rc.5 commit=9c2670d3b target=repository
+check-plan-citations: target=repository — version and commit come from scripts/dsh-target.mjs, not from a source checkout; the positive controls are repository-scoped, not runtime-verified (pass --dsh-checkout for a runtime-anchored run)
+  retired-version-unmarked: 29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md:40: | Установленный controller | 0.1.0, `engines.dsh`/peer ровно `0.2.1-rc.5`, mtime 07.11 | `profiles/web/node_modules/@dsh-mywork/controller/package.json` |
+check-plan-citations: FAIL (1 findings, 0 control failures)
+check-plan-citations: advisory — 30 line references to other plan documents (canon §15.6 prefers step/card IDs; not enforced here)
+  advisory: 01-MASTER-PLAN.md:531
+  advisory: 01-MASTER-PLAN.md:567
+  advisory: 01-MASTER-PLAN.md:580
+  advisory: 10-DECISIONS.md:143
+  advisory: 10-DECISIONS.md:278
+  advisory: 10-DECISIONS.md:292
+  advisory: 10-DECISIONS.md:298
+  advisory: 10-DECISIONS.md:300
+  advisory: 10-DECISIONS.md:343
+  advisory: 10-DECISIONS.md:355
+  advisory: … 20 more
+MUT_B_EXIT=1
+
+
+====================================================================================================
+## MUTATION B RESTORE — gate exit 0; plan-29 SHA256 restored (verified in the run output)
+## source: .tmp/p05/mutB-restore.log
+====================================================================================================
+check-plan-citations: scope=full plan=H:\Repo\DSH-MyWork\.work\plan-v0.3 version=0.2.2-rc.5 commit=9c2670d3b target=repository
+check-plan-citations: target=repository — version and commit come from scripts/dsh-target.mjs, not from a source checkout; the positive controls are repository-scoped, not runtime-verified (pass --dsh-checkout for a runtime-anchored run)
+check-plan-citations: PASS (scope=full)
+check-plan-citations: advisory — 30 line references to other plan documents (canon §15.6 prefers step/card IDs; not enforced here)
+  advisory: 01-MASTER-PLAN.md:531
+  advisory: 01-MASTER-PLAN.md:567
+  advisory: 01-MASTER-PLAN.md:580
+  advisory: 10-DECISIONS.md:143
+  advisory: 10-DECISIONS.md:278
+  advisory: 10-DECISIONS.md:292
+  advisory: 10-DECISIONS.md:298
+  advisory: 10-DECISIONS.md:300
+  advisory: 10-DECISIONS.md:343
+  advisory: 10-DECISIONS.md:355
+  advisory: … 20 more
+MUT_B_RESTORE_EXIT=0
+
+
+====================================================================================================
+## FINAL gate — repository scope, exit 0
+## source: .tmp/p05/final-gate-repo2.log
+====================================================================================================
+check-plan-citations: scope=full plan=H:\Repo\DSH-MyWork\.work\plan-v0.3 version=0.2.2-rc.5 commit=9c2670d3b target=repository
+check-plan-citations: target=repository — version and commit come from scripts/dsh-target.mjs, not from a source checkout; the positive controls are repository-scoped, not runtime-verified (pass --dsh-checkout for a runtime-anchored run)
+check-plan-citations: PASS (scope=full)
+check-plan-citations: advisory — 30 line references to other plan documents (canon §15.6 prefers step/card IDs; not enforced here)
+  advisory: 01-MASTER-PLAN.md:531
+  advisory: 01-MASTER-PLAN.md:567
+  advisory: 01-MASTER-PLAN.md:580
+  advisory: 10-DECISIONS.md:143
+  advisory: 10-DECISIONS.md:278
+  advisory: 10-DECISIONS.md:292
+  advisory: 10-DECISIONS.md:298
+  advisory: 10-DECISIONS.md:300
+  advisory: 10-DECISIONS.md:343
+  advisory: 10-DECISIONS.md:355
+  advisory: … 20 more
+FINAL_GATE_REPO2_EXIT=0
+
+
+====================================================================================================
+## FINAL gate — checkout scope, exit 0
+## source: .tmp/p05/final-gate-checkout2.log
+====================================================================================================
+check-plan-citations: scope=full plan=H:\Repo\DSH-MyWork\.work\plan-v0.3 version=0.2.2-rc.5 commit=9c2670d3b target=checkout
+check-plan-citations: PASS (scope=full)
+check-plan-citations: advisory — 30 line references to other plan documents (canon §15.6 prefers step/card IDs; not enforced here)
+  advisory: 01-MASTER-PLAN.md:531
+  advisory: 01-MASTER-PLAN.md:567
+  advisory: 01-MASTER-PLAN.md:580
+  advisory: 10-DECISIONS.md:143
+  advisory: 10-DECISIONS.md:278
+  advisory: 10-DECISIONS.md:292
+  advisory: 10-DECISIONS.md:298
+  advisory: 10-DECISIONS.md:300
+  advisory: 10-DECISIONS.md:343
+  advisory: 10-DECISIONS.md:355
+  advisory: … 20 more
+FINAL_GATE_CHECKOUT2_EXIT=0
+
+
+====================================================================================================
+## FINAL checkout facts — HEAD/version read by the gate
+## source: .tmp/p05/checkout-facts.log
+====================================================================================================
+checkout_version=0.2.2-rc.5
+checkout_head=9c2670d3bce5275e0d1610272958121af87787bb
+
+
+====================================================================================================
+## FINAL focused tests — dsh-target, plan-citations, dsh-target-version, peer-gate, ui-package, publish-manifest, pack-idempotent, runner-canon
+## source: .tmp/p05/final-tests.log
+====================================================================================================
+✔ both delivered MyWork bundles declare the supported DSH range (D-02) (1.903ms)
+✔ P-01 target constants are one coherent statement (3.4526ms)
+✔ P-01 both delivered bundles declare the supported range (D-02) (0.819ms)
+✔ P-01 CI installs the exact target CLI and carries no stale DSH pin (P-04) (0.5879ms)
+✔ P-01 README names the target and the range, not the retired single-version claim (P-06) (0.9198ms)
+✔ the development workspace and delivered bundles share the supported Node floor (2.5613ms)
+✔ every production CI job runs the pin the runtime gate enforces (5.9837ms)
+✔ the README names the same pin (3.0869ms)
+✔ only the delivered bundles declare the supported DSH range (4.8521ms)
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'later.txt', LF will be replaced by CRLF the next time Git touches it
+✔ without the corpus the gate reports repository-only scope and still checks the README (470.7864ms)
+✔ a stale citation in the README fails the repository-only scope (285.2084ms)
+✔ an explicitly requested corpus that is missing stays a hard error (204.059ms)
+✔ with the corpus present the gate reports full scope and the repository target source (433.7284ms)
+✔ full scope fails when the delta document stops naming the runtime version (568.8194ms)
+✔ full scope still fails on a stale citation inside the corpus (372.0907ms)
+✔ the workspace manifests are scanned in either scope (197.2094ms)
+✔ an unmarked retired-target citation in an active document fails the gate (235.5979ms)
+✔ the retired target may be cited where the line says it is historical (303.0661ms)
+✔ a checkout is the target source and its commit is the positive control (1406.0905ms)
+✔ a checkout whose HEAD the delta document does not name fails the positive control (2277.1774ms)
+✔ every package manifest declares a non-empty files allowlist without sources (35.5471ms)
+✔ every package stays private, except the single D18 web package (3.6666ms)
+✔ every shipped bundle patch is inside its own files allowlist and on disk (4.3907ms)
+✔ the controller keeps the private flag and the tarball allowlist it ships today (1.449ms)
+✔ root workspace commands use one lock and the self-contained runner (3.7119ms)
+✔ every root script that names pnpm reaches it through corepack, not a nested pnpm (6.9399ms)
+✔ every workflow step that names pnpm invokes the same canon (1.1132ms)
+✔ the check runner executes all seven steps in order and stops at a failed step (6898.4125ms)
+✔ packController returns an existing non-empty tarball on two consecutive runs (2702.0319ms)
+✔ a leftover same-named tarball in the package directory does not break a run (1435.4973ms)
+✔ the twelve existing packages stay private, and the UI package alone is publishable (9.6945ms)
+✔ the UI manifest declares the client half the platform scanner requires (0.8233ms)
+✔ the browser half survives the full build as a classic script (3.3873ms)
+✔ the bundle registers one factory on the page module system (14.7939ms)
+✔ the panel row is declared by the package that owns the half, by bare name (1.9412ms)
+ℹ tests 35
+ℹ suites 0
+ℹ pass 35
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7380.9594
+FINAL_TESTS_EXIT=0
+
+
+====================================================================================================
+## FINAL acceptance greps — no "единственная целевая"; old range on active surfaces only as dated record
+## source: .tmp/p05/final-greps.log
+====================================================================================================
+grep-единственная-целевая: (no matches)
+grep-stale-range-active: .work/plan-v0.3/README.md:19:**Статус:** план собран, прошёл независимую проверку и состязательный разбор; блокирующие дефекты исправлены владельцами файлов. **Актуализирован 2026-10-03 под DSH `0.2.0-rc.2`** (`02-PLATFORM-DELTA-0.2.0-rc.2.md`, `01-MASTER-PLAN.md` §1.4): переанкорены версии и якоря, peer-диапазон → `>=0.1.7-rc.2 <0.3.0-0`, добавлены дефекты **R-43…R-47**, вторым проходом — **R-48…R-53**; кампания прошла **независимое ревью** (`PASS WITH FINDINGS`: 7 находок закрыто с мутационным доказательством, F-6 уточнена по независимому замеру — `02-PLATFORM-DELTA` §7.2) и локальный гейт: typecheck 15/15, build, smoke, **1031/1031** тестов, `verify:profile: PASS`, гейт цитат `PASS`. **Второй проход 2026-10-03:** карта правок §6 закрыта — разделы «Дельта 0.2.0-rc.2» дописаны в `90-`…`93-`; пункты §8 (4–6) закрыты замерами; 13 утверждений §2.2 и 17 строк таблицы сдвигов §3 перепроверены независимыми агентами (workflow: 13 + 17); добиты носители «23 контрибьюций» и эталон доски **0.4.4**; реестр §16 дополнен **R-48…R-51**. **Исполнение:** этапы **0–4 приземлены** (этап 3 — 2026-09-27, вершина `33e6919`, 21 коммит поверх `d0c97bf`; этап 4 — `evidence/stage4-landing-gate.md`, 2026-09-28; слияние `a567cf8 Merge PR #1: land stages 0-4 execution pipeline`, 2026-10-02, далее PR #2–#4). Гейт этапа 4: typecheck 16 проектов, **1010/1010** тестов, `verify:profile: PASS`; тег `v0.1.0-m1`. **Текущий runtime status:** stages 0–4 приземлены, но автономная Runtime Composition ещё не замкнута; после PR #4 durable review source уже production-composed, scheduler остаётся unarmed до появления остальных authoritative sources и admission wiring. R-47/R-51/R-52/R-54 исправлены; активный runtime slice закрепляет уже существующий production-enforcement R-42 и закрывает конфликт ownership R-53. Открытые пункты реестра после этого slice: **R-26, R-50**; R-49 закрыт явной historical-boundary в `.work/analysis/README.md`, R-25 закрыт решением владельца 2026-10-03 (10 запусков карточек в сутки и пять стоп-условий — §17; **дневной потолок отменён тем же владельцем — R-60**); решения владельца по этапу 3: **D05** — значения подтверждены; **D04** — диапазон пересмотрен 2026-10-03. **Слайс «Runtime Composition», шаг 2 исполнен 2026-10-03** (`evidence/runtime-composition-instances-slice.md`): источник `instances`, полный производитель `ResourceState`, durable-привязка живой сессии к `AgentIdentity` (V1, `runtime_binding`, аллоцированная миграция `instance-binding`), новый код отказа `instance-unbound`; планировщик по-прежнему **не вооружён**, адмиссия не подключена (шаги 3–4). Независимое ревью — `evidence/runtime-composition-instances-review.md` (`PASS WITH FINDINGS`, 2 MINOR + 1 NIT, все закрыты, дельта — `FIXES VERIFIED`); гейт финальной ревизии — `1139/1139`. Открытым в реестре §16 остаётся **один пункт-долг — R-55**; R-56 (lock-free чтение в `storage`) и R-57 (два гейта пинили число аллоцированных миграций) закрыты.
+
+
+====================================================================================================
+## tracked-file diffstat (my scope) and plan-29 additive stats
+====================================================================================================
+ .work/plan-v0.3/README.md          |   6 +-
+ README.md                          |  13 ++-
+ pnpm-workspace.yaml                |  28 ++++---
+ scripts/check-plan-citations.mjs   |  91 ++++++++++++++++++---
+ tests/plan-citations-gate.test.mjs | 158 ++++++++++++++++++++++++++++++++-----
+ 5 files changed, 248 insertions(+), 48 deletions(-)
+plan29 lines after edits: 424 (before: 420; +4 = blank + '## 13. Ревизии (append-only)' + blank + R29-REV-1 bullet)
+plan29 marker occurrences on lines 3,5,17,40,42,43,291: 7 (one per annotated line)
+
+====================================================================================================
+## FINAL acceptance greps AFTER the plan-map annotation (old-range occurrences on active surfaces)
+## source: .tmp/p05/final-greps2.log
+====================================================================================================
+--- единственная-целевая (anywhere) ---
+(no matches)
+--- old-range root README/pnpm-workspace/manifests ---
+(no matches)
+--- old-range new delta doc ---
+(no matches)
+--- old-range plan-v0.3/README (active map) ---
+.work/plan-v0.3/README.md:19:**Статус:** план собран, прошёл независимую проверку и состязательный разбор; блокирующие дефекты исправлены владельцами файлов. **…
+    (line is annotated as historical: true)
+

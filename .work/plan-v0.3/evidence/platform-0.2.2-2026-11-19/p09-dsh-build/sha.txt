@@ -1,0 +1,43 @@
+# P-09 identity / build fingerprint — DSH checkout 0.2.2-rc.5
+# created 2026-11-19 ~23:03 +05:00 by teammate runtime-checkout (campaign 29, task-2)
+
+CHECKOUT_DIR=C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5
+CLONE_SOURCE=local working repo C:\Reposit\deepseek-harness\deepseek-harness (read-only `git clone --no-checkout`)
+CLONE_REMOTE_IN_TARGET=origin C:\Reposit\deepseek-harness\deepseek-harness (fetch)
+TAG_USED=analysis-dsh-v0.2.2-rc.5  (detached HEAD; local working repo has no `dsh-v0.2.2-rc.5` ref — only analysis-dsh-* tags)
+HEAD=9c2670d3bce5275e0d1610272958121af87787bb
+HEAD_SHORT=9c2670d3bc
+HEAD_SUBJECT=Merge pull request #8728 from deepseek-harness/worktree-release-dsh-0.2.2-rc.5
+WORKTREE_CLEAN=true   (git status --porcelain = empty before install and after build)
+REPO_VERSION=0.2.2-rc.5            (package.json)
+APP_BOOT_VERSION=0.2.2-rc.5       (packages/boot/app-boot/package.json)
+CLI_VERSION=0.2.2-rc.5            (apps/cli/package.json)
+PACKAGE_MANAGER_FIELD=pnpm@11.28.5 (package.json; lockfileVersion 9.0)
+
+NODE=C:\Users\Dmitry\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe (v24.22.1)
+PNPM_EXECUTABLE=C:\Reposit\deepseek-harness\dsh-0.2.1-rc.5\node_modules\.pnpm\pnpm@11.28.5\node_modules\pnpm\bin\pnpm.mjs
+PNPM_VERSION=11.28.5   (verified: `node <pnpm.mjs> --version` with CWD=target => 11.28.5)
+TEMP=TMP=C:\Users\Dmitry\AppData\Local\Temp
+NPM_EXECPATH=<same pnpm.mjs path> (set for install/build runs)
+
+INSTALL: pnpm install --frozen-lockfile -> exit 0, 126.1 s ("Done in 2m 5.6s using pnpm v11.28.5")
+BUILD:   pnpm run build (tsx scripts/build.ts) -> exit 0, 465.8 s wall; run-gates 10 passed / 0 failed / 0 skipped in 459.72 s; 371 client artifacts recorded
+BOOT:    node --import tsx/esm apps/cli/src/bin.ts --profile p09-clean (fresh profile from sdk-minimal template;
+         DSH_HOME=C:\Users\Dmitry\AppData\Local\Temp\dsh-022-p09-clean-home; stdin=NUL) -> exit 0, 9.4 s
+GATE:    (MyWork P-03 script @ HEAD e990018) node scripts/verify-dsh-build.mjs --dsh-checkout <dir> -> exit 0,
+         "DSH preflight: PASS (0.2.2-rc.5 @ 9c2670d3bc, 371 verified client artifacts)"
+
+# Build artifact canaries (SHA256)
+88718BD0DEE8057E959B2DBCF06A6B95267BB5277A252A1B8142906A689D2B2E  apps/web/dist/index.html
+56512B1B735C845AC39273D3DC4F8109548D06AE6B4C02ADA013B9820426F981  packages/api/job-controller/lib/client.js
+F04CD2104FE7B577B29BBCC7870634CB3FACE1176203CB24A03A8959C5ECD127  packages/typert/loader/lib/index.js
+041A2682ED77A7025CEB9BF659B80DB8B788C338CD1AA644F0BCC6BC122A4091  packages/settings/settings/lib/index.js
+
+# Build metadata
+.dsh-build/client-build-environment.json exists (254 bytes); 371 client artifacts recorded by build
+
+# Untouched-boundary facts
+SOURCE_WORKING_CHECKOUT: HEAD 639ed015397290b3745d163aafe02ffee4aa3f84, dirty entries 22 before clone and 22 after build (unchanged)
+STAGING_dsh-0.2.1-rc.5: HEAD b830ec950faba0a46dda564be3e2d854afed94f1, git status --porcelain empty (only its pnpm 11.28.5 binary was executed read-only)
+LIVE_PROFILE C:\Users\Dmitry\.dsh: not used — every DSH process in this slice ran with explicit isolated DSH_HOME under %TEMP%
+TARGET_CHECKOUT: no local commits created; detached HEAD; no push/fetch from GitHub

@@ -1,0 +1,23 @@
+DSH compatibility: PASS (0.2.2-rc.5 @ 9c2670d3bc; 22 real admission verdicts across controller/web)
+  controller@0.2.2-rc.5: accepted-tested
+  controller@0.2.0-rc.2: refused
+  controller@0.2.1-rc.4: refused
+  controller@0.2.1-rc.5: refused
+  controller@0.2.1: refused
+  controller@0.2.2-alpha.2: refused
+  controller@0.2.2-rc.1: refused
+  controller@0.3.0: refused
+  controller@0.2.2-rc.6: accepted-untested (policy, not evidence)
+  controller@0.2.3-rc.1: accepted-untested (policy, not evidence)
+  controller@0.2.3: accepted-untested (policy, not evidence)
+  web@0.2.2-rc.5: accepted-tested
+  web@0.2.0-rc.2: refused
+  web@0.2.1-rc.4: refused
+  web@0.2.1-rc.5: refused
+  web@0.2.1: refused
+  web@0.2.2-alpha.2: refused
+  web@0.2.2-rc.1: refused
+  web@0.3.0: refused
+  web@0.2.2-rc.6: accepted-untested (policy, not evidence)
+  web@0.2.3-rc.1: accepted-untested (policy, not evidence)
+  web@0.2.3: accepted-untested (policy, not evidence)

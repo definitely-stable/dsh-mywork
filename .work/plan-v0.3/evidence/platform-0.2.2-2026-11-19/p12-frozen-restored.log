@@ -1,0 +1,4 @@
+Scope: all 16 workspace projects
+✓ Lockfile passes supply-chain policies (verified 7m ago)
+Lockfile is up to date, resolution step is skipped
+Done in 41ms using pnpm v12.4.2

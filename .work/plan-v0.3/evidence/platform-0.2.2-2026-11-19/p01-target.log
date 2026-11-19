@@ -1,0 +1,73 @@
+✔ P-01 target constants are one coherent statement (2.1539ms)
+✖ P-01 both delivered bundles declare the supported range (D-02) (1.9221ms)
+✖ P-01 CI installs the exact target CLI and carries no stale DSH pin (P-04) (0.7353ms)
+✖ P-01 README names the target and the range, not the retired single-version claim (P-06) (1.1971ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 1
+ℹ fail 3
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 135.0243
+
+✖ failing tests:
+
+test at tests\dsh-target.test.mjs:56:1
+✖ P-01 both delivered bundles declare the supported range (D-02) (1.9221ms)
+  AssertionError [ERR_ASSERTION]: controller: engines.dsh
+  + actual - expected
+  
+  + '0.2.1-rc.5'
+  - '^0.2.2-rc.5'
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/dsh-target.test.mjs:59:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: '0.2.1-rc.5',
+    expected: '^0.2.2-rc.5',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\dsh-target.test.mjs:67:1
+✖ P-01 CI installs the exact target CLI and carries no stale DSH pin (P-04) (0.7353ms)
+  AssertionError [ERR_ASSERTION]: CI must install @deepseek-ai/dsh@0.2.2-rc.5
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/dsh-target.test.mjs:69:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\dsh-target.test.mjs:77:1
+✖ P-01 README names the target and the range, not the retired single-version claim (P-06) (1.1971ms)
+  AssertionError [ERR_ASSERTION]: README must name 0.2.2-rc.5
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/dsh-target.test.mjs:79:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }

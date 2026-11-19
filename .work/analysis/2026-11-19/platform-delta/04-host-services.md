@@ -1,0 +1,40 @@
+# 04 — Host-сервисы, которые MyWork потребляет через ctx
+
+MyWork читает платформенные сервисы **структурно** (`ctx.get(...)`, собственные interface-зеркала), без импорта пакетов DSH — [C] (`packages/controller/src/dsh-session.ts:1-40` doc-block). Поэтому «контракт» для него = фактические сигнатуры/формы сервисов, а не published types. Уровни: [C]/[R]/[G]/[P].
+
+## Карта фактического потребления (базис)
+
+| Сервис / seam | Как получает | Где используется в MyWork | Анкор |
+|---|---|---|---|
+| `sessionController` (`create`,`inspect`,`resolveAgent`,`list`,`follow`,`prompt`,`cancel`,`selectModel`) | `ctx.get('sessionController')` | адаптеры сессий и attempt-run | `dsh-session.ts:1215`, вызовы `:695,730,732,738,742,771,807,845,886,912,936,974,1019,1053,1085` |
+| `agents.get(sessionId)` | `ctx.get('agents')` | пин permission-политики | `dsh-session.ts:1228,1128` |
+| `commands.execute(agent, '/permission <policy>', [], signal)` | `ctx.get('commands')` | пин permission | `dsh-session.ts:1229,1150+` |
+| `tokenMeter.measure(session, header?)` | `ctx.get('tokenMeter')` | §30-бюджет попытки | `index.ts:1397,1483,1637`; `budget-meter.ts:1-35` |
+| `llm.listProviders/listModels/resolveModelInfo` | `ctx.get('llm')` | model catalog | `model-catalog.ts:150,132` |
+| `webServer.register({kind,path,handler})` + `connection.requestRejection(req)` | `ctx.inject(['webServer','connection'])` | HTTP/SSE доски, decisions, evidence | `index.ts:1567-1585`; `web-routes.ts:118,124-128,383` |
+| `productTelemetry` | `ctx.get` | телеметрия | `telemetry.ts:7,369` |
+| платформенные `subagents`/`agentTeams`/`schedule`/`sessionProjections`/`typert`/`hooks` | **не потребляются** | — | [C] grep: нет `ctx.get('subagents'|'schedule'|'sessionProjections'|'typert')`; свои `scheduler`, `team-*`, `storage` — `packages/{scheduler,storage,...}` |
+
+## Изменения 0.2.1-rc.5 → 0.2.2-rc.5 по этим seam'ам
+
+| Изменение | Что это значит для MyWork | Severity | Анкор |
+|---|---|---|---|
+| `packages/api/session-controller`: 88 файлов, **+6124/−2334**; src — 27 файлов +1988/−1126 (новые `state/controller.ts`, `history/controller.ts`, `history/listener.ts`, `web/controller.ts`, `continuation.ts`; `history.ts` урезан) | Методы, которые дергает MyWork, не удалены и не переименованы по доступным гайдам, но **объём изменения велик**; точные сигнатуры/формы ответов в этом проходе построчно не сверены [G]. Обязательно: typecheck MyWork против 0.2.2-rc.5 + smoke adopt/inspect/follow/list/selectModel/prompt/cancel | CHANGES-SEMANTICS (`[R]`, требует проверки) | `git diff --stat v21..v22 -- packages/api/session-controller`; `v22:packages/api/session-controller/src/index.ts:1-…` |
+| `Session.append` получил array-overload (`append([['turn/start',…]])`) | MyWork не подменяет `Session.append` [C: grep] | NONE | `docs/upgrade-guide/v0.2.2-rc.1/session-append-overloads/guide.md:10-16` |
+| Кадры проекций `{key,value}`→`{changes[]}`; `session.list` summary больше не несёт `contextPressure`/`contextBreakdown`; `cachedSnapshot` deprecated | MyWork читает из `controller.list` только `sessionId` (`dsh-session.ts:806-809`) и не потребляет проекции/стримы [C] | NONE | `docs/upgrade-guide/v0.2.2-alpha.2/projection-event-frames/guide.md:12-20`; `projection-snapshot-scope/guide.md:12-18` |
+| `tokenMeter`: пакет `packages/llm/token-meter` +502/−181 (20 файлов), но **`src/types.ts` не менялся** (diff пуст) | `measure()`-форма, которую MyWork зеркалит структурно, стабильна; пересборка не требуется | NONE `[C]` | `git diff --stat v21..v22 -- packages/llm/token-meter`; `budget-meter.ts:15-18` ссылается на `token-meter/src/types.ts:22-35` |
+| `llm`: пакет +504/−90; `types.ts` +41 (`LlmError` builtin codes, request purposes, image count) | MyWork использует только catalog-методы `listProviders/listModels/resolveModelInfo` [C]; `LlmError` не конструирует [C: grep]. Риск низкий; проверить typecheck | NONE `[R]` | `docs/upgrade-guide/v0.2.2-alpha.2/llm-error-builtin-codes`; `llm-request-purpose-declarations` |
+| `webServer`/`connection`: форма `{kind,path,handler}` сохранена; добавлен `WebResourceRoute {kind,path,resource(request,peer?)}` (GET/HEAD); `connection.requestRejection(request): 401|403|undefined` — сигнатура одинакова в обоих тегах | Маршруты MyWork (`kind:'exact'`+`handler`, SSE держит `res`) продолжают работать; `resource` — OPPORTUNITY для snapshot/evidence; фенс не менялся | NONE / OPPORTUNITY `[C]` | `v22:packages/host/webserver/src/index.ts:52,68,675`; `v22:packages/client/connection/src/rpc.ts:233` (и `v21` там же) |
+| `schedule`: пакет переписан (68 файлов, **+7247/−4955**), тулы `schedule_create/list/view/edit`, service `view/list/edit`, Host-wide, typed timing, subagent получает `subagent_session` | MyWork не потребляет платформенный schedule [C]; его `packages/scheduler` — собственный детерминированный планировщик. [R] только если пресеты/инструкции MyWork зовут модель использовать старые `schedule_update/delete` | NONE (проверить пресеты) | `docs/upgrade-guide/v0.2.2-alpha.2/schedule-agent-tools/guide.md:10-24`; `schedule-remote-host-tasks/guide.md` |
+| `subagent`: 190 файлов **+6046/−3486** (рефакторинг names/runtime); гайды: names (`send_message({agent})`, `list_agents {name,status,description}`, Team task `owner`, catalog v3), interrupt-default (`interrupt:false` в shipped presets), explicit-reasoning (`reasoning_effort` требует provider+model) | MyWork не вызывает платформенные subagent-тулы (`agent_id` в MyWork — собственная SQLite-схема [C]); но (1) модель в сессиях MyWork может использовать эти тулы — имена аргументов изменились, (2) persisted catalogs v3 нечитаемы старыми релизами — учитывать в rollback, (3) `reasoning_effort` в MyWork-контрактах — только данные | CHANGES-SEMANTICS `[R]` | `docs/upgrade-guide/v0.2.2-alpha.3/subagent-names/guide.md:10-34`; `subagent-interrupt-default/guide.md`; `subagent-explicit-reasoning/guide.md` |
+| `packages/team`: **новый** пакет `agent-team` + `tool-agent-team` (в `v21` отсутствует) — `ctx.agentTeams`, `team_task_*` с `blockedBy`/`writeScopes`/CAS | MyWork имеет собственные `team-declarations/team-state` [C]; платформенная Team-доска живёт в дереве сессий и не переживает их — дублировать не нужно, но пересечение терминологии/промптов учесть | OPPORTUNITY | `v22:packages/team/agent-team/src/index.ts`; `v22:packages/team/agent-team/src/types.ts:177-185` |
+| `goal` (+456/−149), `plan` (+318/−159), `todo` (+70/−16), `workflow` (+152/−47) | Небольшие аддитивные изменения; MyWork не потребляет эти сервисы [C]. Adopt/cut — см. 07 | NONE/OPPORTUNITY | `git diff --shortstat v21..v22 -- packages/{goal,plan,todo,workflow}` |
+| `deliverables` (+836/−52), `session-query` (+3174/−433), `storage` (+1436/−191), `typert` (+312/−109), `extensions` (+4194/−992) | MyWork имеет свои storage/evidence/deliverables-контуры; платформенные изменения **не разобраны построчно** [G]. Если план v0.4 решает adopt typert/session-query — обязательный отдельный slice | OPPORTUNITY/[G] | `git diff --shortstat v21..v22 -- packages/{deliverables,session-query,storage,typert,extensions}` |
+| Платформенный `productTelemetry` | MyWork использует структурно; изменений не найдено в этом проходе [G] | NONE/[G] | `telemetry.ts:369` |
+
+## Выводы и обязательные проверки
+
+1. [P] Все ключевые seam'ы существуют и сохраняют имена; критический риск — **формы ответов sessionController** (крупный рефакторинг) и `agents`/`commands` (пакет `commands.ts` урезан на 273 строки внутри session-controller — вероятен переезд реализации). Проверять не чтением, а typecheck + smoke на живом 0.2.2-rc.5.
+2. [P] Минимальный smoke: `inspect` непустой сессии; `resolveAgent`; `list` → `items[].sessionId`; `follow` открывает snapshot; `prompt`+`cancel`; `selectModel`; `agents.get`; `commands.execute('/permission')`; `tokenMeter.measure`.
+3. [R] Не полагаться на tool-имена платформы в промптах: `schedule_*`, `send_message({agent})`, `list_agents` формат, `interrupt_agent` — всё изменилось в 0.2.2.
+4. [G] Полные diff'ы `deliverables/session-query/storage/typert/extensions` не разобраны — передать в W2 при выборе adopt (07).

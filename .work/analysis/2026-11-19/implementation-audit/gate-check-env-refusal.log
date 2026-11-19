@@ -1,0 +1,21 @@
+GATE START 2026-11-19T02:13:07.1437585+05:00 TEMP=C:\Users\Dmitry\AppData\Local\Temp pnpm=H:\.pnpm-store\v11\links\@\pnpm\12.4.2\f6c04c51569ad17329595648978a95bb61c85b87174d5701d9eef91259f69e26\node_modules\pnpm\bin\pnpm.mjs
+$ node scripts/with-build-lock.mjs workspace node scripts/workspace.mjs check
+workspace: check; logs: H:\Repo\DSH-MyWork\.tmp\checks\23524
+workspace: runtime
+{
+  "node": "26.13.0",
+  "pinnedNode": "24.22.1",
+  "pinned": false,
+  "processSqlite": "3.54.0",
+  "sqliteVersion": "3.54.0",
+  "sqliteSourceId": "2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcd5e3",
+  "sqliteWalResetSafe": true,
+  "accepted": false,
+  "reasons": [
+    "Node 26.13.0 is not on the supported production line (Node 24, pinned 24.22.1)"
+  ]
+}
+check-runtime: REFUSED: Node 26.13.0 is not on the supported production line (Node 24, pinned 24.22.1)
+[ELIFECYCLE] Command failed with exit code 1.
+
+===== GATE_EXIT=1 2026-11-19T02:13:07.6967144+05:00 =====

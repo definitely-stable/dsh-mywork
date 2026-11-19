@@ -1,0 +1,21 @@
+Cloning into 'C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5'...
+done.
+CLONE_EXIT=0 DURATION_S=0.4
+Note: switching to 'analysis-dsh-v0.2.2-rc.5'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+HEAD is now at 9c2670d3bc Merge pull request #8728 from deepseek-harness/worktree-release-dsh-0.2.2-rc.5

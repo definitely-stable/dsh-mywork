@@ -1,0 +1,28 @@
+{
+  "refused": {
+    "node": "22.19.0",
+    "pinnedNode": "24.22.1",
+    "pinned": false,
+    "processSqlite": null,
+    "sqliteVersion": "3.50.4",
+    "sqliteSourceId": null,
+    "sqliteWalResetSafe": false,
+    "accepted": false,
+    "reasons": [
+      "Node 22.19.0 is not on the supported production line (Node 24, pinned 24.22.1)",
+      "SQLite 3.50.4 predates the WAL-reset fix (3.51.3, or backports 3.50.7 / 3.44.6; https://sqlite.org/wal.html#walreset)"
+    ]
+  },
+  "accepted": {
+    "node": "24.22.1",
+    "pinnedNode": "24.22.1",
+    "pinned": true,
+    "processSqlite": null,
+    "sqliteVersion": "3.51.3",
+    "sqliteSourceId": null,
+    "sqliteWalResetSafe": true,
+    "accepted": true,
+    "reasons": []
+  }
+}
+PROBE PASS: policy refuses Node 22.19.0 / SQLite 3.50.4 and accepts pinned Node 24.22.1 / SQLite 3.51.3
