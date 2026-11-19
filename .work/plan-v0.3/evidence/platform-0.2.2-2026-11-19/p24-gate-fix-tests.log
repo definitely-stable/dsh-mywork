@@ -1,0 +1,34 @@
+✔ a queued prompt stays running while the roster still reports idle (2.092ms)
+✔ idle status without an observable inbox refuses instead of completing the attempt (1.2578ms)
+✔ the §39 agent-runtime suite covers create, resume, stop, status, late event, cancellation, and restart (3.1416ms)
+✔ a runtime that breaks the port contract fails the checks that cover it (0.7318ms)
+✔ the fake withholds a redelivered position and a late one, and never moves the cursor back (0.4588ms)
+✔ a page deduplicates and orders positions the caller has not seen yet (0.1984ms)
+✔ start creates a real scoped DSH session and reports the route the deployment resolved (0.9567ms)
+✔ a run without a scope pins nothing and invents no defaults (0.3195ms)
+✔ a permission policy the deployment will not install fails the run before the prompt (0.6542ms)
+✔ resume after a process restart re-asserts the scope on the same real session (0.9372ms)
+✔ stop cancels the turn, is idempotent, and never disposes the session (0.3773ms)
+✔ a session the platform does not know is an invalid reference, not an outage (1.0386ms)
+✔ stop surfaces a real cancellation outage instead of reading it as "already stopped" (0.4003ms)
+✔ a duplicate and a late delivery are absorbed by the cursor the port reports (0.9425ms)
+✔ the scoped permission and route are durable evidence in the session log (0.6298ms)
+✔ reading the log releases the opened stream instead of holding the subscription (0.4479ms)
+✔ a call the caller already cancelled never reaches the platform (0.2742ms)
+dsh-mywork: host preflight REFUSED (runtime-refusal:session-service-missing)
+✔ the controller registers both DSH ports and unload removes them (113.9825ms)
+dsh-mywork: host preflight REFUSED (missing-required-service:sessionController,agents,commands,webServer,connection)
+dsh-mywork: host preflight REFUSED (missing-required-service:agents,commands,webServer,connection)
+✔ a profile without the DSH session controller mounts the controller and registers no session port (146.9876ms)
+dsh-mywork: host preflight REFUSED (missing-required-service:agents,commands,webServer,connection)
+✔ a controller missing inspect cannot advertise restart support (95.8523ms)
+dsh-mywork: host preflight REFUSED (missing-required-service:agents,commands,webServer,connection)
+✔ a controller missing resolveAgent cannot advertise restart support (70.7563ms)
+ℹ tests 21
+ℹ suites 0
+ℹ pass 21
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 563.7224

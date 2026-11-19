@@ -732,6 +732,13 @@ test('the controller registers both DSH ports and unload removes them', async ()
       context.provide(controller.DSH_SESSION_SERVICE, dsh.api.controller)
       context.provide(controller.DSH_AGENTS_SERVICE, dsh.api.agents)
       context.provide(controller.DSH_COMMANDS_SERVICE, dsh.api.commands)
+      // F-17-1: the controller mounts its runtime through
+      // `ctx.inject(HOST_REQUIRED_SERVICES)` (sessionController, agents, commands,
+      // webServer, connection), exactly as the real 0.2.2 host provides them after
+      // `appReady`. A fake host must therefore provide the whole required set,
+      // honestly minimal but functional, or the deferred inject never fires.
+      context.provide('webServer', { register: () => () => {} })
+      context.provide('connection', { requestRejection: () => undefined })
     },
   })
   const fiber = ctx.plugin(controller, { diagnostics: false })
