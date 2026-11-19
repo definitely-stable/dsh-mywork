@@ -1,0 +1,12 @@
+root-html => {"status":200,"ct":"text/html; charset=utf-8","body":"<!doctype html> <html lang=\"en\">   <head><base href=\"./\"><style>:root{color-scheme:light}body{background-color:#fff;--dsh-boot-bg:#fff}</style><script>globalThi"}
+snapshot => {"status":200,"ct":"application/json; charset=utf-8","body":"{\"ok\":true,\"value\":{\"viewId\":\"default\",\"boardRevision\":1,\"cursor\":\"mwo2c7m5cf24dace.1\",\"panelState\":\"unavailable\",\"zones\":[],\"generatedAt\":1795123855931}}"}
+events-sse => {"status":200,"ct":"text/event-stream; charset=utf-8","body":"retry: 5000  id: mwo2c7m5cf24dace.1 data: {\"boardRevision\":1,\"cursor\":\"mwo2c7m5cf24dace.1\",\"panelState\":\"unavailable\"}  "}
+evidence-sentinel => {"status":404,"ct":"application/json; charset=utf-8","body":"{\"ok\":false,\"error\":{\"code\":\"not-found\",\"message\":\"no such evidence\"}}"}
+decisions-pending => {"status":200,"ct":"application/json; charset=utf-8","body":"{\"ok\":true,\"value\":{\"decisions\":[],\"controllerEpoch\":4},\"meta\":{\"operationId\":\"human-decisions:pending\",\"correlationId\":\"human-decisions-http\"}}"}
+delivery => {"status":200,"ct":"application/json; charset=utf-8","body":"{\"ok\":true,\"value\":null}"}
+attention-resolve-GET => {"status":405,"ct":"application/json; charset=utf-8","allow":"POST","body":"{\"ok\":false,\"error\":{\"code\":\"method-not-allowed\",\"message\":\"this route does not answer that method\"}}"}
+control-nonexistent => {"status":404,"ct":"text/plain;charset=UTF-8","body":"not found"}
+unauth-snapshot => {"status":401,"ct":"application/json; charset=utf-8","body":"{\"ok\":false,\"error\":{\"code\":\"unauthorized\",\"message\":\"the request is not authenticated\"}}"}
+foreign-host => {"status":403,"ct":"application/json; charset=utf-8","body":"{\"ok\":false,\"error\":{\"code\":\"forbidden\",\"message\":\"the request is not allowed\"}}"}
+foreign-origin => {"status":403,"ct":"application/json; charset=utf-8","body":"{\"ok\":false,\"error\":{\"code\":\"forbidden\",\"message\":\"the request is not allowed\"}}"}
+oversized-moves => {"status":413,"ct":"application/json; charset=utf-8","body":"{\"ok\":false,\"error\":{\"code\":\"payload-too-large\",\"message\":\"the body exceeds the request size limit\"}}"}

@@ -1,0 +1,39 @@
+p19-probe: base=http://192.168.31.246:3080 mode=acceptance token=present (redacted) cookie=present (redacted)
+
+| check | category | req | status | classification |
+|---|---|---|---|---|
+| control-/api/nonexistent | discriminator | optional | INFO | generic-not-found |
+| /api/mywork/v1/board/snapshot | http | mandatory | PASS | mywork-envelope |
+| /api/mywork/v1/board/snapshot (HEAD) | http | mandatory | PASS | head-200 |
+| /api/mywork/v1/board/evidence?workspaceId=probe-workspace&taskId=probe-task&artifactId=probe-artifact | http | mandatory | PASS | mywork-refusal |
+| /api/mywork/v1/board/moves (HEAD) | http | mandatory | PASS | head-405 |
+| /api/mywork/v1/decisions/pending?workspaceId=probe-workspace | http | optional | PASS | mounted-200 |
+| /api/mywork/v1/decisions/delivery?workspaceId=probe-workspace&decisionId=probe-decision | http | optional | PASS | mounted-200 |
+| /api/mywork/v1/board/attention/resolve (HEAD) | http | optional | PASS | head-405 |
+| GET / (page) | page | optional | PASS | html |
+| foreign-host | fence | mandatory | PASS | mywork-refusal |
+| foreign-origin | fence | mandatory | PASS | mywork-refusal |
+| missing-auth | fence | mandatory | PASS | mywork-refusal |
+| moves-405 | writeroute | mandatory | PASS | status-405 |
+| body-limit-413 | writeroute | mandatory | PASS | mywork-refusal |
+| sse-stream | stream | mandatory | PASS | event-stream |
+| lan-bind | listener | mandatory | PASS | explicit-bind |
+
+  control-/api/nonexistent: HTTP 404
+  /api/mywork/v1/board/snapshot: GET snapshot: HTTP 200
+  /api/mywork/v1/board/snapshot (HEAD): HEAD snapshot: HTTP 200
+  /api/mywork/v1/board/evidence?workspaceId=probe-workspace&taskId=probe-task&artifactId=probe-artifact: GET evidence (sentinel ids): HTTP 404
+  /api/mywork/v1/board/moves (HEAD): HEAD moves: HTTP 405
+  /api/mywork/v1/decisions/pending?workspaceId=probe-workspace: GET decisions pending (if composed): HTTP 200 (optional route mounted)
+  /api/mywork/v1/decisions/delivery?workspaceId=probe-workspace&decisionId=probe-decision: GET delivery (if composed): HTTP 200 (optional route mounted)
+  /api/mywork/v1/board/attention/resolve (HEAD): HEAD attention resolve (if composed): HTTP 405
+  GET / (page): HTTP 200, text/html; charset=utf-8, 43054 bytes
+  foreign-host: foreign Host refused with 403
+  foreign-origin: foreign Origin refused with 403
+  missing-auth: unauthenticated snapshot refused with 401
+  moves-405: GET moves → 405, allow: POST (mywork-refusal)
+  body-limit-413: oversized body → 413 payload-too-large
+  sse-stream: content-type ok, retry=true, data=true, heartbeat=not waited for
+  lan-bind: listener binds 192.168.31.246,0.0.0.0 (wildcard listener on the same port is the old live GUI, not staging)
+
+p19-probe: PASS (0 mandatory failures)

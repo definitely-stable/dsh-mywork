@@ -1,0 +1,137 @@
+{
+  "probe": "p19-staging acceptance harness (prep)",
+  "base": "http://192.168.31.246:3080",
+  "mode": "acceptance",
+  "tokenUsed": true,
+  "cookiePresent": false,
+  "checks": [
+    {
+      "id": "control-/api/nonexistent",
+      "category": "discriminator",
+      "mandatory": false,
+      "status": "INFO",
+      "classification": "generic-unauthorized",
+      "detail": "HTTP 401"
+    },
+    {
+      "id": "/api/mywork/v1/board/snapshot",
+      "category": "http",
+      "mandatory": true,
+      "status": "FAIL",
+      "classification": "mywork-refusal",
+      "detail": "GET snapshot: HTTP 401"
+    },
+    {
+      "id": "/api/mywork/v1/board/snapshot (HEAD)",
+      "category": "http",
+      "mandatory": true,
+      "status": "FAIL",
+      "classification": "other",
+      "detail": "HEAD snapshot: HTTP 401"
+    },
+    {
+      "id": "/api/mywork/v1/board/evidence?workspaceId=probe-workspace&taskId=probe-task&artifactId=probe-artifact",
+      "category": "http",
+      "mandatory": true,
+      "status": "PASS",
+      "classification": "mywork-refusal",
+      "detail": "GET evidence (sentinel ids): HTTP 401"
+    },
+    {
+      "id": "/api/mywork/v1/board/moves (HEAD)",
+      "category": "http",
+      "mandatory": true,
+      "status": "FAIL",
+      "classification": "other",
+      "detail": "HEAD moves → 405 envelope: HTTP 405"
+    },
+    {
+      "id": "/api/mywork/v1/decisions/pending?workspaceId=probe-workspace",
+      "category": "http",
+      "mandatory": false,
+      "status": "PASS",
+      "classification": "mywork-refusal",
+      "detail": "GET decisions pending (if composed): HTTP 401"
+    },
+    {
+      "id": "/api/mywork/v1/decisions/delivery?workspaceId=probe-workspace&decisionId=probe-decision",
+      "category": "http",
+      "mandatory": false,
+      "status": "PASS",
+      "classification": "mywork-refusal",
+      "detail": "GET delivery (if composed): HTTP 401"
+    },
+    {
+      "id": "/api/mywork/v1/board/attention/resolve (HEAD)",
+      "category": "http",
+      "mandatory": false,
+      "status": "SKIPPED",
+      "classification": "other",
+      "detail": "HEAD attention resolve (if composed): HTTP 405 (route may be unmounted)"
+    },
+    {
+      "id": "foreign-host",
+      "category": "fence",
+      "mandatory": true,
+      "status": "PASS",
+      "classification": "mywork-refusal",
+      "detail": "foreign Host refused with 403"
+    },
+    {
+      "id": "foreign-origin",
+      "category": "fence",
+      "mandatory": true,
+      "status": "PASS",
+      "classification": "mywork-refusal",
+      "detail": "foreign Origin refused with 403"
+    },
+    {
+      "id": "missing-auth",
+      "category": "fence",
+      "mandatory": true,
+      "status": "PASS",
+      "classification": "mywork-refusal",
+      "detail": "unauthenticated snapshot refused with 401"
+    },
+    {
+      "id": "moves-405",
+      "category": "writeroute",
+      "mandatory": true,
+      "status": "PASS",
+      "classification": "mywork-refusal",
+      "detail": "GET moves → 405 JSON, allow: POST"
+    },
+    {
+      "id": "body-limit-413",
+      "category": "writeroute",
+      "mandatory": true,
+      "status": "FAIL",
+      "classification": "mywork-refusal",
+      "detail": "oversized body answered 401/mywork-refusal"
+    },
+    {
+      "id": "sse-stream",
+      "category": "stream",
+      "mandatory": true,
+      "status": "FAIL",
+      "classification": "event-stream",
+      "detail": "headers=false retry=false heartbeat=false"
+    },
+    {
+      "id": "lan-bind",
+      "category": "listener",
+      "mandatory": true,
+      "status": "PASS",
+      "classification": "explicit-bind",
+      "detail": "listener binds 192.168.31.246,0.0.0.0"
+    }
+  ],
+  "mandatoryFailures": [
+    "/api/mywork/v1/board/snapshot",
+    "/api/mywork/v1/board/snapshot (HEAD)",
+    "/api/mywork/v1/board/moves (HEAD)",
+    "body-limit-413",
+    "sse-stream"
+  ],
+  "verdict": "FAIL"
+}
