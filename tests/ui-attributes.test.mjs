@@ -37,6 +37,8 @@ const PANEL_ID = 'mywork'
  */
 const EXPECTED_ATTRIBUTES = [
   'data-mw-all',
+  // P-28 apply-guard: the move sheet marks itself in flight.
+  'data-mw-apply',
   'data-mw-attention',
   // Resolve attention (T08-F2): the capability's actions, the evidence still
   // missing, the inferred-trigger hint, the confirmation sheet, its answer, the
@@ -55,6 +57,8 @@ const EXPECTED_ATTRIBUTES = [
   // T10: the live-session marker on a card.
   'data-mw-card-session',
   'data-mw-closing',
+  // P-28 connection state: the panel root names the link/terminal state.
+  'data-mw-connection',
   'data-mw-decision',
   'data-mw-decision-answer',
   // Moves (B-34/B-35): the dragged card, a target's verdict, the sheet, the
@@ -72,6 +76,8 @@ const EXPECTED_ATTRIBUTES = [
   'data-mw-evidence-load',
   'data-mw-evidence-refused',
   'data-mw-evidence-unavailable',
+  // P-28: the panel root names the boot fail state for tests/automation.
+  'data-mw-fail-state',
   'data-mw-focus',
   'data-mw-focused',
   'data-mw-inspector',
@@ -86,6 +92,10 @@ const EXPECTED_ATTRIBUTES = [
   'data-mw-pending',
   // T10: the per-family provenance of a card's facts.
   'data-mw-provenance',
+  // P-28 reconnect hint: the non-blocking banner carries the attempt count and
+  // the clock reading of the last try.
+  'data-mw-reconnect-at',
+  'data-mw-reconnect-attempts',
   'data-mw-refusal',
   // T10: the guarded session chip: the link, the Host membership state, whether
   // it is live, why, and the disabled reason.

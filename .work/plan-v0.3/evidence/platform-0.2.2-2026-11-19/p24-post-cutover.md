@@ -38,8 +38,14 @@ controller вообще не был смонтирован. Включение t
 ## 3. P-24 full canonical gate (post-cutover tree)
 
 `p24-gate.log` (proven form L-03; pinned Node 24.22.1 + shell-free pnpm shim + explicit pnpm 12.4.2 + TEMP вне репо).
-**Заполняется после завершения:** GATE_EXIT, totals (ожидается ≥2707, 0 fail/skip), step verdicts. Head:
-`224847c` + M4-коммиты (срез гейта фиксируется в логе).
+**Фактический результат: GATE_EXIT=1**, `2727 tests / 2719 pass / 0 cancelled / 0 skipped / 8 fail`, 1379.5 s.
+**Но прогон невалиден как tree-гейт:** он стартовал на HEAD `224847c` в 03:56:49 и выполнялся, пока M4-срезы
+(P-25/P-27 controller, P-28 web, P-26/P-33 docs) правили исходники и пересобирали `lib/` — build-шаг собрал один
+срез, tests-шаг увидел другой (mixed-tree). Все 8 падений — этого класса; на frozen HEAD `0869ffb` после свежей
+сборки остались **2 реальных падения** (вне P-24): `tests/runtime.test.mjs` (fake services не покрывают
+deferred host-ready mount после F-17-1) и `tests/ui-attributes.test.mjs` (allowlist без нового `data-mw-apply` из
+P-28) — оба назначены как task-49/task-50 и чинятся; финальный **P-34 gate на frozen tree** будет авторитетным.
+P-24 по смыслу (runtime-cutover accept) закрыт фактами §1–2; tree-гейт пере-выполняется в P-34.
 
 ## 4. Smoke/функциональные границы
 

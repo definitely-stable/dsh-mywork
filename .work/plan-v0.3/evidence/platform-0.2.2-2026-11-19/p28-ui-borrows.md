@@ -95,3 +95,15 @@ built artifacts regenerated under the build lock (`packages/web/lib/*`, untracke
 
 **Status:** `READY_FOR_REVIEW` — P-28 Tier-2 UI borrows landed, focused suites + typecheck green, both negative
 controls red-on-mutation and SHA-restored.
+## 6. Post-gate fix (task-50): ui-attributes allowlist (2026-11-20)
+
+P-24 gate on frozen HEAD `0869ffb` found one small regression from this slice: `tests/ui-attributes.test.mjs` was not in the P-28 focused set, so its exact `EXPECTED_ATTRIBUTES` allowlist missed the new anchors. Fixed in the test only (no product code): added, with P-28 comments and in sorted order, `data-mw-apply` (apply-guard), `data-mw-connection` (root connection state), `data-mw-reconnect-at` / `data-mw-reconnect-attempts` (reconnect banner), `data-mw-fail-state` (root fail-state mirror); all anchors remain `data-mw-*` and the test keeps its teeth.
+
+| Command | Exit | Observation |
+|---|---|---|
+| `node --test tests/ui-attributes.test.mjs` | **0** | 2/2 pass; expected set == scanned set (58 anchors, all `data-mw-*`) |
+| mutation: delete `data-mw-apply` from the allowlist → same command | **1** (red) | exact-set assertion fails, as intended; file SHA restored (`match=True`) |
+| `node --test tests/ui-attributes.test.mjs tests/web-p28-ui.test.mjs tests/web-fail-state.test.mjs tests/web-board.test.mjs` | **0** | 49/49 pass (ui-attributes + adjacent P-28/fail-state/board suites) |
+
+Final `tests/ui-attributes.test.mjs` SHA-256: `27E42B5CBAAF417E7806A55366113ECFF977DB91E9F5A4577E4E54DB8CD4CCC0`.
+Lesson recorded: the P-28 focused set now includes `ui-attributes` (the namespace gate) alongside the web suites.
