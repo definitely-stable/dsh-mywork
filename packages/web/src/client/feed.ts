@@ -64,6 +64,16 @@ export interface FeedState {
   readonly link: FeedLink
   /** HTTP status of the last failed read, when it failed with one. */
   readonly failureStatus?: number
+  /** Recovery attempts made since the link left `live` (P-28: visible reconnect hint). */
+  readonly reconnectAttempts: number
+  /** Clock reading of the most recent recovery attempt, when there was one. */
+  readonly lastAttemptAt?: EpochMs
+  /**
+   * True when the last read failed with a permanent HTTP status (4xx): the
+   * reader will not recover by retrying, so the panel names a terminal error and
+   * no recovery attempt is scheduled.
+   */
+  readonly terminal?: boolean
   /** Clock reading the ages are computed against. */
   readonly now: EpochMs
 }
@@ -169,7 +179,7 @@ export function frameOf(data: string): BoardEventFrame | undefined {
  * @param env - browser facilities.
  */
 export function createBoardFeed(env: FeedEnvironment): BoardFeed {
-  let state: FeedState = Object.freeze({ link: 'connecting', now: env.now() })
+  let state: FeedState = Object.freeze({ link: 'connecting', reconnectAttempts: 0, now: env.now() })
   const listeners = new Set<() => void>()
   let inflight: Promise<void> | undefined
   let again = false
@@ -201,6 +211,8 @@ export function createBoardFeed(env: FeedEnvironment): BoardFeed {
     retry = env.setTimeout(() => {
       retry = undefined
       if (!running) return
+      const now = env.now()
+      publish({ reconnectAttempts: state.reconnectAttempts + 1, lastAttemptAt: now, now })
       if (stream === undefined || stream.readyState === STREAM_CLOSED) {
         stream?.close()
         openStream()
@@ -229,14 +241,32 @@ export function createBoardFeed(env: FeedEnvironment): BoardFeed {
       const response = await env.fetch(SNAPSHOT_URL, { cache: 'no-store', signal: abort.signal })
       const snapshot = response.ok ? snapshotOf(await response.json()) : undefined
       if (snapshot === undefined) {
-        publish({ link: state.snapshot === undefined ? 'offline' : state.link, failureStatus: response.status, now: env.now() })
-        scheduleRetry()
+        const permanent = response.status >= 400 && response.status < 500
+        publish({
+          link: state.snapshot === undefined ? 'offline' : state.link,
+          failureStatus: response.status,
+          terminal: permanent ? true : undefined,
+          now: env.now(),
+        })
+        if (!permanent) scheduleRetry()
         return
       }
       backoff = RETRY_BASE_MS
-      publish({ snapshot, link: linkAfterRead(), failureStatus: undefined, now: env.now() })
+      publish({
+        snapshot,
+        link: linkAfterRead(),
+        failureStatus: undefined,
+        reconnectAttempts: 0,
+        lastAttemptAt: undefined,
+        terminal: undefined,
+        now: env.now(),
+      })
     } catch {
-      publish({ link: state.snapshot === undefined ? 'offline' : 'reconnecting', now: env.now() })
+      publish({
+        link: state.snapshot === undefined ? 'offline' : 'reconnecting',
+        terminal: undefined,
+        now: env.now(),
+      })
       scheduleRetry()
     } finally {
       env.clearTimeout(timer)
@@ -303,6 +333,7 @@ export function createBoardFeed(env: FeedEnvironment): BoardFeed {
     start() {
       if (running) return
       running = true
+      publish({ link: 'connecting', reconnectAttempts: 0, lastAttemptAt: undefined, terminal: undefined })
       openStream()
       clock = env.setInterval(() => publish({ now: env.now() }), CLOCK_TICK_MS)
       void refresh()

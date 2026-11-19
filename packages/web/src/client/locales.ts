@@ -57,6 +57,12 @@ export interface Dictionary {
   readonly 'status.connecting': string
   readonly 'status.reconnecting': string
   readonly 'status.offline': string
+  readonly 'status.error': string
+  readonly 'status.reconnecting.detail': string
+  readonly 'status.retryAt': string
+  readonly 'status.retrySoon': string
+  readonly 'state.error.title': string
+  readonly 'state.error.body': string
   readonly 'status.revision': string
   readonly 'status.updated': string
   readonly 'flow.all': string
@@ -311,6 +317,12 @@ const en: Words = {
   'status.connecting': 'Connecting',
   'status.reconnecting': 'Reconnecting',
   'status.offline': 'Not reachable',
+  'status.error': 'Permanent error',
+  'status.reconnecting.detail': 'attempt {n}',
+  'status.retryAt': 'last try {t}',
+  'status.retrySoon': 'retrying shortly',
+  'state.error.title': 'MyWork refused the board request',
+  'state.error.body': 'The controller answered with a permanent error (for example an expired token or a foreign origin). Fix the cause, then retry.',
   'status.revision': 'Revision {n}',
   'status.updated': 'Updated {t}',
   'flow.all': 'All statuses',
@@ -615,6 +627,12 @@ const ru: Words = {
   'status.connecting': 'Подключение',
   'status.reconnecting': 'Переподключение',
   'status.offline': 'Нет связи',
+  'status.error': 'Постоянная ошибка',
+  'status.reconnecting.detail': 'попытка {n}',
+  'status.retryAt': 'последняя попытка {t}',
+  'status.retrySoon': 'повтор в ближайшее время',
+  'state.error.title': 'MyWork отклонил запрос доски',
+  'state.error.body': 'Контроллер ответил постоянной ошибкой (например, истёк токен или чужой origin). Устраните причину и повторите.',
   'status.revision': 'Ревизия {n}',
   'status.updated': 'Обновлено {t}',
   'flow.all': 'Все статусы',

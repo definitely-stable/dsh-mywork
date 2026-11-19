@@ -395,6 +395,9 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
   // `offline` is the panel's own word: the controller did not answer at all,
   // which is not the contract's `unavailable` (answered, but no task graph).
   const panelState = snapshot?.panelState ?? (state.link === 'offline' ? 'offline' : 'loading')
+  // P-28: a permanent 4xx answer is a terminal error, distinct from a transient
+  // `offline`/`reconnecting` link; it is named on the root for automation.
+  const connection = state.terminal === true ? 'error' : state.link
   const allCards = snapshot?.zones.flatMap(zone => zone.cards) ?? []
   const context: MoveContext = {
     moves,
@@ -422,8 +425,13 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
       },
     }))
   } else if (snapshot === undefined) {
-    children.push(state.link === 'offline'
-      ? h(BoardState, { key: 'state', kind: 'offline', t, onRetry: () => void feed.refresh() })
+    children.push(state.link === 'offline' || state.terminal === true
+      ? h(BoardState, {
+          key: 'state',
+          kind: state.terminal === true ? 'error' : 'offline',
+          t,
+          onRetry: () => void feed.refresh(),
+        })
       : h(Skeleton, { key: 'state', t }))
   } else if (snapshot.panelState === 'unavailable') {
     children.push(h(BoardState, { key: 'state', kind: 'unavailable', t, onRetry: () => void feed.refresh() }))
@@ -436,6 +444,31 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
     const visibleSheet = !empty && sheetCard !== undefined
     const banner = bannerOf(snapshot, state.now, t)
     if (banner !== undefined) children.push(h(Banner, { key: 'banner', ...banner, t, onRetry: () => void feed.refresh() }))
+    // P-28: a dropped stream is non-blocking — the last board stays readable
+    // while the recovery attempt and its timestamp are named; only the retry
+    // button asks the feed for a fresh read.
+    if (connection === 'reconnecting' && banner === undefined) {
+      const attemptAt = relativeAge(state.lastAttemptAt ?? state.now, state.now, t)
+      children.push(h('div', {
+        key: 'reconnect',
+        className: 'mw-banner',
+        role: 'status',
+        'aria-live': 'polite',
+        'data-mw-banner': 'reconnecting',
+        'data-mw-reconnect-attempts': String(state.reconnectAttempts),
+        'data-mw-reconnect-at': String(state.lastAttemptAt ?? state.now),
+      },
+      h('span', { className: 'mw-banner-mark', 'aria-hidden': 'true' }, glyph('refresh', 14)),
+      h('span', null,
+        h('strong', null, t('status.reconnecting')),
+        ' — ',
+        state.reconnectAttempts === 0
+          ? t('status.retrySoon')
+          : t('status.reconnecting.detail', { n: state.reconnectAttempts }),
+        ' ',
+        t('status.retryAt', { t: attemptAt })),
+      h('button', { type: 'button', className: 'mw-button', onClick: () => void feed.refresh() }, t('banner.retry'))))
+    }
     // The polite region is always in the document, so a screen reader announces
     // the text put into it rather than missing a region that arrived with it.
     children.push(h(Announcer, { key: 'announce', notice: interaction.notice, resolved: attentionState.notice, snapshot, t }))
@@ -473,6 +506,9 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
     'data-mw-panel': MYWORK_PANEL_ID,
     'data-mw-board': '',
     'data-mw-panel-state': panelState,
+    'data-mw-state': panelState,
+    'data-mw-connection': connection,
+    'data-mw-fail-state': bootFailState,
     'data-mw-dragging': interaction.dragging === undefined ? undefined : '',
     'aria-label': t('board.title'),
   }, ...children)
@@ -1601,6 +1637,11 @@ function MoveSheetView(props: {
   const headingId = `mw-sheet-${card.taskId}`
   const title = card.title === '' ? card.taskId : card.title
   const sending = sheet?.sending === true
+  // P-28 apply-guard: while a move for this card is in flight (the moves store's
+  // `pending`), every action of this sheet is disabled and the sheet announces
+  // itself busy; the store restores the state after success or failure.
+  const cardPending = context.interaction.pending.includes(card.taskId)
+  const busy = sending || cardPending
   const body: ReactNode[] = []
   if (context.interaction.notice?.kind === 'refused') {
     body.push(h(Notice, { key: 'notice', notice: context.interaction.notice, snapshot: props.snapshot, moves, t }))
@@ -1642,7 +1683,7 @@ function MoveSheetView(props: {
         h('button', {
           type: 'button',
           className: 'mw-button mw-button-primary',
-          disabled: sending || sheet.reason.trim() === '',
+          disabled: busy || sheet.reason.trim() === '',
           'aria-busy': sending ? 'true' : undefined,
           onClick: (event?: { readonly detail?: number }) => moves.confirm((event?.detail ?? 0) > 0),
         }, sending ? t('move.sending') : t('move.confirm'))),
@@ -1660,7 +1701,7 @@ function MoveSheetView(props: {
           'data-mw-target': state,
           'data-mw-tone': LANE_TONES[laneOfState(state)],
           autoFocus: index === 0,
-          disabled: sending,
+          disabled: busy,
           onClick: (event?: { readonly detail?: number }) => moves.choose(state, (event?.detail ?? 0) > 0),
         },
         h('span', { className: 'mw-chip-dot', 'aria-hidden': 'true' }),
@@ -1672,8 +1713,8 @@ function MoveSheetView(props: {
       const up = stepPoint(laneCards, card, -1)
       const down = stepPoint(laneCards, card, 1)
       body.push(h('div', { key: 'order', className: 'mw-sheet-order', role: 'group', 'aria-label': t('move.order') },
-        h('button', { type: 'button', className: 'mw-button', disabled: up === undefined, 'aria-keyshortcuts': 'Alt+ArrowUp', onClick: (event?: { readonly detail?: number }) => moves.step(card, laneCards, -1, (event?.detail ?? 0) > 0) }, t('move.up')),
-        h('button', { type: 'button', className: 'mw-button', disabled: down === undefined, 'aria-keyshortcuts': 'Alt+ArrowDown', onClick: (event?: { readonly detail?: number }) => moves.step(card, laneCards, 1, (event?.detail ?? 0) > 0) }, t('move.down'))))
+        h('button', { type: 'button', className: 'mw-button', disabled: up === undefined || busy, 'aria-keyshortcuts': 'Alt+ArrowUp', onClick: (event?: { readonly detail?: number }) => moves.step(card, laneCards, -1, (event?.detail ?? 0) > 0) }, t('move.up')),
+        h('button', { type: 'button', className: 'mw-button', disabled: down === undefined || busy, 'aria-keyshortcuts': 'Alt+ArrowDown', onClick: (event?: { readonly detail?: number }) => moves.step(card, laneCards, 1, (event?.detail ?? 0) > 0) }, t('move.down'))))
     }
     body.push(h('div', { key: 'actions', className: 'mw-sheet-actions' },
       h('button', { type: 'button', className: 'mw-button', autoFocus: states.length === 0, onClick: () => moves.closeSheet() }, t('move.cancel'))))
@@ -1684,6 +1725,8 @@ function MoveSheetView(props: {
     'aria-modal': 'false',
     'aria-labelledby': headingId,
     'data-mw-move-menu': sheet?.chosen !== undefined ? 'reason' : sheet?.menu === true ? 'menu' : 'choose',
+    'aria-busy': busy ? 'true' : undefined,
+    'data-mw-apply': busy ? 'pending' : undefined,
     onKeyDown: (event: KeyEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
@@ -1724,12 +1767,12 @@ function BoardFailState(props: {
 
 /** Whole-board states that replace the lanes. */
 function BoardState(props: {
-  readonly kind: 'unavailable' | 'offline' | 'empty'
+  readonly kind: 'unavailable' | 'offline' | 'error' | 'empty'
   readonly t: Translate
   readonly onRetry?: () => void
 }): ReactElement {
   const { kind, t, onRetry } = props
-  const tone: LaneTone = kind === 'empty' ? 'success' : kind === 'offline' ? 'danger' : 'idle'
+  const tone: LaneTone = kind === 'empty' ? 'success' : kind === 'offline' || kind === 'error' ? 'danger' : 'idle'
   const art = kind === 'empty' ? 'inbox' : 'plug'
   return h('div', { className: 'mw-state', 'data-mw-tone': tone, 'data-mw-board-state': kind },
     h('span', { className: 'mw-state-art' }, glyph(art, 40)),

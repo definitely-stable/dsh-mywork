@@ -111,7 +111,7 @@ for (const state of BOARD_FAIL_STATES) {
   test(`renders a named "${state}" fail state instead of a silent empty board`, () => {
     const selfCheck = stubSelfCheck(state)
     const { tree } = pageWith({ selfCheck })
-    const blocks = elementsWith(tree, 'data-mw-fail-state')
+    const blocks = elementsWith(tree, 'data-mw-fail-state').filter(node => node.props.role === 'status')
     assert.equal(blocks.length, 1, 'exactly one named fail-state block renders')
     const block = blocks[0]
     assert.equal(block.props['data-mw-fail-state'], state, 'the machine word is the state name')
@@ -135,7 +135,7 @@ for (const state of BOARD_FAIL_STATES) {
 test('the Russian reader gets the native ru fail-state dictionary', async () => {
   await withDocumentLang('ru', () => {
     const { tree } = pageWith({ selfCheck: stubSelfCheck('unauthorized') })
-    const block = elementsWith(tree, 'data-mw-fail-state')[0]
+    const block = elementsWith(tree, 'data-mw-fail-state').filter(node => node.props.role === 'status')[0]
     assert.ok(block !== undefined)
     const ruTitle = DICTIONARIES.ru['boardFail.unauthorized.title']
     assert.ok(textOf(block).includes(ruTitle), `renders ${JSON.stringify(ruTitle)}`)
@@ -148,7 +148,7 @@ test('the de/es/fr/ja/pt/zh readers fall back to the English dictionary by refer
     assert.equal(DICTIONARIES[language], DICTIONARIES.en, `${language} shares the en dictionary`)
     await withDocumentLang(language, () => {
       const { tree } = pageWith({ selfCheck: stubSelfCheck('timeout') })
-      const block = elementsWith(tree, 'data-mw-fail-state')[0]
+      const block = elementsWith(tree, 'data-mw-fail-state').filter(node => node.props.role === 'status')[0]
       assert.ok(block !== undefined)
       assert.ok(textOf(block).includes(DICTIONARIES.en['boardFail.timeout.title']), `${language} renders the en text`)
     })
@@ -159,11 +159,11 @@ test('ready and empty boards are untouched when the probe has no fail state', ()
   const ready = pageWith({
     feedState: { link: 'live', now: 2_000_000, snapshot: { viewId: 'default', boardRevision: 7, cursor: 'e.7', panelState: 'ready', zones: [], generatedAt: 1_000_000 } },
   })
-  assert.equal(elementsWith(ready.tree, 'data-mw-fail-state').length, 0, 'a ready board without fail state shows no fail block')
+  assert.equal(elementsWith(ready.tree, 'data-mw-fail-state').filter(node => node.props.role === 'status').length, 0, 'a ready board without fail state shows no fail block')
   const empty = pageWith({
     feedState: { link: 'live', now: 2_000_000, snapshot: { viewId: 'default', boardRevision: 7, cursor: 'e.7', panelState: 'empty', zones: [], generatedAt: 1_000_000 } },
   })
-  assert.equal(elementsWith(empty.tree, 'data-mw-fail-state').length, 0)
+  assert.equal(elementsWith(empty.tree, 'data-mw-fail-state').filter(node => node.props.role === 'status').length, 0)
   assert.match(textOf(empty.tree), new RegExp(DICTIONARIES.en['state.empty.title'].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
     'the empty success state keeps its own words')
 })
@@ -188,7 +188,7 @@ test('retry re-runs the real capability probe and a success clears the fail stat
   assert.equal(notified, 1, 'subscribers were notified about the fail state')
 
   const { tree, draw } = pageWith({ selfCheck })
-  const block = elementsWith(tree, 'data-mw-fail-state')[0]
+  const block = elementsWith(tree, 'data-mw-fail-state').filter(node => node.props.role === 'status')[0]
   assert.equal(block.props['data-mw-fail-state'], 'unauthorized')
 
   status = 200
@@ -200,6 +200,6 @@ test('retry re-runs the real capability probe and a success clears the fail stat
   assert.equal(reported.at(-1), undefined, 'a successful retry clears the fail state')
   assert.equal(notified, 2, 'subscribers were notified again')
   const after = draw()
-  assert.equal(elementsWith(after, 'data-mw-fail-state').length, 0, 'the panel no longer shows the fail state')
+  assert.equal(elementsWith(after, 'data-mw-fail-state').filter(node => node.props.role === 'status').length, 0, 'the panel no longer shows the fail state')
   selfCheck.stop()
 })
