@@ -19,10 +19,14 @@
     "check:plan": "node scripts/check-plan-citations.mjs",
     "check:ledgers": "node scripts/ledger-sync.mjs --strict --scope repository-only",
     "pack:local": "node scripts/with-build-lock.mjs workspace node scripts/workspace.mjs pack",
-    "verify:profile": "node scripts/with-build-lock.mjs workspace node scripts/workspace.mjs verify-profile"
+    "verify:profile": "node scripts/with-build-lock.mjs workspace node scripts/workspace.mjs verify-profile",
+    "verify:dsh-target": "node --test tests/dsh-target.test.mjs",
+    "verify:dsh-build": "node scripts/verify-dsh-build.mjs",
+    "verify:dsh-compat": "node scripts/verify-dsh-compatibility.mjs",
+    "verify:dsh": "node --test tests/dsh-target.test.mjs tests/dsh-gates-wiring.test.mjs"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.0.5",
+    "@deepseek-ai/cordis": "4.1.0",
     "@types/node": "^22.20.0",
     "tsdown": "0.22.2",
     "typescript": "~6.0.3"

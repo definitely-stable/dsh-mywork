@@ -1,6 +1,6 @@
 {
   "name": "@dsh-mywork/controller",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "MyWork controller plugin for DSH: mounts the control-plane service into a profile",
@@ -27,14 +27,14 @@
   },
   "engines": {
     "node": "^24.22.1",
-    "dsh": "0.2.1-rc.5"
+    "dsh": "^0.2.2-rc.5"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.2",
-    "@deepseek-ai/dsh": "0.2.1-rc.5"
+    "@deepseek-ai/cordis": "^4.1.0",
+    "@deepseek-ai/dsh": "^0.2.2-rc.5"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.0.5",
+    "@deepseek-ai/cordis": "4.1.0",
     "@dsh-mywork/adapter-sdk": "workspace:*",
     "@dsh-mywork/contracts": "workspace:*",
     "@dsh-mywork/core": "workspace:*",

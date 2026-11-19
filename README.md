@@ -420,7 +420,18 @@ Runtime-данные не лежат в репозитории: `@dsh-mywork/sto
 
 - Node.js 24.22.1 — закреплённый production runtime (`engines`: `^24.22.1`; версии выше пина не считаются проверенными). Node 22.19.0 поставляет SQLite 3.50.4 без исправления [WAL-reset](https://sqlite.org/wal.html#walreset) (3.51.3, backports 3.50.7/3.44.6) и для production не принимается: линия Node 22 — только историческая, а не поддерживаемый или production runtime; CI держит её только как negative job `node22-refusal`. `node scripts/check-runtime.mjs` (`pnpm run check:runtime`, первый шаг `pnpm run check`) печатает fingerprint runtime и отказывает Node вне линии 24 или ниже пина, а также небезопасному SQLite. `verify:profile` этот гейт пока не вызывает: подключение runtime-гейта к release doctor — задача T17.
 - pnpm 12.4.2 (пин в `packageManager`)
-- DSH `0.2.1-rc.5` — единственная целевая версия новых controller/web и пин CLI в CI. Исторический рабочий launcher на `0.2.0-rc.2` ещё не переключён: приёмка и откат отслеживаются в `.work/reports/dsh-migration-2026-10-31.md`.
+
+### Статус платформы DSH
+
+Единый источник цели — `scripts/dsh-target.mjs` (`TARGET_VERSION`, `SUPPORTED_RANGE`); манифесты, CI, тесты и citation-гейт проверяются против него.
+
+| Роль | DSH | Что это значит |
+|---|---|---|
+| **target** | `0.2.2-rc.5` (tag `dsh-v0.2.2-rc.5`, commit `9c2670d3…`) | цель кампании 2026-11-19: бандлы `controller`/`web` объявляют диапазон `^0.2.2-rc.5` (top-level `engines.dsh` и peer `@deepseek-ai/dsh`); exact-пин CLI в CI — `0.2.2-rc.5` |
+| **staging** | `0.2.2-rc.5` | отдельный source-checkout точного commit; готовится и принимается в кампании 29 — это не production-приёмка |
+| **live** | `0.2.0-rc.2` (исторический) | живой GUI/launcher ещё не переключён; **live не является рабочим MyWork до cutover** — установленный controller пропускается admission'ом, панель не работает |
+
+Историческая база миграции 2026-10-31 — прежняя цель `0.2.1-rc.5`: она заменена этой кампанией (см. `.work/plan-v0.3/02-PLATFORM-DELTA-0.2.1-rc.5.md`), а выбор цели и следствия дельты зафиксированы в `.work/plan-v0.3/02-PLATFORM-DELTA-0.2.2-rc.5.md`. Cutover, приёмка и откат отслеживаются в `.work/reports/dsh-migration-2026-10-31.md`; план кампании — `.work/plan-v0.3/29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md`.
 
 ## Команды
 

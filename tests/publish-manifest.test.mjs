@@ -95,5 +95,5 @@ test('the controller keeps the private flag and the tarball allowlist it ships t
   assert.equal(controller.private, true)
   assert.deepEqual(controller.files, ['lib', 'cordis.patch.yml'])
   assert.equal(controller.name, '@dsh-mywork/controller')
-  assert.equal(controller.version, '0.1.0', 'the tarball name is version-derived (scripts/pack.mjs)')
+  assert.equal(controller.version, '0.2.0', 'the tarball name is version-derived (scripts/pack.mjs)')
 })

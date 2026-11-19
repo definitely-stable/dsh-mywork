@@ -11,6 +11,10 @@
 #                            and no Host board ledger needed.
 #   gate P — `profile`:      installs dsh, packs the bundle, mounts it in an
 #                            isolated DSH_HOME. Needs the CLI.
+#   `node22-refusal`:        NEGATIVE CONTROL, not Node 22 support (D-06/P-08).
+#                            It passes only while `scripts/check-runtime.mjs`
+#                            refuses the Node 22 line; nothing is installed or
+#                            built there and no Node 22 compatibility is claimed.
 #
 # Every job runs on windows-latest: the scripts and the tests are
 # Windows-specific (`cmd /c`, `where.exe`, backslash paths, `.cmd` shims).
@@ -24,6 +28,21 @@
 # runtime. A Node 22 line comes back to production only with an exact patch,
 # a measured safe SQLite, and a green build-test on it. Versions above the pin
 # are not exercised here and are not claimed as tested.
+#
+# DSH target policy (campaign 29 D-02/E-01): the target is declared once, in
+# `scripts/dsh-target.mjs`. The CLI installed below is the EXACT pin (`CLI_PIN`,
+# exact only here and in staging); both delivered bundles declare the
+# compatibility RANGE. `tests/dsh-target.test.mjs` and `tests/ci-pins.test.mjs`
+# parse this file, so the pin cannot drift from the single source.
+#
+# DSH source-tree gates (`verify-dsh-build`, `verify-dsh-compatibility`) need a
+# real SOURCE checkout of the target commit: `git rev-parse HEAD`, the committed
+# lock, the build artifacts and the admission code imported from
+# `packages/boot/app-boot/src`. A GitHub runner has none of that — it installs
+# the CLI from npm — so those two gates are LOCAL/STAGING only and run here only
+# when `vars.DSH_CHECKOUT` points at the prepared source checkout (P-09/P-10).
+# The reproducible CI half of the target claim is: the exact CLI pin, the pin
+# check against the single source, and gate P mounting the packed bundles.
 
 name: ci
 
@@ -88,6 +107,9 @@ jobs:
   # Negative compatibility job: proves the gate refuses the historical Node 22
   # runtime instead of letting it pass as production. No install or build runs
   # here — the gate is dependency-free, and nothing else is claimed for Node 22.
+  # This job is a NEGATIVE CONTROL, not a Node 22 support claim (D-06/P-08): it
+  # is green exactly while Node 22.19.0 is refused, and turning it green by
+  # weakening `check-runtime` would mean re-deciding the Node policy explicitly.
   # The step fails if the gate ever accepts this runtime, which is the signal to
   # re-measure and decide the Node 22 policy explicitly.
   node22-refusal:
@@ -198,11 +220,30 @@ jobs:
       - name: Build
         run: corepack pnpm -r run build
       # Pinned exactly, not by range: a floating CLI version would make the
-      # gate non-reproducible. Keep it aligned with engines.dsh in both bundles.
+      # gate non-reproducible. The exact pin is `CLI_PIN` from
+      # `scripts/dsh-target.mjs` (D-02); the next step proves the two agree.
+      # Both bundles declare a compatibility RANGE, not this exact version.
       - name: Install the DSH CLI
-        run: npm install -g @deepseek-ai/dsh@0.2.1-rc.5
+        run: npm install -g @deepseek-ai/dsh@0.2.2-rc.5
       - name: dsh version
         run: dsh --version
+      # Single source (E-01): read the expected version from the module and
+      # compare it with the CLI that was actually installed. A stale literal in
+      # the install line above turns this step red instead of living on the
+      # honest word of a comment.
+      - name: DSH CLI matches the pinned target (scripts/dsh-target.mjs)
+        shell: pwsh
+        run: |
+          $expected = node --input-type=module -e "import { TARGET_VERSION } from './scripts/dsh-target.mjs'; process.stdout.write(TARGET_VERSION)"
+          if ($LASTEXITCODE -ne 0) { throw 'cannot read TARGET_VERSION from scripts/dsh-target.mjs' }
+          $reported = (dsh --version 2>&1 | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "dsh --version exited with $LASTEXITCODE" }
+          $match = [regex]::Match($reported, '\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?')
+          if (-not $match.Success) { throw "cannot parse a semantic version out of dsh --version: $reported" }
+          if ($match.Value -ne $expected) {
+            throw "installed DSH CLI $($match.Value) != target $expected (scripts/dsh-target.mjs, D-02)"
+          }
+          Write-Host "dsh CLI matches the pinned target $expected"
       - name: Pack the controller bundle
         run: node scripts/pack.mjs
       # What this proves, and what it does NOT:
@@ -214,3 +255,24 @@ jobs:
       #   the isolated DSH_HOME the script creates under .tmp/.
       - name: Mount the bundle in an isolated DSH_HOME
         run: node scripts/verify-profile.mjs --dsh-bin dsh
+      # Source-tree verification (see the DSH target policy in the header).
+      # `verify-dsh-build` needs a real checkout of the target commit with its
+      # build artifacts; `verify-dsh-compatibility` imports the real admission
+      # code from it. Neither is reproducible on a bare runner, so this step is
+      # local/staging only: set the repository variable DSH_CHECKOUT (P-09) to
+      # the prepared source checkout. The commands are the same ones a developer
+      # runs (`npm run verify:dsh-build -- --dsh-checkout <path>`); they are
+      # spelled out here so the wiring itself is visible to tests/ci-pins.
+      - name: Verify the DSH source target (local/staging only, needs DSH_CHECKOUT)
+        if: ${{ vars.DSH_CHECKOUT != '' }}
+        shell: pwsh
+        env:
+          DSH_CHECKOUT: ${{ vars.DSH_CHECKOUT }}
+        run: |
+          if (-not (Test-Path -LiteralPath $env:DSH_CHECKOUT)) {
+            throw "vars.DSH_CHECKOUT is set but does not exist: $env:DSH_CHECKOUT"
+          }
+          node scripts/verify-dsh-build.mjs --dsh-checkout "$env:DSH_CHECKOUT"
+          if ($LASTEXITCODE -ne 0) { throw "verify-dsh-build failed for $env:DSH_CHECKOUT" }
+          node scripts/verify-dsh-compatibility.mjs --dsh-checkout "$env:DSH_CHECKOUT"
+          if ($LASTEXITCODE -ne 0) { throw "verify-dsh-compatibility failed for $env:DSH_CHECKOUT" }

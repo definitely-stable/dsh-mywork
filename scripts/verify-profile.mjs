@@ -52,8 +52,28 @@ const BUNDLE_UI = '@dsh-mywork/web'
  * (review A, finding N1): a bundle listed in `dsh.profile.bundles` but absent
  * from the profile's `node_modules` is skipped with `cannot resolve profile
  * bundle`, which is neither of the first two lines.
+ *
+ * The fourth marker is the silent-skip class of the 0.2.2 admission code
+ * (campaign-29 F-05): a bundle whose `engines.dsh` the host does not admit is
+ * dropped with `skipping profile bundle` and the profile still boots. Before
+ * this marker existed the gate could be green while neither delivered row ran.
  */
-const INACTIVE_MARKERS = ['did not activate', 'failed to import', 'cannot resolve profile bundle']
+const INACTIVE_MARKERS = [
+  'did not activate',
+  'failed to import',
+  'cannot resolve profile bundle',
+  'skipping profile bundle',
+]
+
+/**
+ * Row ids the composed profile must carry active (F-05).
+ *
+ * `--dump-config` lists a row even when the profile-level row is `disabled`,
+ * and boot of a profile whose row is disabled is clean — so row presence and a
+ * successful boot are not the claim "the plugin mounts". Both delivered rows
+ * are asserted active from the composed configuration itself.
+ */
+const REQUIRED_ACTIVE_ROWS = ['mywork-controller', 'mywork-web']
 
 /** Diagnostic text the controller writes when `diagnostics: true`. */
 const MOUNT_LINE = 'dsh-mywork: controller mounted'
@@ -164,6 +184,43 @@ function realProfileFingerprint() {
   return new Map(candidates.map(path => [path, hashFile(path)]))
 }
 
+/**
+ * Assert that a composed row is not disabled at the profile level.
+ *
+ * A `disabled: true` on the row itself (campaign-29 F-05) is the admission
+ * code's silent skip: the row is still printed by `--dump-config` and boot is
+ * clean, but the plugin never mounts. The check reads only the row's own
+ * fields — a `disabled` key inside the plugin's `config` mapping is the
+ * plugin's business, not the row's (same rule as `scripts/lib/profile-permission.mjs`).
+ *
+ * @param {string} composed - `dsh --dump-config` output.
+ * @param {string} id - the row id that must be active.
+ */
+function expectRowActive(composed, id) {
+  const lines = composed.split(/\r?\n/)
+  const start = lines.findIndex(line => new RegExp(`^-\\s+id:\\s*['"]?${id}['"]?\\s*$`).test(line))
+  if (start === -1) return // The callers assert row presence separately; nothing to disable here.
+  let end = lines.length
+  for (let index = start + 1; index < lines.length; index += 1) {
+    if (/^-\s+id:/.test(lines[index]) || /^# ==/.test(lines[index])) {
+      end = index
+      break
+    }
+  }
+  const block = lines.slice(start, end)
+  // The row's direct keys (name/disabled/config) sit at the shallowest content
+  // indent inside the entry; config children are nested deeper.
+  const content = block.slice(1).filter(line => line.trim() !== '')
+  const fieldIndent = Math.min(...content.map(line => /^ */.exec(line)[0].length))
+  const disabled = content.find(line => {
+    const indent = /^ */.exec(line)[0].length
+    return indent === fieldIndent && /^disabled:\s*(?:true|True)\s*$/.test(line.slice(indent))
+  })
+  expect(disabled === undefined,
+    `the composed profile disables the ${id} row (F-05): --dump-config presence and a clean boot `
+    + 'do not prove the plugin mounts while the row is disabled')
+}
+
 const dsh = resolveDsh()
 console.log(`dsh: ${dsh.label}`)
 console.log(`home: ${home} (isolated; the user profile is not used)`)
@@ -255,6 +312,11 @@ expect(composed.stdout.includes('diagnostics: true'), 'profile overlay did not r
 expect(composed.stdout.includes(`# == ${BUNDLE_UI}`), `composed config has no ${BUNDLE_UI} layer`, composed)
 expect(composed.stdout.includes(`name: '${BUNDLE_UI}'`), `composed row does not resolve ${BUNDLE_UI}`, composed)
 console.log('ok   composed profile contains both layers, both rows, and the overlay config')
+
+// F-05: a row DSH keeps in the composition with `disabled: true` is a silent
+// skip — the composed output still lists it, so presence is not mount proof.
+for (const rowId of REQUIRED_ACTIVE_ROWS) expectRowActive(composed.stdout, rowId)
+console.log(`ok   composed profile leaves both rows active: ${REQUIRED_ACTIVE_ROWS.join(', ')}`)
 
 // 7. Boot the profile: both rows mount (the UI row mounts silently by design),
 //    and the clean EOF shutdown unloads the controller. A row DSH could not

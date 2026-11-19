@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import test from 'node:test'
 
 import { PINNED_NODE } from '../scripts/check-runtime.mjs'
+import { SUPPORTED_RANGE } from '../scripts/dsh-target.mjs'
 
 const manifest = pkg => JSON.parse(readFileSync(new URL(`../${pkg}/package.json`, import.meta.url)))
 const text = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
@@ -67,11 +68,11 @@ test('the README names the same pin', () => {
   assert.ok(readme.includes(`\`${nodeRange}\``), `README must name engines ${nodeRange}`)
 })
 
-test('only the delivered bundles declare the exact tested DSH release', () => {
+test('only the delivered bundles declare the supported DSH range', () => {
   for (const pkg of readdirSync(new URL('../packages/', import.meta.url))) {
     const value = manifest(`packages/${pkg}`)
     if (['controller', 'web'].includes(pkg)) {
-      assert.equal(value.engines.dsh, '0.2.1-rc.5')
+      assert.equal(value.engines.dsh, SUPPORTED_RANGE)
       assert.equal(value.peerDependencies['@deepseek-ai/dsh'], value.engines.dsh)
     } else {
       assert.equal(value.peerDependencies?.['@deepseek-ai/dsh'], undefined)

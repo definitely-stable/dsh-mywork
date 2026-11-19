@@ -1029,7 +1029,7 @@ export {
 export const name = '@dsh-mywork/controller'
 
 /** Controller package version reported through the service. */
-export const CONTROLLER_VERSION = '0.1.0'
+export const CONTROLLER_VERSION = '0.2.0'
 
 /**
  * Bounded contexts the controller owns today. Architecture §46 lists the full

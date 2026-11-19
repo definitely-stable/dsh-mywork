@@ -1,6 +1,6 @@
 {
   "name": "@dsh-mywork/web",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "MyWork web UI for DSH: the board's browser half, installed as its own bundle whose patch declares its row",
   "license": "MIT",
@@ -36,11 +36,11 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh": "0.2.1-rc.5",
+    "@deepseek-ai/dsh": "^0.2.2-rc.5",
     "react": "^18.2.0"
   },
   "engines": {
     "node": "^24.22.1",
-    "dsh": "0.2.1-rc.5"
+    "dsh": "^0.2.2-rc.5"
   }
 }

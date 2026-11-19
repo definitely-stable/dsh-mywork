@@ -13,7 +13,9 @@
  * The script prints the runtime fingerprint as one JSON object on stdout and
  * exits 0 when accepted, 1 when refused (the reasons go to stderr as well).
  * It depends on nothing but Node itself, so it runs before `pnpm install` —
- * the negative CI job uses that to prove the refusal on the unsafe runtime.
+ * the negative CI job `node22-refusal` uses that to prove the refusal on the
+ * real unsafe runtime. That job is a NEGATIVE CONTROL, not Node 22 support:
+ * it never installs, builds or claims Node 22 compatibility (D-06/P-08).
  *
  * Usage: node scripts/check-runtime.mjs
  */

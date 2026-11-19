@@ -10,8 +10,8 @@
  */
 
 import assert from 'node:assert/strict'
-import { existsSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -22,6 +22,13 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 /** Directory of the controller bundle package. */
 const controllerDir = join(repoRoot, 'packages', 'controller')
+
+/**
+ * The controller manifest, the single source of the packed version: deriving the
+ * leftover's name from it (rather than restating a version literal) is what keeps
+ * this test able to fail when the package version moves (P-02, E-01).
+ */
+const controllerManifest = JSON.parse(readFileSync(join(controllerDir, 'package.json'), 'utf8'))
 
 test('packController returns an existing non-empty tarball on two consecutive runs', () => {
   const first = packController()
@@ -35,12 +42,15 @@ test('packController returns an existing non-empty tarball on two consecutive ru
 })
 
 test('a leftover same-named tarball in the package directory does not break a run', () => {
-  // This is exactly the state a crashed or manual `pnpm pack` leaves behind.
-  const leftover = join(controllerDir, tarballName({ name: '@dsh-mywork/controller', version: '0.1.0' }))
+  // This is exactly the state a crashed or manual `pnpm pack` leaves behind:
+  // the version-derived name the packer itself will write, already occupied.
+  const leftover = join(controllerDir, tarballName(controllerManifest))
   writeFileSync(leftover, '', 'utf8')
   assert.ok(existsSync(leftover), 'precondition: the same-named tarball exists')
 
   const produced = packController()
+  assert.equal(basename(produced), basename(leftover), 'the packer writes the version-derived name it cleaned up')
+  assert.equal(existsSync(leftover), false, 'the stale leftover is removed before packing')
   assert.ok(existsSync(produced), 'the run must still produce its tarball')
   assert.ok(statSync(produced).size > 0, 'the produced tarball must not be empty')
 })

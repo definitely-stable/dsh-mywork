@@ -10,6 +10,10 @@
  * and that rule had drifted too: 223 `01-MASTER-PLAN.md:NNN` references pointed
  * past the end of a file that had grown from 443 to 568 lines.
  *
+ * The target itself is not restated here: the version and the commit come from
+ * `scripts/dsh-target.mjs` (E-01), so a retarget moves one module and every
+ * citation check follows it.
+ *
  * What it checks, and what it deliberately does NOT:
  *   1. The superseded peer range `>=0.1.7-rc.2 <0.2.0` must not appear anywhere
  *      in the plan or in the workspace manifests. It admitted the running
@@ -19,16 +23,26 @@
  *      historical. The check is lexical, so the marker list is explicit and a
  *      line that states the fact another way is a finding to reword, not a gate
  *      bug.
- *   3. `01-MASTER-PLAN.md:NNN`-style line references must not appear outside the
+ *   3. The retired target — `BASELINE_VERSION` / `BASELINE_COMMIT` in the target
+ *      module — is checked the same way: an active document may name the
+ *      previous migration target only on a line that says it is the
+ *      historical/previous base. The previous target's delta document and the
+ *      closed-campaign plan documents (20–28) are dated records and stay
+ *      historical wholesale; campaign 29's plan and the master plan are active.
+ *   4. `01-MASTER-PLAN.md:NNN`-style line references must not appear outside the
  *      historical artifacts (plan canon §15.6: reference steps and cards by ID).
- *   4. Positive controls: the delta document must name the commit and the
- *      version the checkout actually holds — otherwise the gate would pass on a
- *      plan that simply deleted every citation.
+ *   5. Positive controls: the delta document must name the target commit and the
+ *      target version — read from the checkout when `--dsh-checkout` is given,
+ *      from the target module otherwise — otherwise the gate would pass on a
+ *      plan that simply deleted every citation. The run always prints which
+ *      source the control used: `target=checkout` is runtime-anchored,
+ *      `target=repository` is explicitly repository-scoped (a constants check,
+ *      not a runtime proof).
  *
  * Usage:
  *   node scripts/check-plan-citations.mjs
  *   node scripts/check-plan-citations.mjs --plan-dir .work/plan-v0.3 \
- *     --dsh-checkout C:\Reposit\deepseek-harness\deepseek-harness
+ *     --dsh-checkout C:\Reposit\deepseek-harness\dsh-0.2.2-rc.5
  *
  * Two scopes, and the difference is reported on every run:
  *
@@ -50,19 +64,33 @@
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+import { BASELINE_COMMIT, BASELINE_VERSION, DELTA_DOC, TARGET_COMMIT, TARGET_VERSION } from './dsh-target.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 /** The peer range that was superseded on 2026-10-03. */
 const SUPERSEDED_RANGE = '>=0.1.7-rc.2 <0.2.0'
 
-/** The commit the plan is verified against now (checked positively below). */
-const CURRENT_COMMIT = 'b830ec950'
+/** Escape a literal string for use inside a RegExp. */
+const escapeRegExp = literal => literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** The previous target's delta document: a dated record, not an active claim. */
+const BASELINE_DELTA = `02-PLATFORM-DELTA-${BASELINE_VERSION}.md`
+
+/** The delta document for the current target (the positive control's subject). */
+const DELTA_DOCUMENT = basename(DELTA_DOC)
+
+/**
+ * The commit the plan is verified against now: nine hex digits, the width the
+ * plan corpus cites commits with. Derived from the single target module (E-01).
+ */
+const CURRENT_COMMIT = TARGET_COMMIT.slice(0, 9)
 
 /** The version the plan targets now; overridden from the checkout when given. */
-const CURRENT_VERSION_FALLBACK = '0.2.1-rc.5'
+const CURRENT_VERSION_FALLBACK = TARGET_VERSION
 
 /**
  * Artifacts whose job is to record what was true at the time they were written.
@@ -74,6 +102,13 @@ const HISTORICAL_ARTIFACTS = [
   /^91-VERIFICATION-B\.md$/,
   /^92-[^\\/]*\.md$/,
   /^93-VERIFICATION-SURFACE\.md$/,
+  // Dated records of the previous migration target: its delta document and the
+  // closed-campaign plan documents (20–28, all dated before campaign 29). They
+  // keep naming `0.2.1-rc.5` because that is what was true when they were
+  // written; campaign 29's plan and the master plan remain active and must mark
+  // a retired-target citation on its own line instead.
+  new RegExp(`^${escapeRegExp(BASELINE_DELTA)}$`),
+  /^2[0-8]-[^\\/]*\.md$/,
 ]
 
 /**
@@ -129,6 +164,15 @@ const STALE_VERSION_PATTERN = /(?<![/\w>=~^-])0\.1\.7-rc\.2(?![/\w-])/
 
 /** A commit id is a citation wherever it appears; paths never contain it. */
 const STALE_COMMIT_PATTERN = /(?<![\w/])c7c4c725(?![\w/])/
+
+/**
+ * The retired previous target (`scripts/dsh-target.mjs`: BASELINE_VERSION /
+ * BASELINE_COMMIT). Naming it in an active document is a stale claim unless the
+ * line says it is the historical/previous base — the same lexical marker rule
+ * the older stale citations above use.
+ */
+const RETIRED_VERSION_PATTERN = new RegExp(`(?<![/\\w>=~^-])${escapeRegExp(BASELINE_VERSION)}(?![\\w/-])`)
+const RETIRED_COMMIT_PATTERN = new RegExp(`(?<![\\w/])${escapeRegExp(BASELINE_COMMIT.slice(0, 9))}(?![\\w/])`)
 
 /**
  * Parse the CLI arguments this script understands.
@@ -287,6 +331,12 @@ function scanFile(planDir, relative) {
       if (STALE_COMMIT_PATTERN.test(line) && !excused) {
         findings.push({ file: relative, line: lineNumber, rule: 'stale-commit-unmarked', text: line.trim() })
       }
+      if (RETIRED_VERSION_PATTERN.test(line) && !excused) {
+        findings.push({ file: relative, line: lineNumber, rule: 'retired-version-unmarked', text: line.trim() })
+      }
+      if (RETIRED_COMMIT_PATTERN.test(line) && !excused) {
+        findings.push({ file: relative, line: lineNumber, rule: 'retired-commit-unmarked', text: line.trim() })
+      }
       // Plan canon §15.6: the master plan is referenced by section, never by a
       // line that a later edit moves.
       if (/01-MASTER-PLAN\.md:[0-9]/.test(line)) {
@@ -318,6 +368,12 @@ const scope = corpusPresent ? 'full' : 'repository-only'
 
 const version = currentVersion(options.dshCheckout)
 const commit = currentCommit(options.dshCheckout)
+/**
+ * Where the positive controls' version and commit came from. A run without a
+ * checkout is explicitly repository-scoped: it proves the documents agree with
+ * the single target module, never that the runtime holds that target.
+ */
+const targetSource = options.dshCheckout === undefined ? 'repository' : 'checkout'
 const findings = []
 const advisory = []
 if (corpusPresent) {
@@ -365,9 +421,9 @@ for (const manifest of ['packages/controller/package.json', 'packages/web/packag
 const controls = []
 const skippedControls = []
 if (corpusPresent) {
-  const delta = join(options.planDir, '02-PLATFORM-DELTA-0.2.1-rc.5.md')
+  const delta = join(options.planDir, DELTA_DOCUMENT)
   if (!existsSync(delta)) {
-    controls.push('the delta document 02-PLATFORM-DELTA-0.2.1-rc.5.md is missing')
+    controls.push(`the delta document ${DELTA_DOCUMENT} is missing`)
   } else {
     const text = readFileSync(delta, 'utf8')
     if (!text.includes(commit)) controls.push(`the delta document does not name the current commit ${commit}`)
@@ -386,6 +442,7 @@ if (corpusPresent) {
 const report = {
   planDir: options.planDir,
   scope,
+  targetSource,
   currentVersion: version,
   currentCommit: commit,
   findings: findings.length,
@@ -399,7 +456,17 @@ const report = {
 if (options.json) {
   console.log(JSON.stringify(report, null, 2))
 } else {
-  console.log(`check-plan-citations: scope=${scope} plan=${options.planDir} version=${version} commit=${commit}`)
+  console.log(
+    `check-plan-citations: scope=${scope} plan=${options.planDir}`
+    + ` version=${version} commit=${commit} target=${targetSource}`,
+  )
+  if (targetSource === 'repository') {
+    console.log(
+      'check-plan-citations: target=repository — version and commit come from scripts/dsh-target.mjs,'
+      + ' not from a source checkout; the positive controls are repository-scoped, not runtime-verified'
+      + ' (pass --dsh-checkout for a runtime-anchored run)',
+    )
+  }
   for (const finding of findings) {
     console.log(`  ${finding.rule}: ${finding.file}:${finding.line}: ${finding.text.slice(0, 160)}`)
   }
