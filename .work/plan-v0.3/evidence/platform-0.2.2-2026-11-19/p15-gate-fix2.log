@@ -1,0 +1,2 @@
+=== fixture fix 2026-11-20T00:58:42.0457444+05:00 ===
+attention suites + boundaries: 116/116 pass exit 0 after removing .tmp/t08-attention-libs; snapshot controller/package.json present after copy. Root cause: attempt4 full gate failed 5 attention suites with ENOENT .../t08-attention-libs/packages/controller/package.json because the stable copy carried only lib/index.js while the controller now resolves engines.dsh from its own shipped manifest.

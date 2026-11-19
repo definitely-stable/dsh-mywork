@@ -72,6 +72,12 @@ async function load(name) {
       if (stamp !== copied) {
         mkdirSync(dirname(target), { recursive: true })
         copyFileSync(source, target)
+        // The copy has to be a real installed package, not a bare bundle: a
+        // package's lib may resolve its own manifest. The controller reads
+        // `engines.dsh` from `../package.json` as the single source of the
+        // supported DSH range (P-13/E-03), so the manifest travels with it.
+        const manifestSource = join(repoRoot, `packages/${name}/package.json`)
+        if (existsSync(manifestSource)) copyFileSync(manifestSource, join(SNAPSHOT_ROOT, `packages/${name}/package.json`))
         copied = stamp
         const module = await import(`${pathToFileURL(target).href}?v=${String(stamp)}-${String(attempt)}`)
         if (required.every(entry => entry in module)) return module
