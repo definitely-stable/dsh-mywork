@@ -1,0 +1,113 @@
+{
+  "startedAt": "2026-11-19T21:24:27.556Z",
+  "pid": 24248,
+  "dshHome": "C:\\DSH-Backups\\migration-20261119-rc5\\home",
+  "steps": [
+    {
+      "label": "driver:start",
+      "at": "2026-11-19T21:24:27.743Z",
+      "data": {
+        "port": "3098"
+      }
+    },
+    {
+      "label": "boot:settled",
+      "at": "2026-11-19T21:24:32.450Z",
+      "data": {
+        "durationMs": 4707
+      }
+    },
+    {
+      "label": "mount:evidence",
+      "at": "2026-11-19T21:24:32.451Z",
+      "data": {
+        "entryCount": 219,
+        "myworkEntries": [
+          {
+            "id": "mywork-controller",
+            "name": "@dsh-mywork/controller",
+            "state": 2,
+            "disabled": false
+          },
+          {
+            "id": "mywork-web",
+            "name": "@dsh-mywork/web",
+            "state": 2,
+            "disabled": false
+          }
+        ],
+        "activeMywork": 2,
+        "platformHostEntries": [
+          {
+            "id": "session-controller",
+            "name": "@deepseek-ai/dsh-api-session-controller",
+            "state": 2,
+            "disabled": false
+          },
+          {
+            "id": "web-startup",
+            "name": "@deepseek-ai/dsh-web-app/startup",
+            "state": 2,
+            "disabled": false
+          },
+          {
+            "id": "webserver",
+            "name": "@deepseek-ai/dsh-host-webserver",
+            "state": 2,
+            "disabled": false
+          },
+          {
+            "id": "web-runtime",
+            "name": "@deepseek-ai/dsh-web-app",
+            "state": 2,
+            "disabled": false
+          },
+          {
+            "id": "connection",
+            "name": "@deepseek-ai/dsh-client-connection",
+            "state": 2,
+            "disabled": false
+          }
+        ],
+        "services": {
+          "myworkController": "present",
+          "myworkAdapters": "present",
+          "webServer": "present",
+          "connection": "present",
+          "sessionController": "present",
+          "sessionQuery": "present",
+          "agents": "present",
+          "commands": "present",
+          "tokenMeter": "present",
+          "llm": "present",
+          "tools": "present"
+        },
+        "hostPreflight": {
+          "hostVersion": "0.2.2-rc.5",
+          "versionClass": "tested",
+          "sessionReader": "observeSession",
+          "refused": false,
+          "refusalCode": null,
+          "runtime": {
+            "registered": true
+          },
+          "missingRequired": [],
+          "diagnostics": [
+            "host-service-optional-missing:productTelemetry"
+          ]
+        }
+      }
+    },
+    {
+      "label": "graceful:start",
+      "at": "2026-11-19T21:24:34.957Z"
+    },
+    {
+      "label": "graceful:done",
+      "at": "2026-11-19T21:24:35.289Z",
+      "data": {
+        "exitCode": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+[auto-continue] 已启动(文本="Продолжай", 宽限 3000ms, 冷却 20000ms, 最多连续 3 次)
+dsh web: http://192.168.31.246:3080/?token=<redacted>

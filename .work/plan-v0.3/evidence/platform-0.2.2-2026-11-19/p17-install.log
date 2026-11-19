@@ -1,0 +1,32 @@
+CMD: clean reinstall (node_modules+lock removed) "C:\Users\Dmitry\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe" "C:\Reposit\deepseek-harness\dsh-0.2.1-rc.5\node_modules\.pnpm\pnpm@11.28.5\node_modules\pnpm\bin\pnpm.mjs" install (cwd=C:\DSH-Backups\migration-20261119-rc5\home\profiles\web) HEAD=93b972e tarballs controller=A5FD903A web=9E3729C1
+Progress: resolved 1, reused 0, downloaded 0, added 0
+Progress: resolved 9, reused 2, downloaded 0, added 0
+Packages are hard linked from the content-addressable store to the virtual store.
+  Content-addressable store is at: C:\Users\Dmitry\AppData\Local\pnpm\store\v11
+  Virtual store is at:             node_modules/.pnpm
+Progress: resolved 9, reused 2, downloaded 1, added 0
+[WARN] Issues with peer dependencies found. Run "pnpm peers check" to list them.
+Packages: +15
++++++++++++++++
+Progress: resolved 15, reused 11, downloaded 1, added 11
+Progress: resolved 15, reused 11, downloaded 3, added 13
+Progress: resolved 15, reused 11, downloaded 4, added 15, done
+
+dependencies:
++ @deepseek-ai/dsh-subagent 0.2.2-rc.5 <- ..\..\..\..\..\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\subagent\subagent
++ @deepseek-ai/dsh-subagent-acp 0.2.2-rc.5 <- ..\..\..\..\..\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\subagent\subagent-acp
++ @deepseek-ai/dsh-tool-subagent 0.2.2-rc.5 <- ..\..\..\..\..\Reposit\deepseek-harness\dsh-0.2.2-rc.5\packages\subagent\tool-subagent
++ @dsh-mywork/controller 0.2.0
++ @dsh-mywork/web 0.2.0
++ @liustack/modsearch 5.10.14
++ @nonamelego/dsh-catppuccin 0.7.5
++ dsh-client-auto-continue 0.20.1
++ dsh-context 0.86.0
++ dsh-opencode-go-usage 0.4.0
++ dsh-opencode-session 0.1.1
++ dsh-rus 0.1.0 <- ..\..\..\..\..\Reposit\deepseek-harness\dsh-locale
++ dshmarket 1.73.21
++ misakanet 3.19.0
+
+Done in 6.2s using pnpm v11.28.5
+INSTALL3_EXIT=0 DURATION_S=6.5

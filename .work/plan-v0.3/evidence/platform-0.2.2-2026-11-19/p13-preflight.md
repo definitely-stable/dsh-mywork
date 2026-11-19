@@ -121,3 +121,27 @@ Source: `verification/m1-review.md` (V-M1: 0 BLOCKER / 1 MAJOR / 1 MINOR / 5 NIT
 | 9 | `git status --porcelain -- packages/controller/src packages/web/src tests/preflight.test.mjs` | — | only the intended source/test edits (`dsh-session.ts`, `tests/preflight.test.mjs`); `packages/web/src/client/index.ts` restored byte-identical |
 
 Mutation semantics: both mutations that V-M1 found green now turn the targeted suite **RED**, and each restore proves byte-identical sources and byte-identical built `lib/` artifacts before the final green run.
+
+## 8. M2 fix F-17-1 — runtime mount waits for the required host services (appReady ordering)
+
+Discovered by the P-17 staging execution (see `p17-execution.md`): on DSH **0.2.2** the web-app row `web-startup` provides `sessionController`/`webserver`/`web-runtime`/`connection` only **after** the launcher commits `appReady`, while profile rows (MyWork's bundle patch rows) mount **before** that commit. The board routes already survived this because they mount through `ctx.inject(['webServer','connection'])`; the session/agent-runtime adapters used a one-shot `mountDshRuntime(ctx, adapters)` at `apply` time, so on the target release they were never registered and the E-03 preflight published a false-negative `missing-required-service:sessionController,connection` refusal in an otherwise fully mounted staging host (both MyWork rows active, all host services present at settle). No E-03 requirement was weakened.
+
+**Fix (write scope: `packages/controller/src/index.ts`, `tests/preflight.test.mjs`):**
+1. New exported `mountDshRuntimeWhenHostReady(ctx, adapters, onMount)` — the mount runs inside `ctx.inject([...HOST_REQUIRED_SERVICES], scoped => …)`; the callback runs exactly when every required service exists (no polling, no timeout), then `mountDshRuntime(scoped, adapters)` and `createHostPreflight(scoped, runtime)` are evaluated against the ready host.
+2. `apply()` publishes an **honest transient** report at mount time: `createHostPreflight(ctx, { registered: false, refusal: TRANSIENT_HOST_SERVICES_PENDING })` (refused, never fake success; the exported constant names the appReady-ordering reason), then `mountDshRuntimeWhenHostReady` recomputes the final report and `attachHostPreflight`/`emitHostPreflight` so the doctor accessor and the structured event reflect the final state.
+3. New tests: transient report stays refused and names the missing services; the mount registers **zero** adapters before the injected callback and exactly two after it, with `runtime:{registered:true}`, `preflight.refused:false`, `sessionReader:'observeSession'`; source guard rejects the old one-shot form.
+
+**Commands / exit codes (pinned Node v24.22.1):**
+
+| # | Command / mutation | Exit | Observation |
+|---|---|---|---|
+| 1 | `pnpm --filter @dsh-mywork/controller run build` | **0** | controller `lib/index.js` 2.26 MB |
+| 2 | `pnpm --filter @dsh-mywork/controller run typecheck` | **0** | clean |
+| 3 | `node --test tests/preflight.test.mjs tests/boundaries.test.mjs` | **0** | **63/63 pass** (preflight 31, boundaries 32), 0 fail/cancelled/skipped; boundaries allowlist unchanged |
+| 4 | **Mutation F** — helper body changed to the old one-shot call (bypass `ctx.inject`), rebuild | **1** | 31 tests / 30 pass / **1 fail**: `defers the mount until inject fires, then registers both adapters and recomputes a non-refused report` |
+| 5 | Restore from `Copy-Item` backup + rebuild | 0 | source SHA256 equal; controller `lib/index.js` SHA256 `E980D71F0CF63270` **byte-identical to pre-mutation**; final `node --test tests/preflight.test.mjs` = **0, 31/31** |
+
+Post-fix validation of the real staging host (install/dump-config/boot with `runtime.registered=true`) is recorded in `p17-execution.md`; the tarball SHA256 after the fix is recorded in `p18-repack.md` (the earlier 0.2.0 tarball hashes are superseded by the repack from the fixed HEAD).
+
+**Post-fix staging result (P-17 execution, HEAD `93b972e` tarballs):** boot exit 0, both MyWork rows `state=2`, `runtime.registered=true`, `hostPreflight.refused=false`, `sessionReader='observeSession'`, `versionClass='tested'`; one transient mount-time `REFUSED` stderr line remains (honest pre-`appReady` state, superseded by the final report — documented in `p17-execution.md` §2; no E-03 weakening).
+

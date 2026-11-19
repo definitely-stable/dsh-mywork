@@ -45,3 +45,14 @@ Packed file lists: controller `{cordis.patch.yml, lib/index.js, package.json, LI
 - **Not in P-18** (P-17 execution owns them): repointing staging `file:` deps to these tarballs, staging profile install/boot, `--dump-config` row proof, HTTP acceptance (P-19). No live profile or live checkout touched.
 - Tarballs are immutable evidence: their SHA256 did not change across the mutation run and the final focused-test run.
 - **Freshness:** tarballs are built from `a9d4776`; any later code commit (none at time of packing — `f727ea4` is docs-only) would require repacking and re-hashing. The evidence records the exact pack HEAD for that reason.
+
+## 4. Repack 2 (post-F-17-1) — SUPERSEDING hashes
+
+The P-17 staging execution found F-17-1 (runtime adapters missed the 0.2.2 host services because `web-startup` provides them after `appReady`); the fix landed in `93b972e` (`fix(controller): mount the runtime after the host services arrive (F-17-1)`), on top of `4f7fd0f` (`feat(web): render the board fail state instead of a silent empty panel`). The cutover tarballs were therefore repacked from **HEAD `93b972e`** (`pack:local` exit 0, 231.6 s, same proven form); the packed set intentionally includes the UI fail-state render (additive, P-19 will verify it in the browser).
+
+| Bundle | New file | New size | **New SHA256 (current factory artifact)** |
+|---|---|---|---|
+| controller | `dsh-mywork-controller-0.2.0.tgz` | 576 188 B | `A5FD903A562AFE63F59422DEE8FC802D7D1FED0B73459B8C3C8A2A5B2F22C26D` |
+| web | `dsh-mywork-web-0.2.0.tgz` | 63 687 B | `9E3729C1048D223A6B9FF3DC9AA5B622CE74641D0DC4F8A48F11EDBE5AB7BB61` |
+
+Verification (same `p18-verify.mjs`, exit **0**, `head=93b972e`): version 0.2.0, `engines.dsh ^0.2.2-rc.5`, peer dsh `^0.2.2-rc.5`, controller cordis peer `^4.1.0` / dev `4.1.0`, no 4.0.x, packed `CONTROLLER_VERSION=0.2.0`; packed `lib/index.js` SHA256 `E980D71F…6028` (the F-17-1 fixed bundle) and packed `lib/client.js` SHA256 `D42AB1FC…6183` (fail-state render) match the artifacts installed into staging (clean reinstall, `p17-execution.md`). Files in the factory were replaced; `SHA256SUMS.txt` and `p18-pack-manifest.json` updated (`sourceHead=93b972e`). Section 2 above keeps the first (pre-fix) hashes as history — they are **superseded** and must not be used for cutover.
