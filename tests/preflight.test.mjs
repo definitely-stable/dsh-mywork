@@ -24,6 +24,8 @@ import {
   DSH_SESSION_QUERY_SERVICE,
   HOST_PREFLIGHT_EVENT,
   HOST_REQUIRED_SERVICES,
+  HOST_SUPPORTED_RANGE,
+  HOST_TARGET_VERSION,
   HOST_TESTED_VERSIONS,
   classifyHostVersion,
   createHostPreflight,
@@ -36,6 +38,7 @@ import {
   classifyBoardProbe,
   createBoardBootSelfCheck,
 } from '../packages/web/lib/index.js'
+import { SUPPORTED_RANGE, TARGET_VERSION, TESTED_VERSIONS } from '../scripts/dsh-target.mjs'
 
 const REPOSITORY = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
 
@@ -137,6 +140,16 @@ describe('P-13 E-03 host version classification', () => {
 
   it('tested versions come from the single target source, not a literal copy', () => {
     assert.ok(HOST_TESTED_VERSIONS.includes('0.2.2-rc.5'), 'the target must be in TESTED_VERSIONS')
+  })
+
+  it('derives its target facts from its own manifest in the single-source chain', () => {
+    // scripts/dsh-target.mjs -> manifests (held by tests/dsh-target.test.mjs)
+    // -> controller derivation (held here). The controller cannot import repo
+    // scripts (infrastructure boundary), so this equality is what keeps the
+    // derivation from drifting into a second source of truth.
+    assert.equal(HOST_SUPPORTED_RANGE, SUPPORTED_RANGE, 'engines.dsh must equal the single-source range')
+    assert.equal(HOST_TARGET_VERSION, TARGET_VERSION, 'the stripped range must equal the target version')
+    assert.deepEqual([...HOST_TESTED_VERSIONS], [...TESTED_VERSIONS], 'derived tested set must equal TESTED_VERSIONS')
   })
 })
 

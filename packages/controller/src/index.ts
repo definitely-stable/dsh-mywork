@@ -13,13 +13,6 @@ import { readFileSync } from 'node:fs'
 
 import { Service, type Context } from '@deepseek-ai/cordis'
 
-// The repository's single target source (E-01). It is a plain JS module by
-// design (scripts, tests and CI import it), so the package carries no types for
-// it; the controller reads the constants at mount time for the E-03 preflight
-// instead of duplicating the strings (a copy that drifts is the exact defect
-// this campaign removes).
-// @ts-expect-error - scripts/dsh-target.mjs ships without declarations.
-import { SUPPORTED_RANGE, TESTED_VERSIONS, TARGET_VERSION } from '../../../scripts/dsh-target.mjs'
 import {
   createAdapterRegistry,
   type AdapterCapabilityManifest,
@@ -1681,16 +1674,41 @@ function sqliteDiagnostic(): string {
   }
 }
 
-/** The target release this build is expected to run on (E-01 single source:
- * `scripts/dsh-target.mjs`; never restated as a literal here).
+/**
+ * This package's own manifest, read once at module init.
+ *
+ * The controller is an infrastructure package: its imports are restricted to
+ * `./`, `@dsh-mywork/*`, `node:*` and `@deepseek-ai/cordis` (`tests/boundaries.test.mjs`),
+ * so it must not reach into repository scripts. The delivered manifest always
+ * ships beside the bundle (`src/` and `lib/` are both one level under the
+ * package root), which is why the target facts can be derived here without
+ * copying a version literal: `engines.dsh` is the supported range, and the exact
+ * target is that range without its operator. The single-source chain stays
+ * intact — `scripts/dsh-target.mjs` → manifests (held by
+ * `tests/dsh-target.test.mjs`) → this derivation (held by
+ * `tests/preflight.test.mjs`).
  */
-export const HOST_TARGET_VERSION: string = TARGET_VERSION
+interface ControllerManifest {
+  readonly engines?: { readonly dsh?: unknown }
+}
 
-/** Versions this repository holds runtime evidence for (E-01: `TESTED_VERSIONS`). */
-export const HOST_TESTED_VERSIONS: readonly string[] = Object.freeze([...TESTED_VERSIONS])
+const CONTROLLER_MANIFEST: ControllerManifest = JSON.parse(
+  readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+) as ControllerManifest
 
-/** Admission range both manifests declare (E-01: `SUPPORTED_RANGE`). */
-export const HOST_SUPPORTED_RANGE: string = SUPPORTED_RANGE
+const MANIFEST_SUPPORTED_RANGE: unknown = CONTROLLER_MANIFEST.engines?.dsh
+if (typeof MANIFEST_SUPPORTED_RANGE !== 'string' || MANIFEST_SUPPORTED_RANGE.trim() === '') {
+  throw new Error('dsh-mywork: packages/controller/package.json must declare engines.dsh (the supported DSH range)')
+}
+
+/** The target release this build is expected to run on, derived from `engines.dsh`. */
+export const HOST_TARGET_VERSION: string = MANIFEST_SUPPORTED_RANGE.replace(/^(?:>=|>|~|\^|=)\s*/, '').trim()
+
+/** Versions this repository holds runtime evidence for: the declared target itself. */
+export const HOST_TESTED_VERSIONS: readonly string[] = Object.freeze([HOST_TARGET_VERSION])
+
+/** Admission range both manifests declare (E-01: `engines.dsh`). */
+export const HOST_SUPPORTED_RANGE: string = MANIFEST_SUPPORTED_RANGE
 
 /**
  * Services this deployment cannot serve its ports without (E-03 required set).

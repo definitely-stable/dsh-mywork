@@ -58,3 +58,24 @@ Classes and behaviour:
 ## 5. Status
 
 **`READY_FOR_REVIEW`** — D-1 fixed and mutation-controlled (`inspect`-preferred reader + 0.2.2 `sessionQuery.observeSession` fallback + typed refusal; 0.2.2-shape mount registers adapters, mutation red), E-03 host-version classes + required-service fail-closed + structured `mywork/host-preflight` event + web fail-state contract with boot self-check; 23/23 focused tests green twice, typecheck clean, negative control recorded. One honest partial: panel rendering of the web fail state (view.ts out of scope → P-25/P-28).
+
+## 6. P-15 fix: boundary-clean target derivation (M1 gate attempt 3 failure)
+
+**Defect (P-15 gate attempt 3, only red test):** `tests/boundaries.test.mjs:891` — `controller: packages/controller/src/index.ts must not import "../../../scripts/dsh-target.mjs"`. The infrastructure boundary allows only `./`, `@dsh-mywork/*`, `node:*` and `@deepseek-ai/cordis`; the E-03 preflight's import of the repository script violated it. The boundary rule was **not** weakened.
+
+**Fix (minimal, write scope `packages/controller/src/index.ts` + `tests/preflight.test.mjs` only; no new package, no lock change):**
+1. Removed the `../../../scripts/dsh-target.mjs` import (and the `@ts-expect-error` residue). The controller now derives the target facts from **its own shipped manifest** at module init: `readFileSync(new URL('../package.json', import.meta.url), 'utf8')` (`node:fs` is already an allowed import; the URL resolves identically from `src/index.ts` and `lib/index.js` because both sit one level under the package root).
+2. `HOST_SUPPORTED_RANGE = manifest.engines.dsh` (`^0.2.2-rc.5`); `HOST_TARGET_VERSION` = that range with one leading `>= | > | ~ | ^ | =` operator stripped (`0.2.2-rc.5`); `HOST_TESTED_VERSIONS = [HOST_TARGET_VERSION]`. `classifyHostVersion`, the required-services fail-closed set, the report shape and the `mywork/host-preflight` event are unchanged (behaviour-neutral refactor).
+3. `tests/preflight.test.mjs` imports the single source (`SUPPORTED_RANGE`, `TARGET_VERSION`, `TESTED_VERSIONS` from `scripts/dsh-target.mjs` — tests may import it) and asserts the controller's derived constants are equal to it, preserving the chain: `scripts/dsh-target.mjs` → manifests (held by `tests/dsh-target.test.mjs`) → controller derivation (held by `preflight.test.mjs`).
+
+**Commands / exit codes (pinned Node v24.22.1; pnpm 12.4.2 via explicit `pnpm.mjs`; L-03 form; log `p15-gate-fix.log`):**
+
+| Command | Exit | Observation |
+|---|---|---|
+| `pnpm --filter @dsh-mywork/controller run build` | **0** | `lib/index.js` 2.26 MB, 237 ms |
+| `pnpm --filter @dsh-mywork/controller run typecheck` | **0** | `tsc --noEmit` clean |
+| `node --test tests/boundaries.test.mjs tests/preflight.test.mjs` | **0** | **56/56 pass**, 0 fail/cancelled/skipped (boundaries full suite incl. controller allowlist green) |
+| `node --test tests/dsh-target.test.mjs tests/dsh-target-version.test.mjs` | **0** | 5/5 pass |
+| grep `packages/controller/lib/index.js` for `dsh-target.mjs` | 0 matches | the bundled artifact carries no repository-script import either |
+
+`packages/controller/src/index.ts` retains only a **comment** mentioning the script chain; no import specifier reaches outside the boundary. Full gate is re-run by the Lead (P-15 attempt 4), not here.

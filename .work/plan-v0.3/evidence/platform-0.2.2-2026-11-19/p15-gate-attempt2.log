@@ -1,0 +1,21 @@
+=== P-15 canonical gate attempt2 START 2026-11-19T23:59:32.3961366+05:00 node=v24.22.1 head=d31d411 shim=H:\Repo\DSH-MyWork\.tmp\pnpm-launch ===
+$ node scripts/with-build-lock.mjs workspace node scripts/workspace.mjs check
+workspace: check; logs: H:\Repo\DSH-MyWork\.tmp\checks\30332
+workspace: runtime
+{
+  "node": "24.22.1",
+  "pinnedNode": "24.22.1",
+  "pinned": true,
+  "processSqlite": "3.53.4",
+  "sqliteVersion": "3.53.4",
+  "sqliteSourceId": "2026-07-24 19:02:57 bf7c7f30031888f4e796e429ab3978879485813aaca6f641c7b33e4e09459bcc",
+  "sqliteWalResetSafe": true,
+  "accepted": true,
+  "reasons": []
+}
+check-runtime: PASS
+workspace: typecheck
+workspace: spawnSync H:\Repo\DSH-MyWork\.tmp\pnpm-launch\pnpm ENOENT
+[ELIFECYCLE] Command failed with exit code 1.
+GATE_EXIT=1
+GATE_DURATION_S=2.5

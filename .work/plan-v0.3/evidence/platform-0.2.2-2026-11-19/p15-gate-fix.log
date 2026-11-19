@@ -1,0 +1,6 @@
+CMD: build controller (tsdown)
+BUILD_EXIT=0
+CMD: typecheck controller
+TYPECHECK_EXIT=0
+CMD: node --test tests/boundaries.test.mjs tests/preflight.test.mjs => TEST_EXIT=0
+CMD: node --test tests/dsh-target.test.mjs tests/dsh-target-version.test.mjs => TEST_EXIT=0
