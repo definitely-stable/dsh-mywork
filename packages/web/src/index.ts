@@ -84,6 +84,10 @@ export interface BoardBootSelfCheck {
   start(): void
   stop(): void
   state(): BoardFailState | undefined
+  /** Re-run the probe after a fail state (the panel's retry action owns the button). */
+  retry(): void
+  /** Subscribe to each settled outcome; returns the unsubscribe. */
+  subscribe(listener: () => void): () => void
 }
 
 /**
@@ -107,16 +111,28 @@ export function createBoardBootSelfCheck (
   let current: BoardFailState | undefined
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  const listeners = new Set<() => void>()
+  const notify = (): void => {
+    for (const listener of listeners) listener()
+  }
   const finish = (outcome: BoardProbeOutcome): void => {
     if (stopped) return
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
     current = classifyBoardProbe(outcome)
+    notify()
     report(current)
+  }
+  const run = (): void => {
+    timer = setTimeout(() => { finish({ timedOut: true }) }, timeoutMs)
+    void probe().then(finish, error => { finish({ error }) })
   }
   return {
     start(): void {
       stopped = false
-      timer = setTimeout(() => { finish({ timedOut: true }) }, timeoutMs)
-      void probe().then(finish, error => { finish({ error }) })
+      run()
     },
     stop(): void {
       stopped = true
@@ -125,6 +141,17 @@ export function createBoardBootSelfCheck (
     },
     state(): BoardFailState | undefined {
       return current
+    },
+    retry(): void {
+      // A retry after the plugin fiber stopped would report into a dead page.
+      if (stopped) return
+      run()
+    },
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
     },
   }
 }

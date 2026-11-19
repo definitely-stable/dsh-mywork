@@ -32,6 +32,7 @@ import type {
   RezoneTarget,
   SessionLink,
 } from '@dsh-mywork/contracts'
+import type { BoardBootSelfCheck, BoardFailState } from '../index.ts'
 import { BOARD_LANES, LANE_TONES, laneOfState, type BoardLane, type LaneTone } from './board/lanes.ts'
 import { BOARD_INSPECTOR_MIN_WIDTH_PX } from './board/layout.ts'
 import { createBoardMotion } from './board/motion.ts'
@@ -52,6 +53,12 @@ import {
 
 /** Refusal codes that have their own words; anything else reads as `other`. */
 const KNOWN_REFUSAL_WORDS: ReadonlySet<string> = new Set(KNOWN_REFUSALS)
+
+/** Stable no-op subscription for a panel mounted without a boot self-check. */
+const NO_BOOT_SUBSCRIPTION = (): (() => void) => () => {}
+
+/** Stable "no fail state" snapshot for a panel mounted without a boot self-check. */
+const NO_BOOT_FAIL_STATE = (): BoardFailState | undefined => undefined
 
 /** Attention refusal discriminants that have their own words. */
 const ATTENTION_REFUSAL_WORDS: ReadonlySet<string> = new Set(ATTENTION_REFUSALS)
@@ -209,6 +216,12 @@ export interface BoardPanelProps {
   readonly sessions: SessionNavigation
   /** The on-demand evidence bodies, from the registration's `inject`. */
   readonly evidenceBodies: EvidenceBodies
+  /**
+   * The boot capability self-check (E-03 / plan §6D), from the registration's
+   * `inject`. Absent when the browser half mounts without a probe; the panel
+   * then keeps its existing states.
+   */
+  readonly bootSelfCheck?: BoardBootSelfCheck
   /** Translate, from the registration's `inject`. */
   readonly t: Translate
 }
@@ -304,13 +317,20 @@ function isLive(card: BoardCard): boolean {
  * @param props - the seat's share plus the registration's face.
  */
 export function BoardPanel(props: BoardPanelProps): ReactElement {
-  const { feed, t, actions, moves, attention, sessions, evidenceBodies } = props
+  const { feed, t, actions, moves, attention, sessions, evidenceBodies, bootSelfCheck } = props
   const state = useSyncExternalStore(feed.subscribe, feed.getState)
   const interaction = useSyncExternalStore(moves.subscribe, moves.getState)
   const attentionState = useSyncExternalStore(attention.subscribe, attention.getState)
   // The evidence store is read as an external snapshot too: a body arriving while
   // the inspector is open re-renders the panel without remounting it.
   useSyncExternalStore(evidenceBodies.subscribe, evidenceBodies.version)
+  // The boot self-check is read the same way: its settled outcome re-renders the
+  // panel, so a fail state appears (and a successful retry clears) without a
+  // remount. Both fallbacks are module-stable, so the hook order never changes.
+  const bootFailState = useSyncExternalStore(
+    bootSelfCheck?.subscribe ?? NO_BOOT_SUBSCRIPTION,
+    bootSelfCheck?.state ?? NO_BOOT_FAIL_STATE,
+  )
   const view = props.useStore(snapshot => snapshot)
   const snapshot = state.snapshot
   const groups = useMemo(() => snapshot === undefined ? [] : groupByLane(snapshot), [snapshot])
@@ -388,7 +408,20 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
     h('span', { key: 'keys', id: MOVE_KEYS_ID, className: 'mw-visually-hidden' }, t('move.keys')),
   ]
 
-  if (snapshot === undefined) {
+  if (bootFailState !== undefined) {
+    // A named capability fail state replaces the silent initial states below, so
+    // the operator sees why the board is not there and can retry. Real snapshot
+    // content stays untouched: it renders only when there is no fail state.
+    children.push(h(BoardFailState, {
+      key: 'fail',
+      state: bootFailState,
+      t,
+      onRetry: () => {
+        bootSelfCheck?.retry()
+        void feed.refresh()
+      },
+    }))
+  } else if (snapshot === undefined) {
     children.push(state.link === 'offline'
       ? h(BoardState, { key: 'state', kind: 'offline', t, onRetry: () => void feed.refresh() })
       : h(Skeleton, { key: 'state', t }))
@@ -1663,6 +1696,30 @@ function MoveSheetView(props: {
     h('h2', { className: 'mw-sheet-title', id: headingId }, title),
     h('span', { className: 'mw-card-id' }, `${card.taskId} · ${t(`state.${card.exactState}`)}`)),
   ...body)
+}
+
+/**
+ * The named capability-probe fail state (E-03 / plan §6D): the visible half of
+ * the boot self-check. Never a silent empty board — the state name, the human
+ * words and a real retry button, announced politely to assistive technology.
+ */
+function BoardFailState(props: {
+  readonly state: BoardFailState
+  readonly t: Translate
+  readonly onRetry: () => void
+}): ReactElement {
+  const { state, t, onRetry } = props
+  return h('div', {
+    className: 'mw-state',
+    'data-mw-tone': 'danger',
+    'data-mw-fail-state': state,
+    role: 'status',
+    'aria-live': 'polite',
+  },
+  h('span', { className: 'mw-state-art' }, glyph('plug', 40)),
+  h('h2', { className: 'mw-state-title' }, t(`boardFail.${state}.title`)),
+  h('p', { className: 'mw-state-body' }, t(`boardFail.${state}.body`)),
+  h('button', { type: 'button', className: 'mw-button', onClick: onRetry }, glyph('refresh', 14), t('banner.retry')))
 }
 
 /** Whole-board states that replace the lanes. */

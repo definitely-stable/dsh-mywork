@@ -1,0 +1,1067 @@
+# P-25/P-28 Tier2 evidence logs — campaign 29, board task-36 (m0-target)
+# base HEAD at start f727ea4 (M1 delta verified); tree after: f61d099; pinned Node v24.22.1
+# only new test file tests/web-fail-state.test.mjs; tests/preflight.test.mjs untouched (task-37 scope)
+
+
+====================================================================================================
+## RED — new fail-state suite written before the render existed (built bundle from HEAD a9d4776): 1 pass / 9 fail, named assertions
+## source: .tmp/p25/red-fail-state.log
+====================================================================================================
+✖ renders a named "notMounted" fail state instead of a silent empty board (8.9672ms)
+✖ renders a named "degraded" fail state instead of a silent empty board (7.3934ms)
+✖ renders a named "unauthorized" fail state instead of a silent empty board (1.5953ms)
+✖ renders a named "forbidden" fail state instead of a silent empty board (1.0354ms)
+✖ renders a named "locked" fail state instead of a silent empty board (1.4654ms)
+✖ renders a named "timeout" fail state instead of a silent empty board (1.308ms)
+✖ the Russian reader gets the native ru fail-state dictionary (1.3886ms)
+✖ the de/es/fr/ja/pt/zh readers fall back to the English dictionary by reference (P-14) (1.0024ms)
+✔ ready and empty boards are untouched when the probe has no fail state (3.0427ms)
+✖ retry re-runs the real capability probe and a success clears the fail state (0.3112ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 1
+ℹ fail 9
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 133.3045
+
+✖ failing tests:
+
+test at tests\web-fail-state.test.mjs:98:3
+✖ renders a named "notMounted" fail state instead of a silent empty board (8.9672ms)
+  AssertionError [ERR_ASSERTION]: exactly one named fail-state block renders
+  
+  0 !== 1
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:102:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\web-fail-state.test.mjs:98:3
+✖ renders a named "degraded" fail state instead of a silent empty board (7.3934ms)
+  AssertionError [ERR_ASSERTION]: exactly one named fail-state block renders
+  
+  0 !== 1
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:102:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\web-fail-state.test.mjs:98:3
+✖ renders a named "unauthorized" fail state instead of a silent empty board (1.5953ms)
+  AssertionError [ERR_ASSERTION]: exactly one named fail-state block renders
+  
+  0 !== 1
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:102:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\web-fail-state.test.mjs:98:3
+✖ renders a named "forbidden" fail state instead of a silent empty board (1.0354ms)
+  AssertionError [ERR_ASSERTION]: exactly one named fail-state block renders
+  
+  0 !== 1
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:102:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\web-fail-state.test.mjs:98:3
+✖ renders a named "locked" fail state instead of a silent empty board (1.4654ms)
+  AssertionError [ERR_ASSERTION]: exactly one named fail-state block renders
+  
+  0 !== 1
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:102:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\web-fail-state.test.mjs:98:3
+✖ renders a named "timeout" fail state instead of a silent empty board (1.308ms)
+  AssertionError [ERR_ASSERTION]: exactly one named fail-state block renders
+  
+  0 !== 1
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:102:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\web-fail-state.test.mjs:122:1
+✖ the Russian reader gets the native ru fail-state dictionary (1.3886ms)
+  TypeError [Error]: document.querySelector is not a function
+      at mountStyles (eval at loadClientBundle (file:///H:/Repo/DSH-MyWork/tests/lib/web-bundle.mjs:43:3), <anonymous>:5077:21)
+      at Object.effect (file:///H:/Repo/DSH-MyWork/tests/lib/web-bundle.mjs:131:23)
+      at Module.mountBoard (eval at loadClientBundle (file:///H:/Repo/DSH-MyWork/tests/lib/web-bundle.mjs:43:3), <anonymous>:5146:6)
+      at pageWith (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:57:11)
+      at file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:124:22
+      at withDocumentLang (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:85:18)
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:123:9)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+
+test at tests\web-fail-state.test.mjs:133:1
+✖ the de/es/fr/ja/pt/zh readers fall back to the English dictionary by reference (P-14) (1.0024ms)
+  TypeError [Error]: document.querySelector is not a function
+      at mountStyles (eval at loadClientBundle (file:///H:/Repo/DSH-MyWork/tests/lib/web-bundle.mjs:43:3), <anonymous>:5077:21)
+      at Object.effect (file:///H:/Repo/DSH-MyWork/tests/lib/web-bundle.mjs:131:23)
+      at Module.mountBoard (eval at loadClientBundle (file:///H:/Repo/DSH-MyWork/tests/lib/web-bundle.mjs:43:3), <anonymous>:5146:6)
+      at pageWith (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:57:11)
+      at file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:137:24
+      at withDocumentLang (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:85:18)
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:136:11)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+
+test at tests\web-fail-state.test.mjs:158:1
+✖ retry re-runs the real capability probe and a success clears the fail state (0.3112ms)
+  TypeError [Error]: selfCheck.subscribe is not a function
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:167:13)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+RED_EXIT=1
+
+
+====================================================================================================
+## BUILD — web (host contract + client bundle) under build lock, exit 0
+## source: .tmp/p25/build-web.log
+====================================================================================================
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\web\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 9 files
+ℹ lib\index.js        4.10 kB │ gzip: 1.75 kB
+ℹ lib\index.js.map    7.43 kB │ gzip: 2.79 kB
+ℹ lib\index.d.ts.map  0.65 kB │ gzip: 0.37 kB
+ℹ lib\index.d.ts      4.15 kB │ gzip: 1.78 kB
+ℹ 4 files, total: 16.32 kB
+✔ Build complete in 722ms
+web: wrote lib/client.js (214981 bytes) and lib/types/client/index.d.ts
+BUILD_EXIT=0
+
+
+====================================================================================================
+## TYPECHECK — web, exit 0
+## source: .tmp/p25/typecheck-web.log
+====================================================================================================
+
+====================================================================================================
+## GREEN — fail-state suite after the implementation, 10/10
+## source: .tmp/p25/green-fail-state.log
+====================================================================================================
+✔ renders a named "notMounted" fail state instead of a silent empty board (8.9921ms)
+✔ renders a named "degraded" fail state instead of a silent empty board (7.6585ms)
+✔ renders a named "unauthorized" fail state instead of a silent empty board (1.6398ms)
+✔ renders a named "forbidden" fail state instead of a silent empty board (1.1253ms)
+✔ renders a named "locked" fail state instead of a silent empty board (1.3464ms)
+✔ renders a named "timeout" fail state instead of a silent empty board (0.9584ms)
+✔ the Russian reader gets the native ru fail-state dictionary (1.4559ms)
+✔ the de/es/fr/ja/pt/zh readers fall back to the English dictionary by reference (P-14) (6.3897ms)
+✔ ready and empty boards are untouched when the probe has no fail state (2.508ms)
+✔ retry re-runs the real capability probe and a success clears the fail state (25.8818ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 163.5443
+GREEN_EXIT=0
+
+
+====================================================================================================
+## FULL REGRESSION — all web-*.test.mjs + preflight + boundaries, 224/224
+## source: .tmp/p25/full-regression.log
+====================================================================================================
+✔ the domain packages have sources to check (81.0585ms)
+✔ contracts imports nothing outside its own modules (21.8227ms)
+✔ core imports only its own modules and the contracts package (33.5694ms)
+✔ no domain source imports DSH, Beads, or a concrete memory backend (40.7024ms)
+✔ the widened ban catches the platform family the single-name list missed (0.2084ms)
+✔ the cordis allowlist is the only thing that lets a platform import through (0.1997ms)
+✔ the two readers agree on what an import clause is, and reject prose (1.3022ms)
+✔ the domain packages declare no runtime dependencies (0.6106ms)
+✔ the built packages carry exactly the imports they are allowed to (78.1744ms)
+✔ the storage layer builds on Node builtins and the contracts package only (5.7731ms)
+✔ the storage layer depends on no product, no DSH package, and no domain module (6.2182ms)
+✔ the domain packages do not import the storage layer (34.5745ms)
+✔ the built storage package carries only Node builtin imports (1.8766ms)
+✔ the evidence layer builds on Node builtins, the contracts package, and the kernel types (2.6839ms)
+✔ the evidence layer depends on no product, no DSH package, and no domain module (1.9831ms)
+✔ the domain packages do not import the evidence layer (28.6694ms)
+✔ the built evidence package carries only Node builtin imports (1.1428ms)
+✔ the lease layer builds on its own modules, the contracts, the kernel types, and core predicates (1.2616ms)
+✔ the lease layer depends on no product, no DSH package, and no other layer (1.2283ms)
+✔ the domain packages do not import the lease layer (28.4656ms)
+✔ the built lease package carries no external import at all (2.0915ms)
+✔ the execution layer builds on its own modules, the contracts, core, and the kernel types (13.3957ms)
+✔ the execution layer depends on no product, no DSH package, and no other layer (10.4329ms)
+✔ the built execution package inlines its layers and imports only its own builtin (9.2323ms)
+✔ the domain packages do not import the execution layer (23.173ms)
+✔ the board and theme modules exist in both domain packages (0.6094ms)
+✔ the board and theme modules import only their own layer (1.3074ms)
+✔ the board and theme modules depend on no DSH, Beads, HTTP, or UI package (1.3973ms)
+✔ the built domain bundles carry the board projection (1.3963ms)
+✔ every infrastructure package has sources, so no new block is vacuous (0.1171ms)
+✔ the infrastructure packages depend on no product, no extra platform package, and no stray specifier (44.6928ms)
+✔ the controller imports the host runtime, and the allowlist is why that passes (33.9176ms)
+▶ P-13 E-03 host version classification
+  ✔ classifies the tested target, admitted-untested, refused and unknown versions (1.6422ms)
+  ✔ tested versions come from the single target source, not a literal copy (0.2193ms)
+  ✔ derives its target facts from its own manifest in the single-source chain (1.0041ms)
+✔ P-13 E-03 host version classification (17.5789ms)
+▶ D-1 session reader: prefer inspect, fall back to sessionQuery.observeSession
+  ✔ uses the controller inspect when the host still answers it (0.7481ms)
+  ✔ falls back to sessionQuery.observeSession on 0.2.2 and materializes + disposes the lease (0.4218ms)
+  ✔ preserves event.time through the 0.2.2 fallback and tolerates its absence (V-M1 NIT 3.7) (0.3375ms)
+  ✔ refuses with runtime-unavailable when the host answers neither reader (5.4747ms)
+✔ D-1 session reader: prefer inspect, fall back to sessionQuery.observeSession (8.1513ms)
+▶ D-1 mount: 0.2.2 registers the adapters; no reader is a typed refusal
+  ✔ registers both adapters on a 0.2.2-shape host (no inspect, observeSession present) (6.297ms)
+  ✔ registers on a 0.2.1-shape host (inspect present, no sessionQuery) (0.2686ms)
+  ✔ negative control: 0.2.2 controller without the replacement reader is a typed refusal, not a silent skip (0.8567ms)
+  ✔ absent session controller is a typed refusal (0.1847ms)
+✔ D-1 mount: 0.2.2 registers the adapters; no reader is a typed refusal (8.0366ms)
+▶ P-13 preflight report: structured, loud, fail-closed
+  ✔ reports a tested host as ready and shares the target evidence (15.3298ms)
+  ✔ in-range-but-untested host emits a mandatory structured diagnostic (not console.warn only) (19.4144ms)
+  ✔ unsupported host is fail-closed with a typed refusal code (4.7954ms)
+  ✔ missing required service is fail-closed and named (4.4049ms)
+  ✔ a missing sessionController alone is named in the refusal code (V-M1 MINOR 3.2) (7.4911ms)
+  ✔ folds the runtime-mount refusal into the preflight (D-1 fail-closed) (0.2774ms)
+  ✔ publishes the report as one structured event and logs the refusal loudly (2.9642ms)
+✔ P-13 preflight report: structured, loud, fail-closed (55.1654ms)
+▶ P-13 web fail-state contract and boot self-check
+  ✔ the fail-state map is the documented set (0.9637ms)
+  ✔ classifies probe outcomes into the fail-state vocabulary (0.2877ms)
+  ✔ reports the fail state instead of leaving the panel silently empty (negative control) (17.1721ms)
+  ✔ a throwing probe is a fail state, never a silent success (5.9331ms)
+  ✔ times a hung probe out into the timeout state (30.5853ms)
+  ✔ a stopped self-check reports nothing (5.1952ms)
+✔ P-13 web fail-state contract and boot self-check (61.1461ms)
+▶ D-1 source guard: no call site reaches the removed inspect directly
+  ✔ every read goes through readDshSession (0.25ms)
+  ✔ the mount reports a typed refusal instead of a boolean (0.1143ms)
+✔ D-1 source guard: no call site reaches the removed inspect directly (0.4826ms)
+▶ E-03 boot self-check is wired into the client plugin mount (V-M1 MAJOR 3.1)
+  ✔ apply() creates the capability probe, starts it and owns it with ctx.effect (0.3305ms)
+  ✔ the probe requests the MyWork snapshot route and the reporter names the fail state (0.5402ms)
+✔ E-03 boot self-check is wired into the client plugin mount (V-M1 MAJOR 3.1) (1.0034ms)
+✔ T08-F2: no resolve controls without the published command surface and capability (51.0199ms)
+✔ T08-F2: exactly the published actions render, in the server's order (10.9269ms)
+✔ T08-F2: an action the capability does not publish cannot be opened or sent (14.1181ms)
+✔ T08-F2: the missing evidence is explained and the withheld action is absent (2.4458ms)
+✔ T08-F2: a capability that publishes no action says so instead of guessing (2.167ms)
+✔ T08-F2: the note is required for a terminal action and the request carries the published revision (4.9594ms)
+✔ T08-F2: Escape closes the sheet without resolving, and nothing is sent (4.2605ms)
+✔ T08-F2: retry needs no note, and an unrecorded card's request names no trigger (6.4018ms)
+✔ T08-F2: a card in flight cannot be resolved twice (3.6685ms)
+✔ T08-F2: a typed refusal closes the sheet, shows its code and re-reads the board (3.1756ms)
+✔ T08-F2: a note refusal keeps the sheet and the typed note, and says why inside it (4.0746ms)
+✔ T08-F2: an answer that never arrived is an alert, and the next snapshot settles it (2.5854ms)
+✔ T08-F2: an unconfirmed answer the board does not settle is an alert, never a success (5.3699ms)
+✔ T08-F2: a typed state-unknown answer is an alert naming unknown-outcome (D-38) (3.7073ms)
+✔ T08-F2: closing the resolve sheet returns focus to the card, then to all statuses when it left the board (2.7756ms)
+✔ T08-F2: the inspector reads the card's pending decision from the owner route (2.6007ms)
+✔ T08-F2: a choice that needs no reason is answered at once with the published revision and epoch (3.4417ms)
+✔ T08-F2: a choice that needs a reason asks for it before any answer is sent (3.8781ms)
+✔ T08-F2: an answer whose reply was lost is an alert, never a silent success (2.8421ms)
+✔ T08-F2: a decision closed meanwhile disappears instead of being answered again (2.3493ms)
+✔ T08-F2: an inferred trigger is marked as inferred and the card waits on a person (1.7609ms)
+✔ T08-F2 limit: the badge reads the published decision, not an unpublished attempt state (2.723ms)
+✔ T08-F2 review fix: a lease-less snapshot's derived trigger stays inferred, never "recorded" (3.468ms)
+✔ T08-F2: a card whose trigger was never recorded says so, in the card and in the inspector (1.6536ms)
+✔ T08-F2: a recorded trigger names its provenance in the inspector (1.6573ms)
+✔ T08-F2: every action, evidence token and refusal the contract publishes has words (0.4579ms)
+✔ T08-F2: no stop control is invented — only the published capability renders (3.3325ms)
+✔ T08-F2: the resolve styles exist and honour the motion preference (0.6074ms)
+✔ B-04: six visible lanes, with cancelled and superseded kept in the semantic mapping (3.6076ms)
+✔ B-04: needs-attention is an exception and blocked is queued work (ADR-030 §3) (0.3194ms)
+✔ B-05: visible lanes exclude ideas and the closed history without changing contract zones (0.3167ms)
+✔ B-30: the strip takes over at 1099 px and the list below 640 px (0.3157ms)
+✔ B-29: the bundle carries no colour literal, and every bridged token has a fallback (1.7626ms)
+✔ B-29: motion and contrast preferences are honoured by the stylesheet (0.4159ms)
+✔ B-29: ru and en dictionaries carry the same closed key set, none empty (2.0118ms)
+✔ feed: a frame with the held cursor never refetches; a new cursor refetches once (11.6521ms)
+✔ feed: concurrent refreshes coalesce, and a first failure reads as offline (1.246ms)
+✔ feed: the stream stays open for a grace period after the last view unmounts (0.5656ms)
+✔ feed: only a well-formed envelope is a snapshot (0.2074ms)
+✔ B-31: every card renders once, in its lane, with its exact state as a machine word (20.0347ms)
+✔ B-31: an attention card names its concrete trigger; others carry none (22.1009ms)
+✔ B-33: a degraded snapshot shows its age, marks stale lanes and offers a reachable retry (16.2229ms)
+✔ B-33: unavailable, offline, empty and loading never look alike (15.5891ms)
+✔ B-26: the page retains the feed while mounted, and unloading removes every registration (2.0194ms)
+✔ B-29: the locale service supplies the words when the page has one (1.9464ms)
+✔ review M2: a stream the browser closed for good is reopened with backoff, and the board re-read (5.4275ms)
+✔ SSE pressure: reopening an existing stream refreshes the snapshot without an invalidate (4.7519ms)
+✔ review M2: a failed first read retries on its own, and a stream that opens later fetches (3.3785ms)
+✔ review m5: a degraded board that never read anything does not date cards it does not have (2.1056ms)
+✔ review NIT: a persisted focus that names no lane shows every lane (1.8379ms)
+✔ GUI preview: all-status control clears a focused lane without changing cards (3.1561ms)
+✔ GUI adoption: a persisted closed lane falls back to all visible tasks and honest counts (1.7681ms)
+✔ GUI adoption: closed-only history shows a board empty state without claiming the graph is empty (1.2963ms)
+✔ GUI preview: selected task opens an independent inspector; its close preserves lane focus (2.872ms)
+✔ GUI preview: inspector retains the concrete attention trigger (2.4744ms)
+✔ T08-F2: the card shows the trigger the capability published, its provenance and the waiting badge (1.6152ms)
+✔ T08-F2: an unrecorded trigger is shown as not recorded rather than invented (1.5445ms)
+✔ T08-F2: the inspector footer renders only what the card capability published (41.5713ms)
+✔ GUI adoption: an externally removed inspector restores only its own focus (3.2306ms)
+✔ T10: the single inspector renders the batched facts, their provenance and the evidence refs (2.2362ms)
+✔ T10: an evidence body is read on demand through the bounded route, never carried in the snapshot (4.9745ms)
+✔ T10: a refused evidence body is shown as the server code and not retried by itself (2.6874ms)
+✔ drag edge scrolling is proportional, bounded and stationary away from the edges (1.0737ms)
+✔ drag scrolling updates the gap and stops at drop, outside the board and on disposal (0.8678ms)
+✔ renders a named "notMounted" fail state instead of a silent empty board (15.7899ms)
+✔ renders a named "degraded" fail state instead of a silent empty board (21.5417ms)
+✔ renders a named "unauthorized" fail state instead of a silent empty board (3.19ms)
+✔ renders a named "forbidden" fail state instead of a silent empty board (1.5971ms)
+✔ renders a named "locked" fail state instead of a silent empty board (2.2123ms)
+✔ renders a named "timeout" fail state instead of a silent empty board (1.6061ms)
+✔ the Russian reader gets the native ru fail-state dictionary (2.25ms)
+✔ the de/es/fr/ja/pt/zh readers fall back to the English dictionary by reference (P-14) (9.8626ms)
+✔ ready and empty boards are untouched when the probe has no fail state (3.9476ms)
+✔ retry re-runs the real capability probe and a success clears the fail state (37.0316ms)
+✔ P-14: the policy declares the eight platform locales and an English fallback (1.7053ms)
+✔ P-14: every platform locale is registered exactly once; ru keeps its native dictionary (0.2774ms)
+✔ P-14: the non-native locales deliberately share the English dictionary (0.2148ms)
+✔ P-14: dictionaryFor resolves regional and unsupported ids deliberately (0.3795ms)
+✔ P-14: staticTranslate resolves every key for every locale and never breaks on de/fr document.lang (1.6184ms)
+✔ layout motion waits for an own confirmed pointer move and never replays its receipt (1.7398ms)
+✔ keyboard, refusal, resized and scrolled layouts do not get positional motion (0.4166ms)
+✔ layout reads stay bounded on a 2000-card column scrolled near its end (1.5764ms)
+✔ reduced motion suppresses translation and removes its listener on dispose (0.2795ms)
+✔ GUI review: a late moved answer cannot replace another card's draft or take its focus (19.1107ms)
+✔ GUI review: a late refused answer cannot replace another card's draft or take its focus (8.6316ms)
+✔ GUI review: ending a drag before its first animation frame cannot leave lanes dimmed (3.5262ms)
+✔ GUI review: an earlier refusal stays inside the active move dialog instead of covering its actions (3.1603ms)
+✔ B-35 (а): while a card is dragged, exactly the lanes the server allows are lit — for all 16 states (19.6013ms)
+✔ B-35 (а): a refused lane takes no drop; a lit one does, and names why a refusal is refused (1.5039ms)
+✔ B-35 (б): a drop writes nothing in the UI — it sends one intent and waits for the server (3.2204ms)
+✔ B-35 (в): a drop into blocked without a reason opens the reason step and sends nothing (4.573ms)
+✔ B-35 (г): cancellation remains available from the menu after removing the closed column (2.5992ms)
+✔ B-35 (д): two gestures are two operation ids against the same revision — the server keeps one (2.3029ms)
+✔ B-35 (е): the UI speaks reorder and rezone; board.move is gone from the package (2.6244ms)
+✔ B-35: a refusal is an alert with its words, and a stale one re-reads the board (5.6088ms)
+✔ B-35: a card in flight is marked busy and cannot be dragged again (1.6942ms)
+✔ review M2: in a lane of two zones, the card lands among the cards of its target zone (1.8892ms)
+✔ B-35: a read-only board (no moves in the snapshot) offers no drag and no move control (0.9932ms)
+✔ B-35: the queue lane draws two zones, so the card under the pointer names the target state (0.2349ms)
+✔ B-34: M opens the move menu with exactly the server's targets; Escape closes it (1.4941ms)
+✔ B-34: choosing a target that needs no reason sends at once; one that does asks first (3.4642ms)
+✔ B-34: Alt+ArrowUp / Alt+ArrowDown reorder inside the zone with the right neighbours (2.1897ms)
+✔ B-34: the reorder steps skip the other zone a lane draws (0.3435ms)
+✔ B-34: a card that cannot change state says so in its menu and still offers the order steps (1.6537ms)
+✔ B-34: every move control is a button reachable by Tab, announced with its shortcut (1.1775ms)
+✔ review M2: letting a card go in its own gap is no move at all; a gap elsewhere is exactly that gap (2.4065ms)
+✔ review M2: a card alone in its zone, dropped anywhere in its own lane, stays put (2.2323ms)
+✔ review M3: the gap under the pointer shows an insertion line, and only in a lane that takes the card (2.1008ms)
+✔ review m8: with one lane focused, the rail segments of the card's targets take the drop (1.7857ms)
+✔ review m6: the revision sent is the one the gesture saw, not the one at confirm time (2.0842ms)
+✔ review m4: a state change whose place was lost is reported as partial, not as "did not move" (2.2957ms)
+✔ review m10: a refusal stays until dismissed; a landed move is announced in a region that is always there (4.0685ms)
+✔ review m10: closing the sheet asks for focus back on the card (1.2534ms)
+✔ review m11: a finished card is told apart from one its run moves (1.1892ms)
+✔ layout: a lane scrolls its own cards under a fixed header, so a long lane never spills (2.571ms)
+✔ review m1: M opens the menu by the physical key, so a Russian layout works too (1.0464ms)
+✔ review M1: after a keyboard move focus is asked for only once the card is where the board shows it (2.1102ms)
+✔ review m6: an id that cannot be made is an unknown outcome, not a silent nothing (1.8196ms)
+✔ review m11: a refused sheet move keeps the sheet and the typed reason, and says why inside it (2.1924ms)
+✔ review m10/m11: a sheet or a drag whose card left the board ends with it (0.4781ms)
+✔ live check: an unknown outcome is settled by the next board — a card that shows its new state did move (1.7312ms)
+✔ delta review: "unknown" and "internal" answers are unknown outcomes the next board settles (4.3185ms)
+✔ GUI preview: inspector M opens the selected task move menu (2.2994ms)
+✔ GUI preview: inspector Alt+Down preserves keyboard reorder (1.1026ms)
+✔ GUI preview: a late reorder answer leaves another inspector focused (1.7163ms)
+✔ GUI review: a move out of a focused lane returns focus to all statuses (1.4118ms)
+✔ GUI adoption: a hidden closed inspector does not swallow a visible task focus return (1.2844ms)
+✔ motion receipts are pointer-only, server-confirmed and never enter the API intent (2.4484ms)
+✔ drag insertion on a large lane measures a logarithmic number of card rectangles (22.1685ms)
+✔ cancelling explains that the task leaves the board instead of promising a closed column (1.2223ms)
+✔ three exact routes are produced, at the documented paths (1.4736ms)
+✔ a composed operator adds the resolve-attention route as a fourth exact path (0.2914ms)
+✔ snapshot: a rejected request is answered 403 or 401 before the board is touched (1.4884ms)
+✔ snapshot: without a connection service every request fails closed with 503 (0.2669ms)
+✔ snapshot: a fence that throws is a refusal, not a pass (0.29ms)
+✔ snapshot: a non-GET method is 405 with an allow header, JSON error, no fence and no board (0.5574ms)
+✔ events: a rejected request is answered 403 or 401 before the board is touched (0.4625ms)
+✔ events: without a connection service every request fails closed with 503 (0.1042ms)
+✔ events: a fence that throws is a refusal, not a pass (0.2258ms)
+✔ events: a non-GET method is 405 with an allow header, JSON error, no fence and no board (0.3223ms)
+✔ snapshot: GET returns the envelope with no-store and the exact snapshot (0.2494ms)
+✔ snapshot: HEAD answers the headers without a body (0.1261ms)
+✔ snapshot: a board failure is a 500 envelope that leaks no message, stack or path (0.2613ms)
+✔ events: headers, retry, and the current frame as an id + data event (0.3386ms)
+✔ events: ?after= equal to the current cursor suppresses the initial frame (0.2146ms)
+✔ events: Last-Event-ID is honoured like ?after=, and a stale cursor still gets the current frame (0.2463ms)
+✔ events: a frame is never written twice for the same cursor (0.1864ms)
+✔ events: a board that has not read yet produces its first frame from the first read (0.2622ms)
+✔ events: the heartbeat is a comment on the injected interval and is not a frame (0.2627ms)
+✔ events: close clears the interval and unsubscribes exactly once, whichever side closes (0.5429ms)
+✔ events: a connection that closes before the first read finishes leaves nothing behind (10.4616ms)
+✔ events: a write that throws closes the stream instead of escaping (0.4385ms)
+✔ SSE pressure: initial closes a slow writer and stops its buffer growth (3.1687ms)
+✔ SSE pressure: invalidate closes a slow writer and stops its buffer growth (1.3074ms)
+✔ SSE pressure: heartbeat closes a slow writer and stops its buffer growth (1.3067ms)
+✔ review M1: closeAll ends every open stream, its keep-alive and its subscription (0.6848ms)
+✔ review M1: a board that stops ends the streams built on it (0.3703ms)
+✔ review NIT: open streams are capped, and the cap answers 503 after the fence (0.2145ms)
+✔ T10: a composed evidence reader adds the bounded body route as a fourth exact path (0.146ms)
+✔ T10: the evidence route fences before the store is touched (0.4019ms)
+✔ T10: the evidence route serves one body with the board headers (0.3537ms)
+✔ T10: a malformed or method-mismatched evidence request never reaches the reader (0.4838ms)
+✔ T10: every evidence refusal maps onto a stable HTTP status and code (0.3815ms)
+✔ T10: a throwing evidence reader is a 500 without its message (0.235ms)
+ℹ tests 224
+ℹ suites 7
+ℹ pass 224
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 744.0356
+FULL_EXIT=0
+
+
+====================================================================================================
+## NEGATIVE CONTROL 1 (render removed: bootFailState render disabled) — build exit 0, suite exit 1, 9 named failures
+## source: .tmp/p25/mutation-render-removed.log
+====================================================================================================
+✖ renders a named "notMounted" fail state instead of a silent empty board (9.4208ms)
+✖ renders a named "degraded" fail state instead of a silent empty board (9.0954ms)
+✖ renders a named "unauthorized" fail state instead of a silent empty board (1.7906ms)
+✖ renders a named "forbidden" fail state instead of a silent empty board (1.1753ms)
+✖ renders a named "locked" fail state instead of a silent empty board (1.4586ms)
+✖ renders a named "timeout" fail state instead of a silent empty board (1.0992ms)
+✖ the Russian reader gets the native ru fail-state dictionary (5.0564ms)
+✖ the de/es/fr/ja/pt/zh readers fall back to the English dictionary by reference (P-14) (1.6105ms)
+✔ ready and empty boards are untouched when the probe has no fail state (4.2525ms)
+✖ retry re-runs the real capability probe and a success clears the fail state (14.2261ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 1
+ℹ fail 9
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 150.7402
+
+✖ failing tests:
+
+test at tests\web-fail-state.test.mjs:111:3
+✖ renders a named "notMounted" fail state instead of a silent empty board (9.4208ms)
+  AssertionError [ERR_ASSERTION]: exactly one named fail-state block renders
+  
+  0 !== 1
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:115:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\web-fail-state.test.mjs:111:3
+✖ renders a named "degraded" fail state instead of a silent empty board (9.0954ms)
+  AssertionError [ERR_ASSERTION]: exactly one named fail-state block renders
+  
+  0 !== 1
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:115:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\web-fail-state.test.mjs:111:3
+✖ renders a named "unauthorized" fail state instead of a silent empty board (1.7906ms)
+  AssertionError [ERR_ASSERTION]: exactly one named fail-state block renders
+  
+  0 !== 1
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:115:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\web-fail-state.test.mjs:111:3
+✖ renders a named "forbidden" fail state instead of a silent empty board (1.1753ms)
+  AssertionError [ERR_ASSERTION]: exactly one named fail-state block renders
+  
+  0 !== 1
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:115:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\web-fail-state.test.mjs:111:3
+✖ renders a named "locked" fail state instead of a silent empty board (1.4586ms)
+  AssertionError [ERR_ASSERTION]: exactly one named fail-state block renders
+  
+  0 !== 1
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:115:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\web-fail-state.test.mjs:111:3
+✖ renders a named "timeout" fail state instead of a silent empty board (1.0992ms)
+  AssertionError [ERR_ASSERTION]: exactly one named fail-state block renders
+  
+  0 !== 1
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:115:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\web-fail-state.test.mjs:135:1
+✖ the Russian reader gets the native ru fail-state dictionary (5.0564ms)
+  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+  
+    assert.ok(block !== undefined)
+  
+      at file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:139:12
+      at withDocumentLang (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:98:18)
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:136:9)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\web-fail-state.test.mjs:146:1
+✖ the de/es/fr/ja/pt/zh readers fall back to the English dictionary by reference (P-14) (1.6105ms)
+  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+  
+    assert.ok(block !== undefined)
+  
+      at file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:152:14
+      at withDocumentLang (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:98:18)
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:149:11)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\web-fail-state.test.mjs:171:1
+✖ retry re-runs the real capability probe and a success clears the fail state (14.2261ms)
+  TypeError [Error]: Cannot read properties of undefined (reading 'props')
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:192:22)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+MUT_TEST_EXIT=1
+
+
+====================================================================================================
+## NEGATIVE CONTROL 1 RESTORE — view.ts SHA256 restored, build exit 0, suite 10/10
+## source: .tmp/p25/restore-fail-state.log
+====================================================================================================
+✔ renders a named "notMounted" fail state instead of a silent empty board (9.0412ms)
+✔ renders a named "degraded" fail state instead of a silent empty board (7.5601ms)
+✔ renders a named "unauthorized" fail state instead of a silent empty board (1.5582ms)
+✔ renders a named "forbidden" fail state instead of a silent empty board (1.0368ms)
+✔ renders a named "locked" fail state instead of a silent empty board (1.3665ms)
+✔ renders a named "timeout" fail state instead of a silent empty board (1.0212ms)
+✔ the Russian reader gets the native ru fail-state dictionary (1.5447ms)
+✔ the de/es/fr/ja/pt/zh readers fall back to the English dictionary by reference (P-14) (7.2785ms)
+✔ ready and empty boards are untouched when the probe has no fail state (3.5829ms)
+✔ retry re-runs the real capability probe and a success clears the fail state (22.9675ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 166.3471
+RESTORE_TEST_EXIT=0
+
+
+====================================================================================================
+## NEGATIVE CONTROL 2 (retry() -> no-op) — build exit 0, suite exit 1, named retry failure
+## source: .tmp/p25/mutation-retry-noop.log
+====================================================================================================
+✔ renders a named "notMounted" fail state instead of a silent empty board (13.4615ms)
+✔ renders a named "degraded" fail state instead of a silent empty board (8.8174ms)
+✔ renders a named "unauthorized" fail state instead of a silent empty board (1.5877ms)
+✔ renders a named "forbidden" fail state instead of a silent empty board (1.0972ms)
+✔ renders a named "locked" fail state instead of a silent empty board (1.6114ms)
+✔ renders a named "timeout" fail state instead of a silent empty board (1.0283ms)
+✔ the Russian reader gets the native ru fail-state dictionary (1.6185ms)
+✔ the de/es/fr/ja/pt/zh readers fall back to the English dictionary by reference (P-14) (6.7306ms)
+✔ ready and empty boards are untouched when the probe has no fail state (2.5899ms)
+✖ retry re-runs the real capability probe and a success clears the fail state (22.969ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 9
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 164.1449
+
+✖ failing tests:
+
+test at tests\web-fail-state.test.mjs:171:1
+✖ retry re-runs the real capability probe and a success clears the fail state (22.969ms)
+  AssertionError [ERR_ASSERTION]: retry actually re-ran the probe
+  
+  1 !== 2
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/web-fail-state.test.mjs:199:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 2,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+MUT_RETRY_TEST_EXIT=1
+
+
+====================================================================================================
+## NEGATIVE CONTROL 2 RESTORE — web/src/index.ts SHA256 restored, build exit 0, suite 10/10
+## source: .tmp/p25/restore-retry.log
+====================================================================================================
+✔ renders a named "notMounted" fail state instead of a silent empty board (8.6772ms)
+✔ renders a named "degraded" fail state instead of a silent empty board (7.2474ms)
+✔ renders a named "unauthorized" fail state instead of a silent empty board (1.5495ms)
+✔ renders a named "forbidden" fail state instead of a silent empty board (1.0291ms)
+✔ renders a named "locked" fail state instead of a silent empty board (1.4092ms)
+✔ renders a named "timeout" fail state instead of a silent empty board (0.9327ms)
+✔ the Russian reader gets the native ru fail-state dictionary (1.4626ms)
+✔ the de/es/fr/ja/pt/zh readers fall back to the English dictionary by reference (P-14) (6.1889ms)
+✔ ready and empty boards are untouched when the probe has no fail state (2.6237ms)
+✔ retry re-runs the real capability probe and a success clears the fail state (22.2284ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 160.3278
+RESTORE_RETRY_TEST_EXIT=0
+
+
+====================================================================================================
+## FINAL — regression 224/224 and fail-state suite 10/10 after restores
+## source: .tmp/p25/final-regression.log
+====================================================================================================
+✔ the domain packages have sources to check (75.6627ms)
+✔ contracts imports nothing outside its own modules (22.4657ms)
+✔ core imports only its own modules and the contracts package (30.1329ms)
+✔ no domain source imports DSH, Beads, or a concrete memory backend (47.6343ms)
+✔ the widened ban catches the platform family the single-name list missed (0.281ms)
+✔ the cordis allowlist is the only thing that lets a platform import through (0.3119ms)
+✔ the two readers agree on what an import clause is, and reject prose (1.5396ms)
+✔ the domain packages declare no runtime dependencies (1.1432ms)
+✔ the built packages carry exactly the imports they are allowed to (96.3284ms)
+✔ the storage layer builds on Node builtins and the contracts package only (6.9936ms)
+✔ the storage layer depends on no product, no DSH package, and no domain module (7.5098ms)
+✔ the domain packages do not import the storage layer (35.7542ms)
+✔ the built storage package carries only Node builtin imports (2.3238ms)
+✔ the evidence layer builds on Node builtins, the contracts package, and the kernel types (2.8231ms)
+✔ the evidence layer depends on no product, no DSH package, and no domain module (2.7477ms)
+✔ the domain packages do not import the evidence layer (30.5916ms)
+✔ the built evidence package carries only Node builtin imports (1.1926ms)
+✔ the lease layer builds on its own modules, the contracts, the kernel types, and core predicates (1.6148ms)
+✔ the lease layer depends on no product, no DSH package, and no other layer (1.2934ms)
+✔ the domain packages do not import the lease layer (26.8971ms)
+✔ the built lease package carries no external import at all (1.691ms)
+✔ the execution layer builds on its own modules, the contracts, core, and the kernel types (15.5211ms)
+✔ the execution layer depends on no product, no DSH package, and no other layer (11.2064ms)
+✔ the built execution package inlines its layers and imports only its own builtin (9.588ms)
+✔ the domain packages do not import the execution layer (23.438ms)
+✔ the board and theme modules exist in both domain packages (0.7227ms)
+✔ the board and theme modules import only their own layer (1.5211ms)
+✔ the board and theme modules depend on no DSH, Beads, HTTP, or UI package (1.5089ms)
+✔ the built domain bundles carry the board projection (1.4919ms)
+✔ every infrastructure package has sources, so no new block is vacuous (0.1353ms)
+✔ the infrastructure packages depend on no product, no extra platform package, and no stray specifier (47.3033ms)
+✔ the controller imports the host runtime, and the allowlist is why that passes (32.8315ms)
+▶ P-13 E-03 host version classification
+  ✔ classifies the tested target, admitted-untested, refused and unknown versions (1.7046ms)
+  ✔ tested versions come from the single target source, not a literal copy (0.2425ms)
+  ✔ derives its target facts from its own manifest in the single-source chain (0.9333ms)
+✔ P-13 E-03 host version classification (4.3794ms)
+▶ D-1 session reader: prefer inspect, fall back to sessionQuery.observeSession
+  ✔ uses the controller inspect when the host still answers it (1.105ms)
+  ✔ falls back to sessionQuery.observeSession on 0.2.2 and materializes + disposes the lease (0.4058ms)
+  ✔ preserves event.time through the 0.2.2 fallback and tolerates its absence (V-M1 NIT 3.7) (1.6754ms)
+  ✔ refuses with runtime-unavailable when the host answers neither reader (5.3663ms)
+✔ D-1 session reader: prefer inspect, fall back to sessionQuery.observeSession (9.617ms)
+▶ D-1 mount: 0.2.2 registers the adapters; no reader is a typed refusal
+  ✔ registers both adapters on a 0.2.2-shape host (no inspect, observeSession present) (0.7688ms)
+  ✔ registers on a 0.2.1-shape host (inspect present, no sessionQuery) (0.2442ms)
+  ✔ negative control: 0.2.2 controller without the replacement reader is a typed refusal, not a silent skip (0.3579ms)
+  ✔ absent session controller is a typed refusal (0.1713ms)
+✔ D-1 mount: 0.2.2 registers the adapters; no reader is a typed refusal (1.922ms)
+▶ P-13 preflight report: structured, loud, fail-closed
+  ✔ reports a tested host as ready and shares the target evidence (9.6307ms)
+  ✔ in-range-but-untested host emits a mandatory structured diagnostic (not console.warn only) (3.6933ms)
+  ✔ unsupported host is fail-closed with a typed refusal code (8.3609ms)
+  ✔ missing required service is fail-closed and named (3.5937ms)
+  ✔ a missing sessionController alone is named in the refusal code (V-M1 MINOR 3.2) (3.7189ms)
+  ✔ folds the runtime-mount refusal into the preflight (D-1 fail-closed) (0.2333ms)
+  ✔ publishes the report as one structured event and logs the refusal loudly (3.4479ms)
+✔ P-13 preflight report: structured, loud, fail-closed (33.4438ms)
+▶ P-13 web fail-state contract and boot self-check
+  ✔ the fail-state map is the documented set (1.0344ms)
+  ✔ classifies probe outcomes into the fail-state vocabulary (0.2771ms)
+  ✔ reports the fail state instead of leaving the panel silently empty (negative control) (14.0031ms)
+  ✔ a throwing probe is a fail state, never a silent success (5.6006ms)
+  ✔ times a hung probe out into the timeout state (32.9783ms)
+  ✔ a stopped self-check reports nothing (5.7694ms)
+✔ P-13 web fail-state contract and boot self-check (60.3904ms)
+▶ D-1 source guard: no call site reaches the removed inspect directly
+  ✔ every read goes through readDshSession (0.2598ms)
+  ✔ the mount reports a typed refusal instead of a boolean (0.1441ms)
+✔ D-1 source guard: no call site reaches the removed inspect directly (0.5277ms)
+▶ E-03 boot self-check is wired into the client plugin mount (V-M1 MAJOR 3.1)
+  ✔ apply() creates the capability probe, starts it and owns it with ctx.effect (0.2848ms)
+  ✔ the probe requests the MyWork snapshot route and the reporter names the fail state (0.2238ms)
+✔ E-03 boot self-check is wired into the client plugin mount (V-M1 MAJOR 3.1) (0.6359ms)
+✔ T08-F2: no resolve controls without the published command surface and capability (55.9187ms)
+✔ T08-F2: exactly the published actions render, in the server's order (2.6268ms)
+✔ T08-F2: an action the capability does not publish cannot be opened or sent (8.053ms)
+✔ T08-F2: the missing evidence is explained and the withheld action is absent (2.2504ms)
+✔ T08-F2: a capability that publishes no action says so instead of guessing (2.4571ms)
+✔ T08-F2: the note is required for a terminal action and the request carries the published revision (6.5263ms)
+✔ T08-F2: Escape closes the sheet without resolving, and nothing is sent (4.7044ms)
+✔ T08-F2: retry needs no note, and an unrecorded card's request names no trigger (5.0686ms)
+✔ T08-F2: a card in flight cannot be resolved twice (2.9027ms)
+✔ T08-F2: a typed refusal closes the sheet, shows its code and re-reads the board (3.3214ms)
+✔ T08-F2: a note refusal keeps the sheet and the typed note, and says why inside it (4.1132ms)
+✔ T08-F2: an answer that never arrived is an alert, and the next snapshot settles it (6.2871ms)
+✔ T08-F2: an unconfirmed answer the board does not settle is an alert, never a success (4.7686ms)
+✔ T08-F2: a typed state-unknown answer is an alert naming unknown-outcome (D-38) (3.3942ms)
+✔ T08-F2: closing the resolve sheet returns focus to the card, then to all statuses when it left the board (3.2052ms)
+✔ T08-F2: the inspector reads the card's pending decision from the owner route (2.486ms)
+✔ T08-F2: a choice that needs no reason is answered at once with the published revision and epoch (4.3556ms)
+✔ T08-F2: a choice that needs a reason asks for it before any answer is sent (3.7635ms)
+✔ T08-F2: an answer whose reply was lost is an alert, never a silent success (4.0419ms)
+✔ T08-F2: a decision closed meanwhile disappears instead of being answered again (2.725ms)
+✔ T08-F2: an inferred trigger is marked as inferred and the card waits on a person (1.7811ms)
+✔ T08-F2 limit: the badge reads the published decision, not an unpublished attempt state (4.4132ms)
+✔ T08-F2 review fix: a lease-less snapshot's derived trigger stays inferred, never "recorded" (4.0438ms)
+✔ T08-F2: a card whose trigger was never recorded says so, in the card and in the inspector (2.9139ms)
+✔ T08-F2: a recorded trigger names its provenance in the inspector (1.5723ms)
+✔ T08-F2: every action, evidence token and refusal the contract publishes has words (0.4953ms)
+✔ T08-F2: no stop control is invented — only the published capability renders (1.683ms)
+✔ T08-F2: the resolve styles exist and honour the motion preference (0.5052ms)
+✔ B-04: six visible lanes, with cancelled and superseded kept in the semantic mapping (2.6151ms)
+✔ B-04: needs-attention is an exception and blocked is queued work (ADR-030 §3) (0.327ms)
+✔ B-05: visible lanes exclude ideas and the closed history without changing contract zones (0.3169ms)
+✔ B-30: the strip takes over at 1099 px and the list below 640 px (0.3347ms)
+✔ B-29: the bundle carries no colour literal, and every bridged token has a fallback (1.786ms)
+✔ B-29: motion and contrast preferences are honoured by the stylesheet (0.2616ms)
+✔ B-29: ru and en dictionaries carry the same closed key set, none empty (1.2318ms)
+✔ feed: a frame with the held cursor never refetches; a new cursor refetches once (13.5329ms)
+✔ feed: concurrent refreshes coalesce, and a first failure reads as offline (1.1213ms)
+✔ feed: the stream stays open for a grace period after the last view unmounts (0.6009ms)
+✔ feed: only a well-formed envelope is a snapshot (0.172ms)
+✔ B-31: every card renders once, in its lane, with its exact state as a machine word (21.0385ms)
+✔ B-31: an attention card names its concrete trigger; others carry none (14.6583ms)
+✔ B-33: a degraded snapshot shows its age, marks stale lanes and offers a reachable retry (11.1592ms)
+✔ B-33: unavailable, offline, empty and loading never look alike (17.5658ms)
+✔ B-26: the page retains the feed while mounted, and unloading removes every registration (3.1515ms)
+✔ B-29: the locale service supplies the words when the page has one (2.377ms)
+✔ review M2: a stream the browser closed for good is reopened with backoff, and the board re-read (7.2802ms)
+✔ SSE pressure: reopening an existing stream refreshes the snapshot without an invalidate (6.9509ms)
+✔ review M2: a failed first read retries on its own, and a stream that opens later fetches (3.8752ms)
+✔ review m5: a degraded board that never read anything does not date cards it does not have (2.0169ms)
+✔ review NIT: a persisted focus that names no lane shows every lane (1.8865ms)
+✔ GUI preview: all-status control clears a focused lane without changing cards (3.5084ms)
+✔ GUI adoption: a persisted closed lane falls back to all visible tasks and honest counts (2.6567ms)
+✔ GUI adoption: closed-only history shows a board empty state without claiming the graph is empty (1.5287ms)
+✔ GUI preview: selected task opens an independent inspector; its close preserves lane focus (3.3324ms)
+✔ GUI preview: inspector retains the concrete attention trigger (2.3344ms)
+✔ T08-F2: the card shows the trigger the capability published, its provenance and the waiting badge (1.5965ms)
+✔ T08-F2: an unrecorded trigger is shown as not recorded rather than invented (4.5831ms)
+✔ T08-F2: the inspector footer renders only what the card capability published (37.1231ms)
+✔ GUI adoption: an externally removed inspector restores only its own focus (4.4786ms)
+✔ T10: the single inspector renders the batched facts, their provenance and the evidence refs (2.6965ms)
+✔ T10: an evidence body is read on demand through the bounded route, never carried in the snapshot (5.2425ms)
+✔ T10: a refused evidence body is shown as the server code and not retried by itself (3.3798ms)
+✔ drag edge scrolling is proportional, bounded and stationary away from the edges (1.2425ms)
+✔ drag scrolling updates the gap and stops at drop, outside the board and on disposal (4.385ms)
+✔ renders a named "notMounted" fail state instead of a silent empty board (16.0597ms)
+✔ renders a named "degraded" fail state instead of a silent empty board (19.7958ms)
+✔ renders a named "unauthorized" fail state instead of a silent empty board (2.9918ms)
+✔ renders a named "forbidden" fail state instead of a silent empty board (2.3478ms)
+✔ renders a named "locked" fail state instead of a silent empty board (2.4848ms)
+✔ renders a named "timeout" fail state instead of a silent empty board (1.4748ms)
+✔ the Russian reader gets the native ru fail-state dictionary (2.6428ms)
+✔ the de/es/fr/ja/pt/zh readers fall back to the English dictionary by reference (P-14) (10.7938ms)
+✔ ready and empty boards are untouched when the probe has no fail state (3.8821ms)
+✔ retry re-runs the real capability probe and a success clears the fail state (25.2917ms)
+✔ P-14: the policy declares the eight platform locales and an English fallback (1.7057ms)
+✔ P-14: every platform locale is registered exactly once; ru keeps its native dictionary (0.2974ms)
+✔ P-14: the non-native locales deliberately share the English dictionary (0.2354ms)
+✔ P-14: dictionaryFor resolves regional and unsupported ids deliberately (0.3618ms)
+✔ P-14: staticTranslate resolves every key for every locale and never breaks on de/fr document.lang (1.5851ms)
+✔ layout motion waits for an own confirmed pointer move and never replays its receipt (2.1514ms)
+✔ keyboard, refusal, resized and scrolled layouts do not get positional motion (0.548ms)
+✔ layout reads stay bounded on a 2000-card column scrolled near its end (1.4573ms)
+✔ reduced motion suppresses translation and removes its listener on dispose (0.2969ms)
+✔ GUI review: a late moved answer cannot replace another card's draft or take its focus (16.978ms)
+✔ GUI review: a late refused answer cannot replace another card's draft or take its focus (7.5832ms)
+✔ GUI review: ending a drag before its first animation frame cannot leave lanes dimmed (4.6015ms)
+✔ GUI review: an earlier refusal stays inside the active move dialog instead of covering its actions (3.5826ms)
+✔ B-35 (а): while a card is dragged, exactly the lanes the server allows are lit — for all 16 states (19.0499ms)
+✔ B-35 (а): a refused lane takes no drop; a lit one does, and names why a refusal is refused (1.3002ms)
+✔ B-35 (б): a drop writes nothing in the UI — it sends one intent and waits for the server (3.2743ms)
+✔ B-35 (в): a drop into blocked without a reason opens the reason step and sends nothing (4.7491ms)
+✔ B-35 (г): cancellation remains available from the menu after removing the closed column (3.3429ms)
+✔ B-35 (д): two gestures are two operation ids against the same revision — the server keeps one (2.577ms)
+✔ B-35 (е): the UI speaks reorder and rezone; board.move is gone from the package (3.1305ms)
+✔ B-35: a refusal is an alert with its words, and a stale one re-reads the board (7.371ms)
+✔ B-35: a card in flight is marked busy and cannot be dragged again (2.3526ms)
+✔ review M2: in a lane of two zones, the card lands among the cards of its target zone (1.9024ms)
+✔ B-35: a read-only board (no moves in the snapshot) offers no drag and no move control (1.1803ms)
+✔ B-35: the queue lane draws two zones, so the card under the pointer names the target state (0.2828ms)
+✔ B-34: M opens the move menu with exactly the server's targets; Escape closes it (1.6752ms)
+✔ B-34: choosing a target that needs no reason sends at once; one that does asks first (4.1546ms)
+✔ B-34: Alt+ArrowUp / Alt+ArrowDown reorder inside the zone with the right neighbours (2.1819ms)
+✔ B-34: the reorder steps skip the other zone a lane draws (0.2376ms)
+✔ B-34: a card that cannot change state says so in its menu and still offers the order steps (1.5421ms)
+✔ B-34: every move control is a button reachable by Tab, announced with its shortcut (1.4898ms)
+✔ review M2: letting a card go in its own gap is no move at all; a gap elsewhere is exactly that gap (2.7631ms)
+✔ review M2: a card alone in its zone, dropped anywhere in its own lane, stays put (2.3118ms)
+✔ review M3: the gap under the pointer shows an insertion line, and only in a lane that takes the card (1.8618ms)
+✔ review m8: with one lane focused, the rail segments of the card's targets take the drop (2.0513ms)
+✔ review m6: the revision sent is the one the gesture saw, not the one at confirm time (1.7149ms)
+✔ review m4: a state change whose place was lost is reported as partial, not as "did not move" (2.1348ms)
+✔ review m10: a refusal stays until dismissed; a landed move is announced in a region that is always there (4.5613ms)
+✔ review m10: closing the sheet asks for focus back on the card (1.5749ms)
+✔ review m11: a finished card is told apart from one its run moves (1.2809ms)
+✔ layout: a lane scrolls its own cards under a fixed header, so a long lane never spills (2.8715ms)
+✔ review m1: M opens the menu by the physical key, so a Russian layout works too (1.1705ms)
+✔ review M1: after a keyboard move focus is asked for only once the card is where the board shows it (2.93ms)
+✔ review m6: an id that cannot be made is an unknown outcome, not a silent nothing (2.4602ms)
+✔ review m11: a refused sheet move keeps the sheet and the typed reason, and says why inside it (1.9994ms)
+✔ review m10/m11: a sheet or a drag whose card left the board ends with it (0.403ms)
+✔ live check: an unknown outcome is settled by the next board — a card that shows its new state did move (1.449ms)
+✔ delta review: "unknown" and "internal" answers are unknown outcomes the next board settles (3.6398ms)
+✔ GUI preview: inspector M opens the selected task move menu (2.0149ms)
+✔ GUI preview: inspector Alt+Down preserves keyboard reorder (1.2813ms)
+✔ GUI preview: a late reorder answer leaves another inspector focused (1.6369ms)
+✔ GUI review: a move out of a focused lane returns focus to all statuses (1.5604ms)
+✔ GUI adoption: a hidden closed inspector does not swallow a visible task focus return (1.4319ms)
+✔ motion receipts are pointer-only, server-confirmed and never enter the API intent (2.6288ms)
+✔ drag insertion on a large lane measures a logarithmic number of card rectangles (24.8894ms)
+✔ cancelling explains that the task leaves the board instead of promising a closed column (1.2753ms)
+✔ three exact routes are produced, at the documented paths (1.3755ms)
+✔ a composed operator adds the resolve-attention route as a fourth exact path (0.2855ms)
+✔ snapshot: a rejected request is answered 403 or 401 before the board is touched (1.2275ms)
+✔ snapshot: without a connection service every request fails closed with 503 (0.2722ms)
+✔ snapshot: a fence that throws is a refusal, not a pass (0.3047ms)
+✔ snapshot: a non-GET method is 405 with an allow header, JSON error, no fence and no board (0.5018ms)
+✔ events: a rejected request is answered 403 or 401 before the board is touched (0.4857ms)
+✔ events: without a connection service every request fails closed with 503 (0.1558ms)
+✔ events: a fence that throws is a refusal, not a pass (0.2003ms)
+✔ events: a non-GET method is 405 with an allow header, JSON error, no fence and no board (0.3135ms)
+✔ snapshot: GET returns the envelope with no-store and the exact snapshot (0.3307ms)
+✔ snapshot: HEAD answers the headers without a body (0.1282ms)
+✔ snapshot: a board failure is a 500 envelope that leaks no message, stack or path (0.2841ms)
+✔ events: headers, retry, and the current frame as an id + data event (0.3661ms)
+✔ events: ?after= equal to the current cursor suppresses the initial frame (0.2074ms)
+✔ events: Last-Event-ID is honoured like ?after=, and a stale cursor still gets the current frame (0.2083ms)
+✔ events: a frame is never written twice for the same cursor (0.1936ms)
+✔ events: a board that has not read yet produces its first frame from the first read (0.2093ms)
+✔ events: the heartbeat is a comment on the injected interval and is not a frame (0.2146ms)
+✔ events: close clears the interval and unsubscribes exactly once, whichever side closes (0.3444ms)
+✔ events: a connection that closes before the first read finishes leaves nothing behind (10.3601ms)
+✔ events: a write that throws closes the stream instead of escaping (0.4901ms)
+✔ SSE pressure: initial closes a slow writer and stops its buffer growth (3.7855ms)
+✔ SSE pressure: invalidate closes a slow writer and stops its buffer growth (1.8117ms)
+✔ SSE pressure: heartbeat closes a slow writer and stops its buffer growth (1.4313ms)
+✔ review M1: closeAll ends every open stream, its keep-alive and its subscription (0.7478ms)
+✔ review M1: a board that stops ends the streams built on it (0.5233ms)
+✔ review NIT: open streams are capped, and the cap answers 503 after the fence (0.3964ms)
+✔ T10: a composed evidence reader adds the bounded body route as a fourth exact path (0.2481ms)
+✔ T10: the evidence route fences before the store is touched (0.5301ms)
+✔ T10: the evidence route serves one body with the board headers (0.3178ms)
+✔ T10: a malformed or method-mismatched evidence request never reaches the reader (0.5034ms)
+✔ T10: every evidence refusal maps onto a stable HTTP status and code (0.4141ms)
+✔ T10: a throwing evidence reader is a 500 without its message (0.2266ms)
+ℹ tests 224
+ℹ suites 7
+ℹ pass 224
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 766.7721
+FINAL_REGRESSION_EXIT=0
+
+
+====================================================================================================
+## FINAL typecheck — exit 0
+## source: .tmp/p25/final-typecheck.log
+====================================================================================================
+FINAL_TYPECHECK_EXIT=0
+
+
+====================================================================================================
+## diffstat (tracked sources) and mutation restore hashes
+====================================================================================================
+ packages/web/src/client/index.ts   |  7 +++--
+ packages/web/src/client/locales.ts | 36 ++++++++++++++++++++++
+ packages/web/src/client/view.ts    | 61 ++++++++++++++++++++++++++++++++++++--
+ packages/web/src/index.ts          | 31 +++++++++++++++++--
+ 4 files changed, 129 insertions(+), 6 deletions(-)
+view.ts SHA256 (mutations 1): before==after restore (True); web/src/index.ts SHA256 (mutation 2): before==after restore (True)
+new file: tests/web-fail-state.test.mjs (10 tests)

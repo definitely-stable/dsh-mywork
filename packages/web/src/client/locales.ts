@@ -106,6 +106,18 @@ export interface Dictionary {
   readonly 'state.offline.body': string
   readonly 'state.empty.title': string
   readonly 'state.empty.body': string
+  readonly 'boardFail.notMounted.title': string
+  readonly 'boardFail.notMounted.body': string
+  readonly 'boardFail.degraded.title': string
+  readonly 'boardFail.degraded.body': string
+  readonly 'boardFail.unauthorized.title': string
+  readonly 'boardFail.unauthorized.body': string
+  readonly 'boardFail.forbidden.title': string
+  readonly 'boardFail.forbidden.body': string
+  readonly 'boardFail.locked.title': string
+  readonly 'boardFail.locked.body': string
+  readonly 'boardFail.timeout.title': string
+  readonly 'boardFail.timeout.body': string
   readonly 'time.now': string
   readonly 'time.minutes': string
   readonly 'time.hours': string
@@ -347,6 +359,18 @@ const en: Words = {
   'state.offline.body': 'The controller did not answer. Check that the MyWork plugin is enabled, then retry.',
   'state.empty.title': 'No tasks on this board',
   'state.empty.body': 'The task graph is connected. Cancelled and replaced tasks stay in its history; other tasks appear here.',
+  'boardFail.notMounted.title': 'MyWork is not mounted here',
+  'boardFail.notMounted.body': 'The controller half of MyWork is not mounted in this profile, so the board route does not exist. Enable the MyWork controller row, then retry.',
+  'boardFail.degraded.title': 'The board cannot be read',
+  'boardFail.degraded.body': 'The snapshot route failed on the host side. The panel is not empty — it is unavailable. Retry after the controller recovers.',
+  'boardFail.unauthorized.title': 'Sign in to see the board',
+  'boardFail.unauthorized.body': 'The board route refused the request with 401. Sign in to this GUI session, then retry.',
+  'boardFail.forbidden.title': 'This page may not read the board',
+  'boardFail.forbidden.body': 'The board route refused the request with 403 — this browser or origin is not allowed. Check the Host/Origin fence, then retry.',
+  'boardFail.locked.title': 'The board is locked',
+  'boardFail.locked.body': 'The host answered 423: admission is paused or another controller owns the board. Retry when the lock is released.',
+  'boardFail.timeout.title': 'The board did not answer in time',
+  'boardFail.timeout.body': 'The capability probe timed out before the snapshot route answered. Check that the GUI host is running, then retry.',
   'time.now': 'just now',
   'time.minutes': '{n} min ago',
   'time.hours': '{n} h ago',
@@ -639,6 +663,18 @@ const ru: Words = {
   'state.offline.body': 'Контроллер не ответил. Проверьте, что плагин MyWork включён, и повторите.',
   'state.empty.title': 'На доске пока нет задач',
   'state.empty.body': 'Граф задач подключён. Отменённые и заменённые задачи остаются в его истории; остальные появляются здесь.',
+  'boardFail.notMounted.title': 'MyWork здесь не смонтирован',
+  'boardFail.notMounted.body': 'Хостовая половина MyWork не смонтирована в этом профиле, поэтому маршрута доски нет. Включите строку контроллера MyWork и повторите.',
+  'boardFail.degraded.title': 'Доску не удаётся прочитать',
+  'boardFail.degraded.body': 'Маршрут снимка доски отказал на стороне хоста. Панель не пустая — она недоступна. Повторите, когда контроллер восстановится.',
+  'boardFail.unauthorized.title': 'Войдите, чтобы увидеть доску',
+  'boardFail.unauthorized.body': 'Маршрут доски отказал с кодом 401. Войдите в эту сессию GUI и повторите.',
+  'boardFail.forbidden.title': 'Этой странице нельзя читать доску',
+  'boardFail.forbidden.body': 'Маршрут доски отказал с кодом 403 — этот браузер или origin не разрешён. Проверьте Host/Origin-фенс и повторите.',
+  'boardFail.locked.title': 'Доска заблокирована',
+  'boardFail.locked.body': 'Хост ответил 423: приём приостановлен или доской владеет другой контроллер. Повторите, когда блокировка снимется.',
+  'boardFail.timeout.title': 'Доска не ответила вовремя',
+  'boardFail.timeout.body': 'Проба возможностей не дождалась ответа маршрута снимка. Проверьте, что хост GUI запущен, и повторите.',
   'time.now': 'только что',
   'time.minutes': '{n} мин назад',
   'time.hours': '{n} ч назад',

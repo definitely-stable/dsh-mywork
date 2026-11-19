@@ -17,7 +17,7 @@
  */
 
 import { defineStore } from '@deepseek-ai/dsh-client-store'
-import { createBoardBootSelfCheck, type BoardProbeOutcome } from '../index.ts'
+import { createBoardBootSelfCheck, type BoardBootSelfCheck, type BoardProbeOutcome } from '../index.ts'
 import { browserEnvironment, createBoardFeed, createEvidenceBodies, type BoardFeed, type EvidenceBodies } from './feed.ts'
 import { browserMovesEnvironment, createBoardMoves, type BoardMoves } from './moves.ts'
 import { browserAttentionEnvironment, createAttention, type AttentionHandle } from './attention.ts'
@@ -284,6 +284,7 @@ export function apply(ctx: ClientContext): void {
     createAttention(feed, browserAttentionEnvironment()),
     createSessionNavigation(ctx),
     createEvidenceBodies(browserEnvironment()),
+    selfCheck,
   )
 }
 
@@ -297,6 +298,7 @@ export function apply(ctx: ClientContext): void {
  * @param attention - the resolve-attention commands; default: over `feed`, with the browser's facilities.
  * @param sessions - the guarded session navigation; default: over this context's Host services.
  * @param evidenceBodies - the on-demand evidence bodies; default: over the browser's facilities.
+ * @param bootSelfCheck - the E-03 capability self-check the panel renders when it fails; absent in tests.
  */
 export function mountBoard(
   ctx: ClientContext,
@@ -305,6 +307,7 @@ export function mountBoard(
   attention: AttentionHandle = createAttention(feed, browserAttentionEnvironment()),
   sessions: SessionNavigation = createSessionNavigation(ctx),
   evidenceBodies: EvidenceBodies = createEvidenceBodies(browserEnvironment()),
+  bootSelfCheck?: BoardBootSelfCheck,
 ): void {
   const viewStore = createBoardViewStore()
 
@@ -333,7 +336,7 @@ export function mountBoard(
     name: 'main',
     key: MYWORK_PANEL_ID,
     store: viewStore,
-    inject: () => ({ feed, moves, attention, sessions, evidenceBodies, t }),
+    inject: () => ({ feed, moves, attention, sessions, evidenceBodies, bootSelfCheck, t }),
   }, BoardPanel)), 'mywork: board page')
 
   ctx.effect(() => () => {
