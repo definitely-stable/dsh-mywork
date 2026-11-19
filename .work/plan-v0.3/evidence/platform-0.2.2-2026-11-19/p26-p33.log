@@ -1,0 +1,407 @@
+# P-26 + P-33 evidence logs — campaign 29, M4, board task-45 (m0-target)
+# repo HEAD 0629aae1b16995203e8d09867eadc2a851f7183e; pinned Node v24.22.1; cutover already done (M3)
+
+
+====================================================================================================
+## RED — plugin-market test written before the index existed (4 fail: missing docs/plugin-market/index.json)
+## source: .tmp/p26/red-plugin-market.log
+====================================================================================================
+✖ the MyWork index is a format-1 document a reader accepts (dry run) (1.9077ms)
+✖ each listed bundle names the manifest version and the single-source engines range (0.3353ms)
+✖ the draft carries no registry credentials, publishConfig or secret material (D-08: no publication) (0.2228ms)
+✖ a broken index is rejected (negative control for the validator itself) (0.265ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 0
+ℹ fail 4
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 92.2876
+
+✖ failing tests:
+
+test at tests\plugin-market.test.mjs:131:1
+✖ the MyWork index is a format-1 document a reader accepts (dry run) (1.9077ms)
+  AssertionError [ERR_ASSERTION]: missing H:\Repo\DSH-MyWork\docs\plugin-market\index.json — the plugin-market draft was not written
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/plugin-market.test.mjs:132:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\plugin-market.test.mjs:138:1
+✖ each listed bundle names the manifest version and the single-source engines range (0.3353ms)
+  Error: ENOENT: no such file or directory, open 'H:\Repo\DSH-MyWork\docs\plugin-market\index.json'
+      at readFileSync (node:fs:483:20)
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/plugin-market.test.mjs:139:31)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    errno: -4058,
+    code: 'ENOENT',
+    syscall: 'open',
+    path: 'H:\\Repo\\DSH-MyWork\\docs\\plugin-market\\index.json'
+  }
+
+test at tests\plugin-market.test.mjs:154:1
+✖ the draft carries no registry credentials, publishConfig or secret material (D-08: no publication) (0.2228ms)
+  Error: ENOENT: no such file or directory, open 'H:\Repo\DSH-MyWork\docs\plugin-market\index.json'
+      at readFileSync (node:fs:483:20)
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/plugin-market.test.mjs:155:16)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    errno: -4058,
+    code: 'ENOENT',
+    syscall: 'open',
+    path: 'H:\\Repo\\DSH-MyWork\\docs\\plugin-market\\index.json'
+  }
+
+test at tests\plugin-market.test.mjs:163:1
+✖ a broken index is rejected (negative control for the validator itself) (0.265ms)
+  Error: ENOENT: no such file or directory, open 'H:\Repo\DSH-MyWork\docs\plugin-market\index.json'
+      at readFileSync (node:fs:483:20)
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/plugin-market.test.mjs:164:31)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    errno: -4058,
+    code: 'ENOENT',
+    syscall: 'open',
+    path: 'H:\\Repo\\DSH-MyWork\\docs\\plugin-market\\index.json'
+  }
+RED_EXIT=1
+
+
+====================================================================================================
+## GREEN — plugin-market test after the draft index/icon/README (4/4)
+## source: .tmp/p26/green-plugin-market3.log
+====================================================================================================
+✔ the MyWork index is a format-1 document a reader accepts (dry run) (3.5976ms)
+✔ each listed bundle names the manifest version and the single-source engines range (1.1369ms)
+✔ the draft carries no registry credentials, publishConfig or secret material (D-08: no publication) (0.5824ms)
+✔ a broken index is rejected (negative control for the validator itself) (2.5135ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 112.2484
+GREEN3_EXIT=0
+
+
+====================================================================================================
+## APPLY — P-33 append-only markers + status cleanup script result (40 edits)
+## source: .tmp/p26/apply-p33c.log
+====================================================================================================
+{
+  "edits": 40,
+  "list": [
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master :4 status pointer",
+      "line": 4
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-02",
+      "line": 499
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-03",
+      "line": 500
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-04",
+      "line": 501
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-05",
+      "line": 502
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-06",
+      "line": 503
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-07",
+      "line": 504
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-08",
+      "line": 505
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-09",
+      "line": 506
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-10",
+      "line": 507
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-11",
+      "line": 508
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-12",
+      "line": 509
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-13",
+      "line": 510
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-14",
+      "line": 511
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-15",
+      "line": 512
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-19",
+      "line": 516
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-21",
+      "line": 523
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-22",
+      "line": 524
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master R-27",
+      "line": 529
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master closure R-72",
+      "line": 591
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master closure R-79",
+      "line": 601
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master closure R-80",
+      "line": 602
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master closure R-81",
+      "line": 603
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master closure R-82",
+      "line": 604
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master closure R-83",
+      "line": 605
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master closure R-85",
+      "line": 610
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master runtime R-62",
+      "line": 576
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master runtime R-64",
+      "line": 577
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master runtime R-65",
+      "line": 578
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master runtime R-66",
+      "line": 579
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master runtime R-75",
+      "line": 594
+    },
+    {
+      "file": ".work/plan-v0.3/01-MASTER-PLAN.md",
+      "label": "master runtime R-86",
+      "line": 611
+    },
+    {
+      "file": "README.md",
+      "label": "README current status line"
+    },
+    {
+      "file": "README.md",
+      "label": "README :36 pointer"
+    },
+    {
+      "file": "README.md",
+      "label": "README staging row"
+    },
+    {
+      "file": "README.md",
+      "label": "README live row"
+    },
+    {
+      "file": "README.md",
+      "label": "README cutover sentence"
+    },
+    {
+      "file": ".work/plan-v0.3/README.md",
+      "label": "plan README campaign summary"
+    },
+    {
+      "file": ".work/plan-v0.3/24-STAGE5-CONTINUATION-2026-11-02.md",
+      "label": "24 §1.1 current status line"
+    },
+    {
+      "file": ".work/plan-v0.3/29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md",
+      "label": "29 §13 R29-REV-3"
+    }
+  ]
+}
+APPLY3_EXIT=0
+
+
+====================================================================================================
+## CITATION GATE — repository scope, exit 0 PASS
+## source: .tmp/p26/gate-repo.log
+====================================================================================================
+check-plan-citations: scope=full plan=H:\Repo\DSH-MyWork\.work\plan-v0.3 version=0.2.2-rc.5 commit=9c2670d3b target=repository
+check-plan-citations: target=repository — version and commit come from scripts/dsh-target.mjs, not from a source checkout; the positive controls are repository-scoped, not runtime-verified (pass --dsh-checkout for a runtime-anchored run)
+check-plan-citations: PASS (scope=full)
+check-plan-citations: advisory — 25 line references to other plan documents (canon §15.6 prefers step/card IDs; not enforced here)
+  advisory: 01-MASTER-PLAN.md:500
+  advisory: 01-MASTER-PLAN.md:531
+  advisory: 01-MASTER-PLAN.md:567
+  advisory: 01-MASTER-PLAN.md:580
+  advisory: 10-DECISIONS.md:143
+  advisory: 10-DECISIONS.md:278
+  advisory: 10-DECISIONS.md:292
+  advisory: 10-DECISIONS.md:298
+  advisory: 10-DECISIONS.md:300
+  advisory: 10-DECISIONS.md:343
+  advisory: … 15 more
+GATE_REPO_EXIT=0
+
+
+====================================================================================================
+## CITATION GATE — checkout scope (exact target), exit 0 PASS
+## source: .tmp/p26/gate-checkout.log
+====================================================================================================
+check-plan-citations: scope=full plan=H:\Repo\DSH-MyWork\.work\plan-v0.3 version=0.2.2-rc.5 commit=9c2670d3b target=checkout
+check-plan-citations: PASS (scope=full)
+check-plan-citations: advisory — 25 line references to other plan documents (canon §15.6 prefers step/card IDs; not enforced here)
+  advisory: 01-MASTER-PLAN.md:500
+  advisory: 01-MASTER-PLAN.md:531
+  advisory: 01-MASTER-PLAN.md:567
+  advisory: 01-MASTER-PLAN.md:580
+  advisory: 10-DECISIONS.md:143
+  advisory: 10-DECISIONS.md:278
+  advisory: 10-DECISIONS.md:292
+  advisory: 10-DECISIONS.md:298
+  advisory: 10-DECISIONS.md:300
+  advisory: 10-DECISIONS.md:343
+  advisory: … 15 more
+GATE_CHECKOUT_EXIT=0
+
+
+====================================================================================================
+## TESTS — plan-citations-gate (13) + plugin-market (4) = 17/17
+## source: .tmp/p26/tests.log
+====================================================================================================
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'later.txt', LF will be replaced by CRLF the next time Git touches it
+✔ without the corpus the gate reports repository-only scope and still checks the README (89.9945ms)
+✔ a stale citation in the README fails the repository-only scope (91.5364ms)
+✔ an explicitly requested corpus that is missing stays a hard error (77.6757ms)
+✔ with the corpus present the gate reports full scope and the repository target source (100.0391ms)
+✔ full scope fails when the delta document stops naming the runtime version (102.7239ms)
+✔ full scope still fails on a stale citation inside the corpus (100.0649ms)
+✔ the workspace manifests are scanned in either scope (74.045ms)
+✔ an unmarked retired-target citation in an active document fails the gate (103.8621ms)
+✔ the retired target may be cited where the line says it is historical (104.583ms)
+✔ an unmarked retired range in an active document fails the gate (V-M0 §3.2) (104.4225ms)
+✔ the retired range may be cited where the line says it is historical (V-M0 §3.2) (89.0233ms)
+✔ a checkout is the target source and its commit is the positive control (609.389ms)
+✔ a checkout whose HEAD the delta document does not name fails the positive control (1015.1316ms)
+✔ the MyWork index is a format-1 document a reader accepts (dry run) (3.4019ms)
+✔ each listed bundle names the manifest version and the single-source engines range (1.1221ms)
+✔ the draft carries no registry credentials, publishConfig or secret material (D-08: no publication) (0.6643ms)
+✔ a broken index is rejected (negative control for the validator itself) (2.9766ms)
+ℹ tests 17
+ℹ suites 0
+ℹ pass 17
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2852.1167
+TESTS_EXIT=0
+
+
+====================================================================================================
+## append-only proof for 01-MASTER-PLAN (32 changed lines = original + appended marker)
+====================================================================================================
+changedLines=32 appendOnlyPairs=32 bad=[]
+
+## diffstat (my scope)
+ .work/plan-v0.3/01-MASTER-PLAN.md                  | 64 +++++++++++-----------
+ .../plan-v0.3/24-STAGE5-CONTINUATION-2026-11-02.md |  2 +
+ .../29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md      |  1 +
+ .work/plan-v0.3/README.md                          |  2 +
+ README.md                                          | 10 ++--
+ 5 files changed, 43 insertions(+), 36 deletions(-)
+new: docs/plugin-market/{index.json,icon.svg,README.md}; tests/plugin-market.test.mjs

@@ -11,6 +11,8 @@ runtime-композиции; реальный запуск попыток вк�
 положения. Команды оператора B-37 реализованы в T08; их эксплуатационная приёмка
 и оставшиеся задачи этапа 5 ведутся в [плане продолжения](.work/plan-v0.3/24-STAGE5-CONTINUATION-2026-11-02.md).
 
+**Текущий статус (2026-11-20):** идёт кампания 29 — миграция на DSH `0.2.2-rc.5`; M0–M3 приняты, live-GUI переключён на цель (см. §«Статус платформы DSH»), приёмка P-24 и M4 идут. **Stage 5 не закрыт**: открыты T05 (остаток), T09 (объявленные границы), T10 GUI published evidence/deep link, T17; актуальный оперативный срез — [план 24 §1.1](.work/plan-v0.3/24-STAGE5-CONTINUATION-2026-11-02.md), evidence кампании — [.work/plan-v0.3/evidence/platform-0.2.2-2026-11-19/](.work/plan-v0.3/evidence/platform-0.2.2-2026-11-19/).
+
 Исправления ревью Stage 5 от 2026-11-06: lease fencing интеграции и recovery,
 adoption неопределённого reviewer run в той же сессии и отключение медленного SSE
 с обновлением snapshot при reconnect. [Отчёт и проверки](.work/plan-v0.3/evidence/stage5-review-fixes-2026-11-06/REPORT.md).
@@ -33,7 +35,7 @@ artifacts и human receipt зелёный. [Отчёт кампании, рев�
 Открытыми остаются ADR028:403 no-worktree исполнение `non-git-ops`, non-diff
 review path, verification-name evaluator, expiry re-request acceptance,
 HTTP/CLI-публикация (T17) и GUI published evidence; остаток T05-C и остальные
-задачи Stage 5 ведутся по плану продолжения.
+задачи Stage 5 ведутся по плану 24 §1.1 и кампании 29 (статус выше, 2026-11-20).
 
 Ревью перед этапом 5 от 2026-10-15: [.work/plan-v0.3/evidence/pre-stage5-review-2026-10-15.md](.work/plan-v0.3/evidence/pre-stage5-review-2026-10-15.md).
 Там зафиксированы исправления, регрессионные проверки и оставшиеся границы
@@ -428,10 +430,10 @@ Runtime-данные не лежат в репозитории: `@dsh-mywork/sto
 | Роль | DSH | Что это значит |
 |---|---|---|
 | **target** | `0.2.2-rc.5` (tag `dsh-v0.2.2-rc.5`, commit `9c2670d3…`) | цель кампании 2026-11-19: бандлы `controller`/`web` объявляют диапазон `^0.2.2-rc.5` (top-level `engines.dsh` и peer `@deepseek-ai/dsh`); exact-пин CLI в CI — `0.2.2-rc.5` |
-| **staging** | `0.2.2-rc.5` | отдельный source-checkout точного commit; готовится и принимается в кампании 29 — это не production-приёмка |
-| **live** | `0.2.0-rc.2` (исторический) | живой GUI/launcher ещё не переключён; **live не является рабочим MyWork до cutover** — установленный controller пропускается admission'ом, панель не работает |
+| **staging** | `0.2.2-rc.5` | отдельный source-checkout точного commit; принят в кампании 29 (P-17/P-19/P-21) — это не production-приёмка |
+| **live** | `0.2.2-rc.5` | **cutover выполнен 2026-11-20** (P-23 switch+verify PASS; marker `28AE8D7C…`, downtime 22.4 s, pinned Node 24.22.1, live-профиль repack3): оба бандла MyWork активны. `0.2.0-rc.2` — историческая клауза прежнего launcher'а |
 
-Историческая база миграции 2026-10-31 — прежняя цель `0.2.1-rc.5`: она заменена этой кампанией (см. `.work/plan-v0.3/02-PLATFORM-DELTA-0.2.1-rc.5.md`), а выбор цели и следствия дельты зафиксированы в `.work/plan-v0.3/02-PLATFORM-DELTA-0.2.2-rc.5.md`. Cutover, приёмка и откат отслеживаются в `.work/reports/dsh-migration-2026-10-31.md`; план кампании — `.work/plan-v0.3/29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md`.
+Историческая база миграции 2026-10-31 — прежняя цель `0.2.1-rc.5`: она заменена этой кампанией (см. `.work/plan-v0.3/02-PLATFORM-DELTA-0.2.1-rc.5.md`), а выбор цели и следствия дельты зафиксированы в `.work/plan-v0.3/02-PLATFORM-DELTA-0.2.2-rc.5.md`. Cutover, приёмка и откат отслеживаются в `.work/reports/dsh-migration-2026-10-31.md`; план кампании — `.work/plan-v0.3/29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md`. Cutover выполнен 2026-11-20 (P-23 switch/verify PASS, marker `28AE8D7C…`, downtime 22.4 s); post-cutover приёмка — P-24, её evidence — `.work/plan-v0.3/evidence/platform-0.2.2-2026-11-19/cutover/`.
 
 ## Команды
 

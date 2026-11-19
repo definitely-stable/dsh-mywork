@@ -1,0 +1,34 @@
+✔ P-01 target constants are one coherent statement (1.8977ms)
+✔ P-01 both delivered bundles declare the supported range (D-02) (0.8338ms)
+✔ P-01 CI installs the exact target CLI and carries no stale DSH pin (P-04) (0.603ms)
+✔ P-01 README names the target and the range, not the retired single-version claim (P-06) (0.8439ms)
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'later.txt', LF will be replaced by CRLF the next time Git touches it
+✔ without the corpus the gate reports repository-only scope and still checks the README (81.8058ms)
+✔ a stale citation in the README fails the repository-only scope (75.4066ms)
+✔ an explicitly requested corpus that is missing stays a hard error (68.4178ms)
+✔ with the corpus present the gate reports full scope and the repository target source (84.2154ms)
+✔ full scope fails when the delta document stops naming the runtime version (96.4753ms)
+✔ full scope still fails on a stale citation inside the corpus (91.1265ms)
+✔ the workspace manifests are scanned in either scope (78.1308ms)
+✔ an unmarked retired-target citation in an active document fails the gate (97.6461ms)
+✔ the retired target may be cited where the line says it is historical (97.7982ms)
+✔ an unmarked retired range in an active document fails the gate (V-M0 §3.2) (100.3989ms)
+✔ the retired range may be cited where the line says it is historical (V-M0 §3.2) (121.7232ms)
+✔ a checkout is the target source and its commit is the positive control (606.3519ms)
+✔ a checkout whose HEAD the delta document does not name fails the positive control (729.9455ms)
+✔ the MyWork index is a format-1 document a reader accepts (dry run) (3.7939ms)
+✔ each listed bundle names the manifest version and the single-source engines range (1.5904ms)
+✔ the draft carries no registry credentials, publishConfig or secret material (D-08: no publication) (0.8238ms)
+✔ a broken index is rejected (negative control for the validator itself) (3.1336ms)
+ℹ tests 21
+ℹ suites 0
+ℹ pass 21
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2502.7342
+FINAL_TESTS_EXIT=0

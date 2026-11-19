@@ -49,6 +49,8 @@
 
 Проверки, перенос и очистка preview фиксируются в [GUI adoption evidence](evidence/gui-adoption-2026-11-04.md); последующая доводка, serial gate, браузерная проверка и измерения — в [GUI polish evidence](evidence/gui-polish-2026-11-04.md). Корневые build/typecheck/test/check/pack/profile используют общий workspace lock, сборка и проверка типов пакетов последовательные. Прямые package-команды обходят общий lock; параллельный clean/build во время gate запрещён. Этот результат закрывает оформление и часть interaction acceptance T10/B-30…35; session-link/evidence producers, B-37, общий performance gate и финальная профильная приёмка остаются отдельными работами.
 
+**Актуальный статус на 2026-11-20 (append-only; история выше не переписана):** кампания 29 перевела MyWork на DSH `0.2.2-rc.5` — M0/M1 приняты, staging принят (P-17/P-19/P-20/P-21), cutover выполнен (P-23 switch/verify PASS; live-GUI на 0.2.2-rc.5, marker `28AE8D7C…`, pinned Node 24.22.1); идут P-24 и M4. **Stage 5 не закрыт**: открыты T05 (остаток), T09 (объявленные границы), T10 GUI published evidence/deep link, T17. Evidence кампании — `.work/plan-v0.3/evidence/platform-0.2.2-2026-11-19/`. Строка :44 «полный T09 открыт» — историческая формулировка, снятая пометкой :34 (T09 закрыт в объявленном объёме планом 28).
+
 ## 2. Доказательства, метод и ограничения
 
 ### 2.1. Как собирался материал

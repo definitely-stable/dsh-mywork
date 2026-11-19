@@ -1,0 +1,60 @@
+{
+  "format": 1,
+  "title": { "en": "MyWork", "ru": "MyWork" },
+  "description": {
+    "en": "Task graph, board and review pipeline for sustained multi-agent work on DSH",
+    "ru": "Граф задач, доска и конвейер ревью для длительной работы нескольких агентов в DSH"
+  },
+  "plugins": [
+    {
+      "name": "@dsh-mywork/controller",
+      "title": { "en": "MyWork controller", "ru": "MyWork — контроллер" },
+      "description": {
+        "en": "Host half: mounts the control-plane service, board projection, HTTP/SSE routes and owner decisions into a DSH profile",
+        "ru": "Хостовая половина: монтирует сервис control-plane, проекцию доски, HTTP/SSE-маршруты и решения владельца в профиль DSH"
+      },
+      "icon": "icon.svg",
+      "author": "DSH-MyWork",
+      "homepage": "https://github.com/definitely-stable/dsh-mywork",
+      "repository": { "url": "https://github.com/definitely-stable/dsh-mywork", "directory": "packages/controller" },
+      "versions": [
+        {
+          "version": "0.2.0",
+          "publishTimestamp": 1795129224,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/definitely-stable/dsh-mywork",
+            "commit": "0629aae1b16995203e8d09867eadc2a851f7183e",
+            "path": "packages/controller"
+          },
+          "engines": { "dsh": "^0.2.2-rc.5" }
+        }
+      ]
+    },
+    {
+      "name": "@dsh-mywork/web",
+      "title": { "en": "MyWork board", "ru": "MyWork — доска" },
+      "description": {
+        "en": "Browser half: the board panel with lanes, cards, moves, attention and the capability fail state",
+        "ru": "Браузерная половина: панель доски с колонками, карточками, перемещениями, вниманием и fail-state возможностей"
+      },
+      "icon": "icon.svg",
+      "author": "DSH-MyWork",
+      "homepage": "https://github.com/definitely-stable/dsh-mywork",
+      "repository": { "url": "https://github.com/definitely-stable/dsh-mywork", "directory": "packages/web" },
+      "versions": [
+        {
+          "version": "0.2.0",
+          "publishTimestamp": 1795129224,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/definitely-stable/dsh-mywork",
+            "commit": "0629aae1b16995203e8d09867eadc2a851f7183e",
+            "path": "packages/web"
+          },
+          "engines": { "dsh": "^0.2.2-rc.5" }
+        }
+      ]
+    }
+  ]
+}
