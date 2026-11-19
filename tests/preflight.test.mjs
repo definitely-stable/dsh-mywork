@@ -27,10 +27,12 @@ import {
   HOST_SUPPORTED_RANGE,
   HOST_TARGET_VERSION,
   HOST_TESTED_VERSIONS,
+  TRANSIENT_HOST_SERVICES_PENDING,
   classifyHostVersion,
   createHostPreflight,
   emitHostPreflight,
   mountDshRuntime,
+  mountDshRuntimeWhenHostReady,
   readDshSession,
 } from '../packages/controller/lib/index.js'
 import {
@@ -368,6 +370,54 @@ describe('P-13 web fail-state contract and boot self-check', () => {
     stopped.stop()
     await new Promise(resolve => setTimeout(resolve, 5))
     assert.deepEqual(reported, [])
+  })
+})
+
+/**
+ * F-17-1: on 0.2.2 the web-app provides sessionController/webserver/connection
+ * from `web-startup` only AFTER the launcher commits appReady, while profile rows
+ * mount before that commit. The runtime mount must wait through `ctx.inject`
+ * instead of a one-shot resolve (P-17 staging evidence: adapters were never
+ * registered and the E-03 preflight refused the live host).
+ */
+describe('F-17-1: runtime mount waits for the required host services (appReady ordering)', () => {
+  it('honest transient report: services not mounted yet is a refusal, never fake success', () => {
+    const report = createHostPreflight(fakeContext({}), { registered: false, refusal: TRANSIENT_HOST_SERVICES_PENDING })
+    assert.equal(report.refused, true, 'the mount-time state must stay an honest refusal')
+    assert.match(String(report.refusalCode), /^missing-required-service:/, 'the refusal names the services that are not there yet')
+    assert.ok(report.missingRequired.includes('sessionController'))
+    assert.ok(report.diagnostics.some(diagnostic => diagnostic.code === 'runtime-refusal:session-service-missing'))
+  })
+
+  it('defers the mount until inject fires, then registers both adapters and recomputes a non-refused report', () => {
+    const pending = []
+    const rootCtx = {
+      ...fakeContext({}),
+      inject (dependencies, callback) {
+        pending.push({ dependencies, callback })
+        return () => {}
+      },
+    }
+    const adapters = fakeAdapters()
+    const mounts = []
+    mountDshRuntimeWhenHostReady(rootCtx, adapters, mount => mounts.push(mount))
+    assert.equal(pending.length, 1, 'the runtime mount must wait through ctx.inject')
+    assert.deepEqual([...pending[0].dependencies], ['sessionController', 'agents', 'commands', 'webServer', 'connection'])
+    assert.equal(adapters.registrations.length, 0, 'nothing may register before the host services exist')
+    assert.equal(mounts.length, 0, 'no final report may be produced before the host services exist')
+    pending[0].callback(fakeContext(fullServices()))
+    assert.equal(mounts.length, 1, 'the injected callback must produce the final mount')
+    assert.equal(adapters.registrations.length, 2, 'session + agent-runtime adapters')
+    assert.deepEqual(mounts[0].runtime, { registered: true })
+    assert.equal(mounts[0].preflight.refused, false, 'the recomputed report must not be refused')
+    assert.equal(mounts[0].preflight.services.find(entry => entry.service === 'sessionController')?.status, 'present')
+    assert.equal(mounts[0].preflight.sessionReader, 'observeSession')
+  })
+
+  it('source guard: the one-shot mount at apply time is gone', () => {
+    const source = readFileSync(join(REPOSITORY, 'packages/controller/src/index.ts'), 'utf8')
+    assert.match(source, /mountDshRuntimeWhenHostReady\(ctx, adapters/)
+    assert.doesNotMatch(source, /const runtimeMount = mountDshRuntime\(ctx, adapters\)/)
   })
 })
 

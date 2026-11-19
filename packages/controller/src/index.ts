@@ -62,6 +62,7 @@ import {
   DSH_AGENT_RUNTIME_KIND,
   mountDshRuntime,
   resolveDshAgentLiveness,
+  type DshRuntimeMount,
   type DshRuntimeRefusal,
 } from './dsh-session.ts'
 import { createProductionIsolation, readAttemptIsolationConfig } from './attempt-isolation.ts'
@@ -1518,16 +1519,20 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   mountModelCatalog(ctx, adapters)
   await app.start()
   reportInvariants(ctx, app.store)
-  // §22/§39 + E-03: the DSH session controller becomes the session and
+  // §22/§39 + E-03 + F-17-1: the DSH session controller becomes the session and
   // agent-runtime ports, so one attempt runs in one real, scoped DSH session.
   // 0.2.2 moved the non-activating reader from `sessionController.inspect` to
   // `sessionQuery.observeSession`; the adapter resolves either, and a host with
-  // neither is a typed refusal instead of a silent skip. The mount outcome and
-  // the host-version/service preflight are published as one structured report.
-  const runtimeMount = mountDshRuntime(ctx, adapters)
-  const hostPreflight = createHostPreflight(ctx, runtimeMount)
-  service.attachHostPreflight(hostPreflight)
-  emitHostPreflight(ctx, hostPreflight)
+  // neither is a typed refusal instead of a silent skip. On 0.2.2 the host
+  // services this row drives arrive only after the launcher commits `appReady`
+  // (web-startup), so the mount waits for them through `ctx.inject`; the first
+  // report published here is the honest transient "services not mounted yet"
+  // state, and the final report is recomputed and re-emitted once they exist.
+  service.attachHostPreflight(createHostPreflight(ctx, { registered: false, refusal: TRANSIENT_HOST_SERVICES_PENDING }))
+  mountDshRuntimeWhenHostReady(ctx, adapters, ({ preflight }) => {
+    service.attachHostPreflight(preflight)
+    emitHostPreflight(ctx, preflight)
+  })
   // No catalog refresh happens here: `app.start()` already completed one before
   // arming the scheduler, and `listModels()` may touch a provider, so controller
   // availability must not depend on provider latency beyond that one observation.
@@ -1966,6 +1971,49 @@ export function emitHostPreflight (ctx: Context, report: HostPreflightReport): v
   } else {
     ctx.logger?.info?.(`dsh-mywork: host preflight ${report.versionClass} (host=${String(report.hostVersion)}, reader=${report.sessionReader})`)
   }
+}
+
+/**
+ * Honest mount-time refusal used before the required host services exist.
+ *
+ * 0.2.2's web-app provides `sessionController`/`webserver`/`web-runtime`/
+ * `connection` from `web-startup` only after the launcher commits `appReady`,
+ * while profile rows mount before that commit. At apply time those services are
+ * therefore genuinely absent; reporting that is the truth, not a failure of the
+ * row (P-17 staging finding F-17-1).
+ */
+export const TRANSIENT_HOST_SERVICES_PENDING: DshRuntimeRefusal = Object.freeze({
+  code: 'session-service-missing',
+  reason: 'the required host services are not mounted yet at profile mount time (DSH 0.2.2 web-startup provides them after appReady); the runtime mount is deferred until they exist and the preflight is recomputed then',
+  contractChange: false,
+})
+
+/**
+ * Mount the DSH runtime once the host services this row consumes actually exist.
+ *
+ * The board routes have always waited through `ctx.inject(['webServer','connection'])`;
+ * the session/agent-runtime adapters used a one-shot resolve at apply time, which
+ * assumes the host is present before the row mounts. That held on 0.2.0/0.2.1 but
+ * not on 0.2.2, where the launcher-committed `appReady` gates the host services
+ * (P-17 staging: both adapters were never registered on the target). Waiting
+ * through Cordis's own `inject` restores the ordering-independent contract without
+ * polling and without a timeout: the callback runs exactly when every required
+ * service exists, and the caller recomputes the preflight against that live host.
+ * A host that never provides them keeps the honest transient refusal.
+ * @param ctx - the controller's plugin context.
+ * @param adapters - the adapter registry the controller published.
+ * @param onMount - receives the mount outcome and the report computed against the ready host.
+ * @returns nothing; the registration belongs to the caller's fiber.
+ */
+export function mountDshRuntimeWhenHostReady(
+  ctx: Context,
+  adapters: MyWorkAdapters<undefined>,
+  onMount: (mount: { readonly runtime: DshRuntimeMount; readonly preflight: HostPreflightReport }) => void,
+): void {
+  void ctx.inject([...HOST_REQUIRED_SERVICES], scoped => {
+    const runtime = mountDshRuntime(scoped, adapters)
+    onMount({ runtime, preflight: createHostPreflight(scoped, runtime) })
+  })
 }
 
 /** The control-plane service published as `myworkController`. */
