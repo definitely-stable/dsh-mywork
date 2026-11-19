@@ -240,12 +240,159 @@ export interface DshSessionObservation {
   [Symbol.dispose]?(): void
 }
 
-/** The session-query reader the 0.2.2 profile mounts beside the session controller. */
+/**
+ * The read-only session-query surface MyWork uses.
+ *
+ * 0.2.2's `sessionQuery` service is the target's own non-activating reader
+ * (`observeSession`) plus its read-only corpus listing (`listSessions(signal?)`,
+ * target `session-query/src/index.ts:186`). Both are read-only by contract;
+ * MyWork calls no writer through this seam.
+ */
 export interface DshSessionQuery {
   observeSession(
     sessionId: string,
     options?: { readonly signal?: AbortSignal; readonly projectionMode?: 'all' | 'none' },
   ): Promise<DshSessionObservation>
+  /**
+   * Complete logical corpus, newest-first; read-only. Optional because a host may
+   * expose the observation reader without the listing.
+   */
+  listSessions?(signal?: AbortSignal): Promise<readonly unknown[]>
+}
+
+/** Stable class codes of the read-only `sessionQuery` diagnostic (P-27, Tier2). */
+export const SESSION_QUERY_DIAGNOSTICS_CODES = Object.freeze({
+  disabled: 'SESSION_QUERY_DIAGNOSTICS_DISABLED',
+  ok: 'SESSION_QUERY_READ_OK',
+  listingUnavailable: 'SESSION_QUERY_LISTING_UNAVAILABLE',
+  unavailable: 'SESSION_QUERY_UNAVAILABLE',
+  readFailed: 'SESSION_QUERY_READ_FAILED',
+} as const)
+
+/** One stable code of the {@link SessionQueryDiagnosticsReport}. */
+export type SessionQueryDiagnosticsCode =
+  (typeof SESSION_QUERY_DIAGNOSTICS_CODES)[keyof typeof SESSION_QUERY_DIAGNOSTICS_CODES]
+
+/** Which read-only capabilities the mounted `sessionQuery` service answers. */
+export interface SessionQueryDiagnosticsCapabilities {
+  readonly listSessions: boolean
+  readonly observeSession: boolean
+}
+
+/**
+ * One read-only `sessionQuery` diagnostic for the doctor/CLI (P-27, Tier2).
+ *
+ * `readOnly` is the literal `true`: the probe never mutates the session corpus,
+ * and the report states that as data so an operator does not have to trust prose.
+ * `enabled:false` (with the dedicated code) is how an unconfigured deployment
+ * reports itself — the doctor sees "not enabled", never a silent omission.
+ */
+export interface SessionQueryDiagnosticsReport {
+  readonly readOnly: true
+  readonly enabled: boolean
+  readonly status: 'disabled' | 'ok' | 'refused'
+  readonly code: SessionQueryDiagnosticsCode
+  readonly reason?: string
+  readonly capabilities: SessionQueryDiagnosticsCapabilities
+  readonly sessions?: { readonly count: number }
+  readonly checkedAt: number
+}
+
+/**
+ * The report of a deployment that did not opt into the read-only probe.
+ * @param checkedAt - probe timestamp; injectable for tests.
+ * @returns a frozen `disabled` report without touching any context service.
+ */
+export function sessionQueryDiagnosticsDisabled (checkedAt: number = Date.now()): SessionQueryDiagnosticsReport {
+  return Object.freeze({
+    readOnly: true as const,
+    enabled: false,
+    status: 'disabled' as const,
+    code: SESSION_QUERY_DIAGNOSTICS_CODES.disabled,
+    capabilities: Object.freeze({ listSessions: false, observeSession: false }),
+    checkedAt,
+  })
+}
+
+/**
+ * Probe the mounted `sessionQuery` service read-only (P-27, Tier2).
+ *
+ * Only `listSessions(signal)` is called: it is a read-only corpus listing on the
+ * 0.2.2 service (`session-query/src/index.ts:186`), and this probe has no path to
+ * a writer. An absent service or capability becomes a typed refusal with a stable
+ * code instead of an invented result. The probe is opt-in
+ * (`Config.sessionQueryDiagnostics`), so an unconfigured deployment performs no
+ * service lookup at all and reports itself `disabled`.
+ * @param ctx - the host context that may provide `sessionQuery`.
+ * @param enabled - the deployment opt-in; `false` performs no service lookup.
+ * @param options - optional cancellation and probe deadline.
+ * @returns the typed read-only diagnostic report.
+ */
+export async function collectSessionQueryDiagnostics (
+  ctx: Context,
+  enabled: boolean,
+  options: { readonly signal?: AbortSignal; readonly timeoutMs?: number } = {},
+): Promise<SessionQueryDiagnosticsReport> {
+  const checkedAt = Date.now()
+  if (!enabled) return sessionQueryDiagnosticsDisabled(checkedAt)
+  const service: unknown = ctx.get(DSH_SESSION_QUERY_SERVICE)
+  if (service === null || typeof service !== 'object') {
+    return Object.freeze({
+      readOnly: true as const,
+      enabled: true,
+      status: 'refused' as const,
+      code: SESSION_QUERY_DIAGNOSTICS_CODES.unavailable,
+      reason: `the host does not mount the "${DSH_SESSION_QUERY_SERVICE}" service`,
+      capabilities: Object.freeze({ listSessions: false, observeSession: false }),
+      checkedAt,
+    })
+  }
+  const query = service as DshSessionQuery
+  const listSessions = query.listSessions
+  const observeSession = query.observeSession
+  const capabilities = Object.freeze({
+    listSessions: typeof listSessions === 'function',
+    observeSession: typeof observeSession === 'function',
+  })
+  if (typeof listSessions !== 'function') {
+    return Object.freeze({
+      readOnly: true as const,
+      enabled: true,
+      status: capabilities.observeSession ? 'ok' as const : 'refused' as const,
+      code: capabilities.observeSession
+        ? SESSION_QUERY_DIAGNOSTICS_CODES.listingUnavailable
+        : SESSION_QUERY_DIAGNOSTICS_CODES.unavailable,
+      reason: capabilities.observeSession
+        ? 'the host answers observeSession but exposes no read-only session listing'
+        : 'the host answers neither a read-only session listing nor observeSession',
+      capabilities,
+      checkedAt,
+    })
+  }
+  const signal = options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 5_000)
+  try {
+    const records = await listSessions.call(query, signal)
+    const count = Array.isArray(records) ? records.length : 0
+    return Object.freeze({
+      readOnly: true as const,
+      enabled: true,
+      status: 'ok' as const,
+      code: SESSION_QUERY_DIAGNOSTICS_CODES.ok,
+      capabilities,
+      sessions: Object.freeze({ count }),
+      checkedAt,
+    })
+  } catch (error) {
+    return Object.freeze({
+      readOnly: true as const,
+      enabled: true,
+      status: 'refused' as const,
+      code: SESSION_QUERY_DIAGNOSTICS_CODES.readFailed,
+      reason: (error instanceof Error ? error.message : String(error)).slice(0, 300),
+      capabilities,
+      checkedAt,
+    })
+  }
 }
 
 /**

@@ -60,10 +60,13 @@ import { readSqliteRuntime, resolveMyWorkLayout, type MyWorkStore } from '@dsh-m
 import { mountModelCatalog } from './model-catalog.ts'
 import {
   DSH_AGENT_RUNTIME_KIND,
+  collectSessionQueryDiagnostics,
   mountDshRuntime,
   resolveDshAgentLiveness,
+  sessionQueryDiagnosticsDisabled,
   type DshRuntimeMount,
   type DshRuntimeRefusal,
+  type SessionQueryDiagnosticsReport,
 } from './dsh-session.ts'
 import { createProductionIsolation, readAttemptIsolationConfig } from './attempt-isolation.ts'
 import { createAttemptContextPort } from './attempt-context.ts'
@@ -750,9 +753,12 @@ export {
   DshAgentRuntime,
   DshSessionAdapter,
   DshSessionRefusal,
+  SESSION_QUERY_DIAGNOSTICS_CODES,
+  collectSessionQueryDiagnostics,
   lastTurnEndOf,
   readDshSession,
   runTurnEndOf,
+  sessionQueryDiagnosticsDisabled,
   type RunTurnEnd,
   mountDshRuntime,
   resolveDshAgentLiveness,
@@ -777,6 +783,9 @@ export {
   type DshSessionSummary,
   type DshWireEvent,
   type DshWireHeader,
+  type SessionQueryDiagnosticsCapabilities,
+  type SessionQueryDiagnosticsCode,
+  type SessionQueryDiagnosticsReport,
 } from './dsh-session.ts'
 
 /**
@@ -1054,6 +1063,15 @@ export const BOUNDED_CONTEXTS: readonly string[] = Object.freeze(['control'])
 export interface Config {
   /** Write one lifecycle line per mount and stop to stderr. Default false. */
   diagnostics?: boolean
+  /**
+   * Opt into the read-only `sessionQuery` diagnostic at mount (P-27, Tier2).
+   *
+   * Default false: an unconfigured deployment performs no service lookup and the
+   * doctor report says `disabled` — the check is never silently omitted. When
+   * true, the probe calls only the `sessionQuery` read-only listing and records a
+   * typed refusal when the capability is absent (never a writer, never a guess).
+   */
+  sessionQueryDiagnostics?: boolean
   /**
    * Whether this deployment runs the live attempt runtime (step 6).
    *
@@ -1529,9 +1547,27 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   // report published here is the honest transient "services not mounted yet"
   // state, and the final report is recomputed and re-emitted once they exist.
   service.attachHostPreflight(createHostPreflight(ctx, { registered: false, refusal: TRANSIENT_HOST_SERVICES_PENDING }))
-  mountDshRuntimeWhenHostReady(ctx, adapters, ({ preflight }) => {
+  const sessionQueryDiagnosticsEnabled = config?.sessionQueryDiagnostics === true
+  service.attachSessionQueryDiagnostics(sessionQueryDiagnosticsDisabled())
+  mountDshRuntimeWhenHostReady(ctx, adapters, ({ preflight, scoped }) => {
     service.attachHostPreflight(preflight)
     emitHostPreflight(ctx, preflight)
+    // P-27 (Tier2): opt-in, read-only sessionQuery diagnostic. It runs only when
+    // the deployment asked for it; the probe can call a read-only listing and
+    // nothing else, and its typed report is doctor-visible plus one structured event.
+    if (!sessionQueryDiagnosticsEnabled) return
+    void collectSessionQueryDiagnostics(scoped, true).then(report => {
+      service.attachSessionQueryDiagnostics(report)
+      const emitter = ctx as unknown as { emit?: (event: string, payload: unknown) => unknown }
+      try {
+        emitter.emit?.(SESSION_QUERY_DIAGNOSTICS_EVENT, report)
+      } catch (error) {
+        // The diagnostic itself must never fail the mount.
+        ctx.logger?.warn?.(`dsh-mywork: the session-query diagnostic event could not be delivered: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }).catch(error => {
+      ctx.logger?.warn?.(`dsh-mywork: the session-query diagnostic could not be collected: ${error instanceof Error ? error.message : String(error)}`)
+    })
   })
   // No catalog refresh happens here: `app.start()` already completed one before
   // arming the scheduler, and `listModels()` may touch a provider, so controller
@@ -1766,6 +1802,14 @@ export interface HostPreflightReport {
   readonly runtime: { readonly registered: true } | { readonly registered: false; readonly refusal: DshRuntimeRefusal }
   readonly refused: boolean
   readonly refusalCode?: string
+  /**
+   * Stable class codes for the doctor/attention surface (P-25, Tier2): the
+   * version class (`host-version-tested|untested|unsupported|unknown`), missing
+   * required services (`host-service-missing:<names>`), a missing session reader,
+   * a refused runtime mount and every optional-service diagnostic. An operator
+   * reads these instead of parsing `detail` strings.
+   */
+  readonly classCodes: readonly string[]
   readonly diagnostics: readonly HostPreflightDiagnostic[]
 }
 
@@ -1926,6 +1970,16 @@ export function createHostPreflight (
     || missingRequired.length > 0
     || sessionReader === 'missing'
     || !runtime.registered
+  const classCodes: readonly string[] = Object.freeze([
+    `host-version-${versionClass}`,
+    ...(missingRequired.length === 0 ? [] : [`host-service-missing:${missingRequired.join(',')}`]),
+    ...(sessionReader === 'missing' ? ['host-session-reader-missing'] : []),
+    ...(runtime.registered ? [] : [`host-runtime-refused:${runtime.refusal.code}`]),
+    // Optional-service absence has one code per service; it never refuses the row.
+    ...diagnostics
+      .map(diagnostic => diagnostic.code)
+      .filter(code => code.startsWith('host-service-optional-missing:')),
+  ])
   const refusalCode = versionClass === 'unsupported'
     ? 'host-version-unsupported'
     : missingRequired.length > 0
@@ -1945,6 +1999,7 @@ export function createHostPreflight (
     runtime,
     refused,
     ...(refusalCode === undefined ? {} : { refusalCode }),
+    classCodes,
     diagnostics,
   }
 }
@@ -1972,6 +2027,45 @@ export function emitHostPreflight (ctx: Context, report: HostPreflightReport): v
     ctx.logger?.info?.(`dsh-mywork: host preflight ${report.versionClass} (host=${String(report.hostVersion)}, reader=${report.sessionReader})`)
   }
 }
+
+/**
+ * Map one E-03 preflight report into the canonical `DiagnosticReport` entries the
+ * doctor/CLI (T17, P-25 Tier2) consumes.
+ *
+ * Every finding is derived from the report's stable class codes, so an operator
+ * sees host versionClass, missing required services, a missing session reader, a
+ * refused runtime mount and optional-service gaps in the doctor surface without
+ * reading stderr. `severity` uses the contract vocabulary `ok|warning|error`:
+ * an admitted-but-untested host is a warning (mandatory structured diagnostic),
+ * a refusal is an error, a tested host is `ok`.
+ * @param report - the preflight report attached at mount.
+ * @returns frozen doctor entries; never reads or mutates the host.
+ */
+export function hostPreflightDiagnostics (report: HostPreflightReport): readonly DiagnosticReport[] {
+  const severityOf = (code: string): DiagnosticReport['severity'] => {
+    if (code === 'host-version-tested') return 'ok'
+    if (code === 'host-version-untested') return 'warning'
+    if (code === 'host-version-unknown') return 'warning'
+    if (code.startsWith('host-service-optional-missing:')) return 'warning'
+    return 'error'
+  }
+  const entries: DiagnosticReport[] = [
+    Object.freeze({
+      check: 'host.preflight',
+      severity: report.refused ? 'error' as const : report.versionClass === 'tested' ? 'ok' as const : 'warning' as const,
+      detail: `${report.versionClass}: host=${report.hostVersion ?? 'unknown'} target=${report.targetVersion} range=${report.supportedRange} refused=${String(report.refused)}${report.refusalCode === undefined ? '' : ` (${report.refusalCode})`}`,
+    }),
+    ...report.classCodes.map(code => Object.freeze({
+      check: `host.preflight.class:${code}`,
+      severity: severityOf(code),
+      detail: code,
+    })),
+  ]
+  return Object.freeze(entries)
+}
+
+/** Event name of the opt-in read-only `sessionQuery` diagnostic (P-27, Tier2). */
+export const SESSION_QUERY_DIAGNOSTICS_EVENT = 'mywork/session-query-diagnostics'
 
 /**
  * Honest mount-time refusal used before the required host services exist.
@@ -2008,11 +2102,16 @@ export const TRANSIENT_HOST_SERVICES_PENDING: DshRuntimeRefusal = Object.freeze(
 export function mountDshRuntimeWhenHostReady(
   ctx: Context,
   adapters: MyWorkAdapters<undefined>,
-  onMount: (mount: { readonly runtime: DshRuntimeMount; readonly preflight: HostPreflightReport }) => void,
+  onMount: (mount: {
+    readonly runtime: DshRuntimeMount
+    readonly preflight: HostPreflightReport
+    /** The injected, service-ready host context (services exist here, not at apply time). */
+    readonly scoped: Context
+  }) => void,
 ): void {
   void ctx.inject([...HOST_REQUIRED_SERVICES], scoped => {
     const runtime = mountDshRuntime(scoped, adapters)
-    onMount({ runtime, preflight: createHostPreflight(scoped, runtime) })
+    onMount({ runtime, preflight: createHostPreflight(scoped, runtime), scoped })
   })
 }
 
@@ -2046,6 +2145,8 @@ export class MyWorkControllerService extends Service implements MyWorkController
   private modelRequestDoctor: (() => readonly DiagnosticReport[]) | undefined
   /** The E-03 mount preflight; attached by `apply` after the runtime mount attempt. */
   private hostPreflightReport: HostPreflightReport | undefined
+  /** The opt-in read-only `sessionQuery` diagnostic (P-27); attached by `apply`. */
+  private sessionQueryDiagnosticsReport: SessionQueryDiagnosticsReport | undefined
 
   /**
    * @param ctx - the context the service is registered in; the owning fiber
@@ -2109,6 +2210,50 @@ export class MyWorkControllerService extends Service implements MyWorkController
    */
   hostPreflight(): HostPreflightReport | undefined {
     return this.hostPreflightReport
+  }
+
+  /**
+   * The P-25 doctor view of the E-03 preflight (Tier2).
+   *
+   * One summary entry plus one entry per stable class code
+   * (`host.preflight.class:<code>`) in the canonical `DiagnosticReport`
+   * vocabulary, so the operator sees versionClass / missing required services /
+   * refusal without reading stderr. Absent before the mount is an `unknown`
+   * warning, never an empty "all good" list.
+   * @returns parallel doctor findings for `myworkController.hostPreflight()`.
+   */
+  hostPreflightDiagnostics(): readonly DiagnosticReport[] {
+    const report = this.hostPreflightReport
+    if (report === undefined) {
+      return Object.freeze([
+        Object.freeze({
+          check: 'host.preflight',
+          severity: 'warning' as const,
+          detail: 'unknown: the mount preflight has not run yet',
+        }),
+      ])
+    }
+    return hostPreflightDiagnostics(report)
+  }
+
+  /**
+   * Attach the opt-in read-only `sessionQuery` diagnostic (P-27).
+   *
+   * `apply` attaches the `disabled` report at mount and replaces it with the
+   * probe result when `Config.sessionQueryDiagnostics` is set.
+   * @param report - the read-only diagnostic report.
+   */
+  attachSessionQueryDiagnostics(report: SessionQueryDiagnosticsReport): void {
+    this.sessionQueryDiagnosticsReport = report
+  }
+
+  /**
+   * The read-only `sessionQuery` diagnostic for the doctor/CLI (P-27): stable
+   * code, capability flags, and a session count from a read-only listing.
+   * @returns the attached report, or `undefined` before `apply` runs.
+   */
+  sessionQueryDiagnostics(): SessionQueryDiagnosticsReport | undefined {
+    return this.sessionQueryDiagnosticsReport
   }
 
   /**
