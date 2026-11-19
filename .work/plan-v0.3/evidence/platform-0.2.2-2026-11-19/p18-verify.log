@@ -1,0 +1,53 @@
+{
+  "head": "f727ea45c6d8b4b730398d7b77a978580fb271d5",
+  "tarballs": [
+    {
+      "name": "@dsh-mywork/controller",
+      "file": "dsh-mywork-controller-0.2.0.tgz",
+      "sizeBytes": 575342,
+      "sha256": "3617e8dd22ac802a2ccfa388599c2701eb9fef53b760b05994b2d9ee510966e9",
+      "fileCount": 4,
+      "packedVersion": "0.2.0",
+      "packedEnginesDsh": "^0.2.2-rc.5",
+      "packedPeerDsh": "^0.2.2-rc.5",
+      "packedCordisPeer": "^4.1.0",
+      "packedCordisDev": "4.1.0",
+      "packedFiles": [
+        "package/cordis.patch.yml",
+        "package/lib/index.js",
+        "package/package.json",
+        "package/LICENSE"
+      ]
+    },
+    {
+      "name": "@dsh-mywork/web",
+      "file": "dsh-mywork-web-0.2.0.tgz",
+      "sizeBytes": 62061,
+      "sha256": "767bf96a61752eaf38570dd0aef7fc0cee820449d0ab7afa67caeab32a93fca2",
+      "fileCount": 10,
+      "packedVersion": "0.2.0",
+      "packedEnginesDsh": "^0.2.2-rc.5",
+      "packedPeerDsh": "^0.2.2-rc.5",
+      "packedCordisPeer": null,
+      "packedCordisDev": null,
+      "packedFiles": [
+        "package/cordis.patch.yml",
+        "package/icon.svg",
+        "package/lib/client.js",
+        "package/lib/index.d.ts",
+        "package/lib/index.d.ts.map",
+        "package/lib/index.js",
+        "package/lib/index.js.map",
+        "package/lib/types/client/index.d.ts",
+        "package/package.json",
+        "package/LICENSE"
+      ]
+    }
+  ],
+  "controllerVersion": {
+    "source": "0.2.0",
+    "packed": "0.2.0"
+  },
+  "ok": true,
+  "failures": []
+}

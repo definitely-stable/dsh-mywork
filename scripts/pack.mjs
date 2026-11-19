@@ -38,7 +38,7 @@ const uiDir = join(repoRoot, 'packages', 'web')
 
 /**
  * The tarball name `pnpm pack` derives from a manifest. pnpm drops the scope:
- * `@dsh-mywork/controller` becomes `dsh-mywork-controller-0.1.0.tgz`.
+ * `@dsh-mywork/controller` becomes `dsh-mywork-controller-0.2.0.tgz`.
  * @param {{ name: string, version: string }} manifest - the package manifest.
  * @returns {string} the deterministic tarball file name.
  */

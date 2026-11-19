@@ -1,0 +1,37 @@
+✔ every package manifest declares a non-empty files allowlist without sources (3.8927ms)
+✔ every package stays private, except the single D18 web package (1.9224ms)
+✔ every shipped bundle patch is inside its own files allowlist and on disk (2.7243ms)
+✖ the controller keeps the private flag and the tarball allowlist it ships today (1.4159ms)
+✔ packController returns an existing non-empty tarball on two consecutive runs (842.4407ms)
+✔ a leftover same-named tarball in the package directory does not break a run (407.783ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 5
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1330.2933
+
+✖ failing tests:
+
+test at tests\publish-manifest.test.mjs:93:1
+✖ the controller keeps the private flag and the tarball allowlist it ships today (1.4159ms)
+  AssertionError [ERR_ASSERTION]: the tarball name is version-derived (scripts/pack.mjs)
+  
+  '0.1.0' !== '0.2.0'
+  
+      at TestContext.<anonymous> (file:///H:/Repo/DSH-MyWork/tests/publish-manifest.test.mjs:98:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: '0.1.0',
+    expected: '0.2.0',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
