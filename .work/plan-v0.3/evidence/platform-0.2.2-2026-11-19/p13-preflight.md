@@ -145,3 +145,19 @@ Post-fix validation of the real staging host (install/dump-config/boot with `run
 
 **Post-fix staging result (P-17 execution, HEAD `93b972e` tarballs):** boot exit 0, both MyWork rows `state=2`, `runtime.registered=true`, `hostPreflight.refused=false`, `sessionReader='observeSession'`, `versionClass='tested'`; one transient mount-time `REFUSED` stderr line remains (honest pre-`appReady` state, superseded by the final report — documented in `p17-execution.md` §2; no E-03 weakening).
 
+## 9. M2/M3 fix F-20-1 — session lookup through `ctx.get` (Cordis 4.1.0 strict access)
+
+Found by the P-20 fake-model rehearsal, not by P-19 (the HTTP matrix does not exercise model requests): the first model request through the MyWork runtime failed with `cannot get property "sessions" without inject` (`turn/end reason error UNKNOWN`). Root cause: `mountModelRequestGuard`'s `sessionById` read `ctx.sessions` **directly** without declaring an `inject`; Cordis **4.1.0** rejects a raw service-property read even through optional chaining (4.0.5 tolerated it). Effect if shipped: **every MyWork attempt would fail on its first model request after cutover** — an M2/M3 blocker.
+
+**Fix (commit `6147585`):** new exported `sessionById(ctx, sessionId)` resolves the live Session through the inject-free supported accessor `ctx.get('sessions')`; the guard is wired as `sessionById: id => sessionById(ctx, id)`. Audit of `packages/controller/src` + `packages/web/src` for other raw `ctx.<platform-service>` reads: none (remaining `ctx.*` in `decision-delivery.ts` are MyWork's own context object per W02 §2; `budget-meter.ts:7` and the new doc-block are comments). Regression tests (3): lookup works through `ctx.get` without inject; absent/partial `sessions` service → `undefined`, no throw; source guard rejects the raw `ctx.sessions` cast/read.
+
+| # | Command / mutation | Exit | Observation |
+|---|---|---|---|
+| 1 | `pnpm --filter @dsh-mywork/controller run build` | **0** | controller `lib/index.js` 2.26 MB |
+| 2 | `pnpm --filter @dsh-mywork/controller run typecheck` | **0** | clean |
+| 3 | `node --test tests/preflight.test.mjs tests/boundaries.test.mjs` | **0** | **66/66 pass** (preflight 34, boundaries 32), 0 fail/skip |
+| 4 | **Mutation F-20-1** — revert `sessionById` to the raw `ctx.sessions` read, rebuild | **1** | 34 tests / 31 pass / **3 fail** (`resolves a live Session through ctx.get…`, `a host without the sessions service…`, `source guard: …no raw ctx.sessions read`) |
+| 5 | Restore from `Copy-Item` backup + rebuild | 0 | source SHA256 equal; rebuilt `lib/index.js` deterministic (`6A5B6565…A827`, re-build returns the same hash); final `node --test tests/preflight.test.mjs` = **0, 34/34** |
+
+The fixed bundle was repacked (repack 3, `p18-repack.md` §5), staging was reinstalled/rebooted (`p17-execution.md` §6), and the P-20 rehearsal then completed (`p20-canary.md`).
+

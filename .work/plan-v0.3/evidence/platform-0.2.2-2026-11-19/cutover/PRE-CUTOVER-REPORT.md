@@ -21,7 +21,7 @@
 | Live данные | sessions 955 файлов/496 MB, storages 951/191 MB, dsh-mywork 2/0.5 MB, task-board 2/0.37 MB, profiles 3982/169 MB; диск C: свободно 54.3 GB | live-baseline |
 | Staging (принят) | `C:\DSH-Backups\migration-20261119-rc5\home\profiles\web`, DSH_HOME isolated; listener `192.168.31.246:3080` PID 19304 | P-17/P-19 |
 | Staging manifest hashes | `package.json 278857DE…`, `cordis.patch.yml FAA3F6CF…`, `pnpm-lock 250B0C93…` | live-baseline |
-| Tarballs cutover | controller `A5FD903A562AFE63F59422DEE8FC802D7D1FED0B73459B8C3C8A2A5B2F22C26D` (576 188 B); web `9E3729C1048D223A6B9FF3DC9AA5B622CE74641D0DC4F8A48F11EDBE5AB7BB61` (63 687 B), HEAD repack `93b972e` (includes `4f7fd0f` web fail-state, `93b972e` F-17-1) | `p18-repack.md`, `mywork-pack/SHA256SUMS.txt` |
+| Tarballs cutover (repack3, HEAD `6147585`) | controller `2C5E7A1155D6FE1A0D6A4043D228C7F58BE3AC9EBC77ED6EBA200CA0CE59535F` (576 532 B); web `9E3729C1048D223A6B9FF3DC9AA5B622CE74641D0DC4F8A48F11EDBE5AB7BB61` (63 687 B). Старые repack2 SHA (`A5FD903A…`) **superseded** | `p18-repack.md` §5, `mywork-pack/SHA256SUMS.txt`, `p19-staging/ACCEPTANCE.md` §5 |
 | Staging acceptance | P-19 probe **PASS exit 0**, 16/16, 0 mandatory failures, 0 skipped; both MyWork rows active, no skipped bundles, runtime.registered=true, final preflight non-refused | `p19-staging/ACCEPTANCE.md`, `probe3.json` |
 | Плагинный набор staging | 12 bundles, 0 exemptions, `cutover:false`; antigravity ACP rows re-targeted (F-17-2), retired/orphan/lanmode/linxin/locale-ru-plugins/dsh-plugin удалены (D-04), обновления: context 0.86.0, auto-continue 0.20.1, catppuccin 0.7.5, misakanet 3.19.0, modsearch 5.10.14, dshmarket 1.73.21 | `p17-staging-decisions.md`, `p17-execution.md`, `p17-f172-subagents.md` |
 

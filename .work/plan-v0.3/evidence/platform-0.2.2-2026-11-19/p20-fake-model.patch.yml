@@ -1,0 +1,43 @@
+# P-20 fake-model overlay (isolated rehearsal only; never mounted in accepted staging or live)
+# Replaces the real provider adapters with the keyless replay adapter and keeps the
+# web server on loopback so the rehearsal cannot collide with the staging GUI.
+# A new row is added through a root `insert:` list (a bare `- id:` entry only patches
+# an existing row and would be silently ignored).
+# Third-party/UI/context plugins that hook model or session traffic but assume the
+# real provider composition are disabled FOR THIS REHEARSAL ONLY: the canary proves
+# the MyWork production path, not those plugins (P-19 already accepted them against
+# the real staging host).
+- insert:
+    - id: llm-replay
+      name: '@deepseek-ai/dsh-llm-replay'
+      config:
+        file: 'H:/Repo/DSH-MyWork/.tmp/p20-canary/fixture.jsonl'
+        providers:
+          - id: opencode-go
+            name: fake-replay
+            models:
+              - id: deepseek-v4.1-flash
+                contextWindow: 1000000
+                reasoningEfforts: [low, medium, high, max]
+- { id: llm-pi-ai, disabled: true }
+- { id: llm-deepseek, disabled: true }
+- { id: llm-deepseek-account, disabled: true }
+- { id: deepseek-account, disabled: true }
+# The live provider-backed session-title plugin would spend one replay script entry
+# on a title call, shifting the scripted agent calls; the rehearsal disables it so
+# every replayed stream belongs to the bounded attempt.
+- { id: session-title-llm, disabled: true }
+- { id: auto-continue, disabled: true }
+- { id: dsh-context, disabled: true }
+- { id: ui-settings-general, disabled: true }
+- { id: ui-theme, disabled: true }
+- { id: ui-chat, disabled: true }
+- { id: modsearch, disabled: true }
+- { id: subagent-provider-antigravity, disabled: true }
+- { id: tool-subagent-antigravity, disabled: true }
+- { id: subagent-provider-antigravity-claude, disabled: true }
+- { id: tool-subagent-antigravity-claude, disabled: true }
+- id: webserver
+  config:
+    host: '127.0.0.1'
+    port: 3096

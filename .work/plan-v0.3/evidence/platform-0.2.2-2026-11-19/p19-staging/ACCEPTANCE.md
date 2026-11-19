@@ -78,3 +78,17 @@ taskgraph-адаптер в staging не сконфигурирован (P-20 fa
 
 **Статус: `READY_FOR_REVIEW`.** Дальше: P-20 bounded fake-model rehearsal, P-21 rollback drill, P-22 freeze.
 Приёмка — owner; M3 switch — только после P-21 PASS и full REPORT на диске (L-04).
+
+## 5. Re-acceptance после F-20-1 (repack3) — обязательна для cutover
+
+P-20 rehearsal нашёл реальный дефект F-20-1 (`ctx.sessions` без inject ломает любой model request на Cordis 4.1.0).
+После fix `6147585` и **repack3** (tarballs HEAD `6147585`) staging переустановлен и перезапущен
+(PID 11392, `192.168.31.246:3080`, dump-config stderr 0 B, runtime.registered=true, no-skip).
+**P-19 re-probe на repack3: PASS, exit 0, 0 mandatory failures** — `probe4.json` / `probe4.log`.
+Артефакты, admissible для cutover: controller `2C5E7A1155D6FE1A0D6A4043D228C7F58BE3AC9EBC77ED6EBA200CA0CE59535F`
+(576 532 B), web `9E3729C1048D223A6B9FF3DC9AA5B622CE74641D0DC4F8A48F11EDBE5AB7BB61` (63 687 B; web не менялся между
+repack2/repack3). Старый controller SHA `A5FD903A…` — **superseded**, не использовать.
+Доказательства: `p20-canary.md` (P-20: completed, 2 requests/6, 28 tokens, metered estimate 11 874, tool executed,
+sentinel created; proved orchestration/sizing/tool/budget/charge; NOT provider/checkpoint/usefulness),
+`p18-repack.md` §5 (repack3), `p17-execution.md` §6 (reinstall/reboot), `p13-preflight.md` §9 (F-20-1).
+Staging оставлен запущенным для финального маркера P-21 (repack3 SHA) до P-22 freeze.

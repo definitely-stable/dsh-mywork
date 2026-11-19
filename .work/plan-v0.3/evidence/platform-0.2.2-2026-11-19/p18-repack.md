@@ -56,3 +56,14 @@ The P-17 staging execution found F-17-1 (runtime adapters missed the 0.2.2 host 
 | web | `dsh-mywork-web-0.2.0.tgz` | 63 687 B | `9E3729C1048D223A6B9FF3DC9AA5B622CE74641D0DC4F8A48F11EDBE5AB7BB61` |
 
 Verification (same `p18-verify.mjs`, exit **0**, `head=93b972e`): version 0.2.0, `engines.dsh ^0.2.2-rc.5`, peer dsh `^0.2.2-rc.5`, controller cordis peer `^4.1.0` / dev `4.1.0`, no 4.0.x, packed `CONTROLLER_VERSION=0.2.0`; packed `lib/index.js` SHA256 `E980D71F…6028` (the F-17-1 fixed bundle) and packed `lib/client.js` SHA256 `D42AB1FC…6183` (fail-state render) match the artifacts installed into staging (clean reinstall, `p17-execution.md`). Files in the factory were replaced; `SHA256SUMS.txt` and `p18-pack-manifest.json` updated (`sourceHead=93b972e`). Section 2 above keeps the first (pre-fix) hashes as history — they are **superseded** and must not be used for cutover.
+
+## 5. Repack 3 (post-F-20-1) — SUPERSEDING hashes (current factory artifact)
+
+The P-20 rehearsal found F-20-1 (raw `ctx.sessions` read without inject threw on Cordis 4.1.0; every MyWork model request failed). Fix landed in **HEAD `6147585`** (`fix(controller): resolve sessions through ctx.get without inject (F-20-1)`); the cutover tarballs were repacked from that HEAD (`pack:local` exit **0**, 236 s, same proven form; repo clean apart from evidence).
+
+| Bundle | New size | **Current SHA256 (factory artifact — use these for cutover)** |
+|---|---|---|
+| controller | 576 532 B | `2C5E7A1155D6FE1A0D6A4043D228C7F58BE3AC9EBC77ED6EBA200CA0CE59535F` |
+| web | 63 687 B | `9E3729C1048D223A6B9FF3DC9AA5B622CE74641D0DC4F8A48F11EDBE5AB7BB61` |
+
+The web tarball is byte-identical to Repack 2 (no web source changed between `93b972e` and `6147585`); its SHA above is the same value, listed again because the artifact set is superseded as a whole. `p18-verify.mjs` exit **0** at `head=6147585` (version/engines/peer/cordis/no-4.0.x/CONTROLLER_VERSION all pass). Controller packed `lib/index.js` SHA256 is now `6A5B6565…A827` and equals the artifact installed into **staging** (clean reinstall exit 0, 6.1 s) and **p20-home** (P-20 rehearsal). `SHA256SUMS.txt` + `p18-pack-manifest.json` updated (`sourceHead=6147585`). Section 4 (`93b972e`: `A5FD903A…`/`9E3729C1…`) is **superseded**; Repack 3 is the only artifact set admissible for cutover.

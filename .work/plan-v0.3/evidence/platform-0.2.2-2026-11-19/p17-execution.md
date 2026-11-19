@@ -55,3 +55,17 @@ Pre-fix dump-config stderr содержал 5 «patch entry not found» (`subage
 - Cutover не выполнялся; live `C:\Users\Dmitry\.dsh` не изменялся (read-only источник patches). `cutover:false`.
 - Boot-форма — launcher `runProfile` (CLI-эквивалент), не detached CLI: обоснование в §1.6/registry (Windows signal delivery); при P-19 staging-GUI будет запускаться `start-staging.cmd`-формой.
 - ui fail-state render (commit `4f7fd0f`) входит в tarball'ы этого repack (cutover-набор) — отмечено в `p18-repack.md`.
+
+## 6. Post-F-20-1 staging reinstall + reboot (repack 3, HEAD `6147585`)
+
+P-20 rehearsal обнаружил F-20-1 (raw `ctx.sessions` без inject на Cordis 4.1.0 → любой model request падал). После фикса и **repack 3** (`p18-repack.md` §5) staging пересобран и снова поднят — это текущее staging-состояние для P-19 re-probe Lead'а:
+
+| Шаг | Exit | Наблюдение |
+|---|---|---|
+| identity-check stop прежнего staging | — | PID `19304` из `logs/p19-boot.pid`: exact CLI cmdline (`apps/cli/src/bin.ts --profile web --port 3081`), pinned node.exe, listener `192.168.31.246:3080` принадлежал этому PID → остановлен; live GUI PID `6796` (`0.0.0.0:3080`) не тронут |
+| clean reinstall staging profile из repack 3 | **0** (6.1 s) | `node_modules`+`pnpm-lock.yaml` удалены, установка pnpm 11.28.5; installed controller `lib/index.js` SHA256 `6A5B6565…A827` = packed |
+| `--dump-config` (staging DSH_HOME) | **0**, stderr **0 B** | `mywork-controller`, `mywork-web` present, disabled:false; 0 skipped |
+| long-lived boot (same P-19 CLI form) | running | `BOOT_PID=11392`, `192.168.31.246:3080` listening, stderr: только transient mount-time `host preflight REFUSED` (honest pre-`appReady`, superseded финальным report) + listening line; `skipping profile bundle` markers **0** |
+| staging unchanged during P-20 | — | hash манифестов `profiles/web` до/после P-20: **diff=0**; live manifests == backup hashes |
+
+PID файлы: `logs/p19-boot.pid` = `11392` (новый staging, pre-fix значение сохранено как `p19-boot.pid.pre-f20fix`), `logs/p20fix-boot.pid`, boot-логи `logs/p20fix-boot.out.log|err.log`, dumpcfg `logs/p20fix-dumpcfg.*`, install `logs/p20fix-install.*`. Live GUI / порт 3080 (0.0.0.0) не останавливались. Token в raw boot-логе остаётся staging-only и в evidence не коммитится (redacted копии — в `p20-canary.md` §5).

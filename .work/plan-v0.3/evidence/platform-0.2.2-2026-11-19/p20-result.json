@@ -1,0 +1,289 @@
+{
+  "startedAt": "2026-11-19T22:08:24.603Z",
+  "steps": [
+    {
+      "label": "state:cleared",
+      "at": "2026-11-19T22:08:24.607Z",
+      "data": {
+        "dshHome": "C:\\DSH-Backups\\migration-20261119-rc5\\p20-home",
+        "cleared": [
+          "sessions",
+          "storages",
+          "dsh-mywork"
+        ]
+      }
+    },
+    {
+      "label": "worktree:ready",
+      "at": "2026-11-19T22:08:25.176Z",
+      "data": {
+        "repository": "C:\\Users\\Dmitry\\AppData\\Local\\Temp\\p20-canary-workroot/repository",
+        "worktree": "C:\\Users\\Dmitry\\AppData\\Local\\Temp\\p20-canary-workroot/worktree",
+        "baseSha": "1a40452bf6cb8734eca489c63fe5d5a49bfa6eb4"
+      }
+    },
+    {
+      "label": "fixture:written",
+      "at": "2026-11-19T22:08:25.177Z",
+      "data": {
+        "template": "snapshots/web/minimal-preset/session.v4.jsonl",
+        "lines": 22,
+        "command": "Set-Content -Path 'C:\\Users\\Dmitry\\AppData\\Local\\Temp\\p20-canary-workroot/worktree/CANARY-SENTINEL.txt' -Value 'DSH-022-RC5-FAKE-MODEL'",
+        "sentinel": "C:\\Users\\Dmitry\\AppData\\Local\\Temp\\p20-canary-workroot/worktree/CANARY-SENTINEL.txt"
+      }
+    },
+    {
+      "label": "boot:settled",
+      "at": "2026-11-19T22:08:29.753Z",
+      "data": {
+        "durationMs": 4294
+      }
+    },
+    {
+      "label": "boot:entries",
+      "at": "2026-11-19T22:08:29.754Z",
+      "data": {
+        "llmRelated": [
+          {
+            "id": "llm",
+            "name": "@deepseek-ai/dsh-llm",
+            "state": 2
+          },
+          {
+            "id": "deepseek-llm-api-extensions",
+            "name": "@deepseek-ai/dsh-deepseek-llm-api-extensions",
+            "state": 2
+          },
+          {
+            "id": "session-title-llm",
+            "name": "@deepseek-ai/dsh-session-title-first-prompt-llm",
+            "state": null
+          },
+          {
+            "id": "llm-retry",
+            "name": "@deepseek-ai/dsh-llm-retry",
+            "state": 2
+          },
+          {
+            "id": "llm-pi-ai",
+            "name": "@deepseek-ai/dsh-llm-pi-ai",
+            "state": null
+          },
+          {
+            "id": "llm-deepseek",
+            "name": "@deepseek-ai/dsh-llm-deepseek-api-key",
+            "state": null
+          },
+          {
+            "id": "llm-deepseek-account",
+            "name": "@deepseek-ai/dsh-llm-deepseek-account",
+            "state": null
+          },
+          {
+            "id": "llm-replay",
+            "name": "@deepseek-ai/dsh-llm-replay",
+            "state": 2
+          }
+        ]
+      }
+    },
+    {
+      "label": "fake-model:installed",
+      "at": "2026-11-19T22:08:29.754Z",
+      "data": {
+        "providers": [
+          {
+            "id": "opencode-go",
+            "name": "fake-replay"
+          }
+        ],
+        "replayProvider": true
+      }
+    },
+    {
+      "label": "canary:result",
+      "at": "2026-11-19T22:08:33.322Z",
+      "data": {
+        "ok": true,
+        "outcome": "completed",
+        "terminalReason": null,
+        "sessionId": "session-7870d017-dc67-47cc-bc6c-5af1a55440f0",
+        "requests": 2,
+        "wallHit": false,
+        "stopReason": null,
+        "usageTokens": 28,
+        "stepUsageTokens": [
+          14,
+          14
+        ],
+        "measurement": {
+          "logRevision": 29,
+          "baseline": {
+            "kind": "estimated",
+            "tokens": 11874
+          },
+          "surfaceDeltaTokens": 0,
+          "totalTokens": 11874,
+          "surfaceTokens": 3830,
+          "nodes": [
+            {
+              "seq": 10,
+              "tokens": 1584,
+              "heuristicTokens": 1584
+            },
+            {
+              "seq": 11,
+              "tokens": 68,
+              "heuristicTokens": 68
+            },
+            {
+              "seq": 12,
+              "tokens": 262,
+              "heuristicTokens": 262
+            },
+            {
+              "seq": 13,
+              "tokens": 1754,
+              "heuristicTokens": 1754
+            },
+            {
+              "seq": 14,
+              "tokens": 75,
+              "heuristicTokens": 75
+            },
+            {
+              "seq": 18,
+              "tokens": 61,
+              "heuristicTokens": 61
+            },
+            {
+              "seq": 22,
+              "tokens": 11,
+              "heuristicTokens": 11
+            },
+            {
+              "seq": 25,
+              "tokens": 15,
+              "heuristicTokens": 15
+            }
+          ]
+        },
+        "charge": {
+          "tokens": {
+            "kind": "known",
+            "value": 11874
+          },
+          "cost": {
+            "kind": "unknown",
+            "reason": "the meter measured the surface from a \"estimated\" baseline, which carries no input/output split to price"
+          },
+          "source": "estimated",
+          "logRevision": 29
+        },
+        "toolNames": [
+          "pwsh"
+        ],
+        "recordedEvents": [
+          {
+            "type": "permission/preset",
+            "data": "{\"preset\":\"workspace-write\"}"
+          },
+          {
+            "type": "sandbox/mode",
+            "data": "{\"mode\":\"workspace-write\"}"
+          },
+          {
+            "type": "approval/policy",
+            "data": "{\"policy\":\"ask\"}"
+          },
+          {
+            "type": "request/header",
+            "data": "{\"header\":{\"config\":{\"provider\":\"opencode-go\",\"model\":\"deepseek-v4.1-flash\",\"reasoningEffort\":\"max\",\"maxTokens\":8192},\"tools\":[{\"name\":\"ask_user_question\",\"description\":\"Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding. An answer item with empty selected and no custom means the user skipped that question: continue without it, do not ask it again, and do not treat the skip as permission.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"questions\":{\"type\":\"array\",\"description\":\"Questions to ask the user before continuing.\",\"items\":{\"type\":\"object\",\"additionalProperties\":true,\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"Stable id for this question; echoed in the answer.\"},\"question\":{\"type\":\"string\",\"description\":\"The specific q"
+          },
+          {
+            "type": "session/title",
+            "data": "{\"title\":\"Use the pwsh tool to\",\"messageSeqs\":[11],\"source\":{\"kind\":\"fallback\"}}"
+          },
+          {
+            "type": "assistant/message",
+            "data": "{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool-call\",\"id\":\"minimal-bash-card\",\"name\":\"pwsh\",\"arguments\":\"{\\\"command\\\":\\\"Set-Content -Path 'C:\\\\\\\\Users\\\\\\\\Dmitry\\\\\\\\AppData\\\\\\\\Local\\\\\\\\Temp\\\\\\\\p20-canary-workroot/worktree/CANARY-SENTINEL.txt' -Value 'DSH-022-RC5-FAKE-MODEL'\\\",\\\"description\\\":\\\"Write the P-20 canary sentinel file\\\"}\"}],\"source\":{\"kind\":\"model\",\"provider\":\"opencode-go\",\"model\":\"deepseek-v4.1-flash\"},\"id\":\"2a73113d-80ac-4aa0-baf5-3f9cf9611dad\"},\"usage\":{\"inputTokens\":10,\"outputTokens\":4},\"stream\":[{\"type\":\"chunk\",\"time\":1795126110698,\"chunk\":{\"type\":\"block-start\",\"index\":0,\"blockType\":\"tool-call\"}},{\"type\":\"tool-call-chunks\",\"time0\":1795126110698,\"index\":0,\"dt\":[],\"id\":\"minimal-bash-card\",\"name\":\"pwsh\",\"args\":[\"{\\\"command\\\":\\\"Set-Content -Path 'C:\\\\\\"
+          },
+          {
+            "type": "tool/call",
+            "data": "{\"turn\":1,\"step\":1,\"callId\":\"minimal-bash-card\",\"name\":\"pwsh\",\"arguments\":\"{\\\"command\\\":\\\"Set-Content -Path 'C:\\\\\\\\Users\\\\\\\\Dmitry\\\\\\\\AppData\\\\\\\\Local\\\\\\\\Temp\\\\\\\\p20-canary-workroot/worktree/CANARY-SENTINEL.txt' -Value 'DSH-022-RC5-FAKE-MODEL'\\\",\\\"description\\\":\\\"Write the P-20 canary sentinel file\\\"}\"}"
+          },
+          {
+            "type": "tool/result",
+            "data": "{\"turn\":1,\"step\":1,\"message\":{\"role\":\"tool\",\"source\":{\"kind\":\"tool\",\"callId\":\"minimal-bash-card\"},\"toolCallId\":\"minimal-bash-card\",\"content\":[{\"type\":\"text\",\"text\":\"(no output)\"}],\"isError\":false,\"id\":\"b09cdd40-8b5d-4902-b792-d058c49acf3c\"},\"meta\":{\"cwd\":\"C:\\\\Users\\\\Dmitry\\\\AppData\\\\Local\\\\Temp\\\\p20-canary-workroot/worktree\"}}"
+          },
+          {
+            "type": "step/end",
+            "data": "{\"turn\":1,\"step\":1}"
+          },
+          {
+            "type": "assistant/message",
+            "data": "{\"turn\":1,\"step\":2,\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"MINIMAL_PRESET_REQUEST_OK\"}],\"source\":{\"kind\":\"model\",\"provider\":\"opencode-go\",\"model\":\"deepseek-v4.1-flash\"},\"id\":\"77f14321-7f22-4847-baf2-7de21effa363\"},\"usage\":{\"inputTokens\":10,\"outputTokens\":4},\"stream\":[{\"type\":\"chunk\",\"time\":1795126111948,\"chunk\":{\"type\":\"block-start\",\"index\":0,\"blockType\":\"text\"}},{\"type\":\"text-chunks\",\"time0\":1795126111948,\"index\":0,\"dt\":[],\"texts\":[\"MINIMAL_PRESET_REQUEST_OK\"]},{\"type\":\"chunk\",\"time\":1795126111949,\"chunk\":{\"type\":\"block-end\",\"index\":0,\"block\":{\"type\":\"text\",\"text\":\"MINIMAL_PRESET_REQUEST_OK\"}}},{\"type\":\"chunk\",\"time\":1795126111949,\"chunk\":{\"type\":\"usage\",\"usage\":{\"inputTokens\":10,\"outputTokens\":4}}},{\"type\":\"chunk\",\"time\":1795126111949,\"chunk\":{\"type\":\"finish\",\"rea"
+          },
+          {
+            "type": "step/end",
+            "data": "{\"turn\":1,\"step\":2}"
+          },
+          {
+            "type": "turn/end",
+            "data": "{\"turn\":1,\"reason\":{\"kind\":\"completed\"}}"
+          }
+        ],
+        "agentErrors": [],
+        "sentinelExists": true,
+        "sentinelContent": "DSH-022-RC5-FAKE-MODEL",
+        "error": null,
+        "runId": "mywork-attempt-p20-fake-model-20261120",
+        "attemptId": "p20-fake-model-20261120",
+        "route": {
+          "provider": "opencode-go",
+          "model": "deepseek-v4.1-flash",
+          "reasoningEffort": "max"
+        }
+      }
+    },
+    {
+      "label": "budget:verdict",
+      "at": "2026-11-19T22:08:33.322Z",
+      "data": {
+        "requests": 2,
+        "requestsLimit": 6,
+        "usageTokens": 28,
+        "tokenLimit": 100000,
+        "outputMargin": 8192,
+        "withinBudget": true,
+        "wallSecondsLimit": 180,
+        "wallHit": false,
+        "meteredRoute": {
+          "provider": "opencode-go",
+          "model": "deepseek-v4.1-flash",
+          "reasoningEffort": "max"
+        }
+      }
+    },
+    {
+      "label": "summary",
+      "at": "2026-11-19T22:08:33.323Z",
+      "data": {
+        "proved": true,
+        "provedMeans": "bounded fake-model rehearsal completed through the production AttemptRunPort->DshAgentRuntime path; model-requested tool executed; budgets held",
+        "notProved": [
+          "provider behavior (deterministic replay model; zero provider I/O, no credentials)",
+          "production SQLite checkpoint / scheduler-claim-review-integration path (file-backed checkpoints in this rehearsal)",
+          "production usefulness, latency, p95"
+        ]
+      }
+    },
+    {
+      "label": "graceful:done",
+      "at": "2026-11-19T22:08:33.660Z",
+      "data": {
+        "exitCode": 0
+      }
+    }
+  ]
+}
