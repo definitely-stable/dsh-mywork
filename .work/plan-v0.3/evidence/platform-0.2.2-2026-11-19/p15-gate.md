@@ -3,7 +3,7 @@
 - **Срез:** E1 close (M1 gate), plan task P-15; board `task-13`. **Исполнитель:** Lead.
 - **Дата:** 2026-11-20 00:35–01:30 +05. **Статус:** `READY_FOR_REVIEW` (не PASS; приёмка — owner; независимое ревью — V-M1/task-15).
 - **HEAD:** `40c815e` (фикс фикстуры) — гейт запущен на этом коммите; рабочее дерево чистое кроме pre-existing owner dirs.
-- **Полный лог:** `p15-gate.log` (GATE_EXIT=0, GATE_DURATION_S=1390.7).
+- **Полный лог:** `p15-gate.log` (GATE_EXIT=0, GATE_DURATION_S=1390.6).
 
 ## 1. Итог гейта (attempt 5 — принятый)
 
@@ -50,3 +50,9 @@ Totals выросли с 2630 (базовая линия) до **2707** (+77 н�
 ## 5. Статус
 
 **M1 gate `READY_FOR_REVIEW`** — полный канонический check exit 0, 2707/2707, 0 fail/skip, typecheck/build/smoke/plan/ledgers зелёные, два дефекта найдены и исправлены с evidence. Дальше: независимое ревью V-M1 (task-15) → M2 (P-18/P-17 execution).
+
+## 6. V-M1 NIT-правки этого файла (task-37)
+
+- `GATE_DURATION_S` в §1 шапке приведён к значению лога: **1390.6** (было 1390.7 — NIT 3.4).
+- Дубликаты логов удалены по NIT 3.3: `p15-gate-attempt4.log` (байт-копия `p15-gate.log`, SHA256 `D45BA86E…`) и `p15-gate-attempt3.log` (байт-копия `p15-gate-attempt3-failed.log`, SHA256 `2836B1F6…`). Реальные `-failed`-логи и принятый `p15-gate.log` сохранены; ссылки в §3 ведут на `-failed`/принятый лог.
+- V-M1 verdict: `verification/m1-review.md` — PASS WITH FINDINGS; delta-фиксы MAJOR/MINOR/NIT и их мутационная проверка — `p13-preflight.md` §7.

@@ -12,7 +12,7 @@
 | 1 | `pnpm --filter @dsh-mywork/controller --filter @dsh-mywork/web run build` | 0 | controller `lib/index.js` 2.26 MB; web `lib/index.js` 3.7 kB + `lib/client.js` 210 426 B |
 | 2 | `pnpm --filter @dsh-mywork/controller run typecheck` | 0 | `tsc --noEmit` clean |
 | 3 | `pnpm --filter @dsh-mywork/web run typecheck` | 0 | `tsc --noEmit` clean |
-| 4 | `node --test tests/preflight.test.mjs` | **0** | 23/23 pass, 0 fail/cancelled/skipped (`p13-preflight-test.log`) |
+| 4 | `node --test tests/preflight.test.mjs` | **0** | 23/23 pass, 0 fail/cancelled/skipped (`p13-preflight-test.log`) — состояние на момент §1; после §6 (single-source test) и §7 (V-M1 delta fixes) файл даёт **28/28 pass** |
 | 5 | **negative control** — fallback removed from `dsh-session.ts`, rebuild, test | **1** | 22 pass / **1 fail**: “falls back to sessionQuery.observeSession on 0.2.2 …”; mutation build exit 0 |
 | 6 | restore + rebuild + test | **0** | 23/23 pass again |
 | 7 | `node --test tests/host-contract-shape.test.mjs` (P-11 test updated for the fix) | **0** | 23/23 pass |
@@ -23,7 +23,7 @@
 **Before (0.2.1-era mirror, std FAILED on 0.2.2):** `DshSessionController.inspect` required (`dsh-session.ts:202-216`), 5 call sites (`:730, :738, :857, :936, :1053`), `isSessionController` required `inspect` (`:1263`) → `mountDshRuntime` returned `false` with a console warn, so on 0.2.2 the MyWork session + agent-runtime adapters were **not registered at all**.
 
 **After (this slice, `packages/controller/src/dsh-session.ts`):**
-1. `inspect?` is optional on the structural controller mirror; new exported shapes `DshInspectedEvent`, `DshSessionInspection`, `DshSessionObservation`, `DshSessionQuery` (the last mirrors the target’s `sessionQuery.observeSession(sessionId, {signal?, projectionMode?})`; target source `packages/session-query/session-query/src/observation.ts:17-49`).
+1. `inspect?` is optional on the structural controller mirror; new exported shapes `DshInspectedEvent`, `DshSessionInspection`, `DshSessionObservation`, `DshSessionQuery` (the last mirrors the target’s `sessionQuery.observeSession(sessionId, {signal?, projectionMode?})`; target anchors: method `packages/session-query/session-query/src/index.ts:140`, return type `…/observation.ts:17-41` (`SessionObservation`), options `…/observation.ts:44-49`).
 2. New `readDshSession(api, sessionId, signal)` (exported) — prefers `controller.inspect` when the host answers it (0.2.0/0.2.1), otherwise `sessionQuery.observeSession(sessionId, {projectionMode:'none'})`; materializes `{meta:{id,cwd,agentPreset}, events}` from the observation header/events, and **disposes the observation lease** (`Symbol.dispose`, the platform’s caller-owned `Disposable`). With neither reader it throws `DshSessionRefusal('runtime-unavailable', …)` — typed, not silent.
 3. All 5 call sites go through `readDshSession` (no direct `.controller.inspect(` left; asserted by test).
 4. `mountDshRuntime` now returns a typed result (`DshRuntimeMount`): `{registered:true}` or `{registered:false, refusal:{code, reason, contractChange}}` with codes `session-service-missing` / `session-controller-incompatible` / `session-reader-missing` (the last carries `contractChange:true` and names commit `0c23ad233d`). `sessionQuery` is resolved structurally via `ctx.get('sessionQuery')` and passed into the api when valid.
@@ -79,3 +79,45 @@ Classes and behaviour:
 | grep `packages/controller/lib/index.js` for `dsh-target.mjs` | 0 matches | the bundled artifact carries no repository-script import either |
 
 `packages/controller/src/index.ts` retains only a **comment** mentioning the script chain; no import specifier reaches outside the boundary. Full gate is re-run by the Lead (P-15 attempt 4), not here.
+
+## 7. V-M1 delta fixes (PASS WITH FINDINGS → task-37)
+
+Source: `verification/m1-review.md` (V-M1: 0 BLOCKER / 1 MAJOR / 1 MINOR / 4 NIT). Product code was found correct; the fixes below restore the *teeth* of the E-03 evidence and close the documentation NITs. Write scope: `tests/preflight.test.mjs`, `packages/controller/src/dsh-session.ts` (NIT 3.7 only), evidence `p13-preflight.md` + `p15-gate.md`; production behaviour unchanged (no new requirements, no weakened boundary rule).
+
+### 7.1 MAJOR §3.1 — boot self-check now pinned at the mount site
+
+`packages/web/src/client/index.ts` is a classic `__ModuleLoader__` client bundle, so the honest mount-level guard is a **source-level mount guard PLUS the behavioural tests of the same call path** (Lead-approved alternative in task-37; the client half cannot be imported as ESM in `node --test`):
+- `apply()` body is extracted from the source and asserted to contain `createBoardBootSelfCheck(probeBoardSnapshot…)`, `selfCheck.start()`, `selfCheck.stop()` (owned by `ctx.effect`), and to reject the V-M1 mutation form `void selfCheck`;
+- the probe body must request `/api/mywork/v1/board/snapshot` with `AbortSignal.timeout`, and the reporter must name the fail state via `console.error` / `board boot self-check`;
+- behaviour of `createBoardBootSelfCheck` (401 → `unauthorized`, throwing probe → `degraded`, hung probe → `timeout`, stopped → silent) is covered by the existing behavioural tests in the same suite.
+
+### 7.2 MINOR §3.2 — required set pinned literally + missing-`sessionController` case
+
+`HOST_REQUIRED_SERVICES` is now asserted with a literal expectation `['sessionController','agents','commands','webServer','connection']` (a loop over the same export could only shrink silently), and a dedicated case removes **only** `sessionController` and requires `refusalCode === 'missing-required-service:sessionController'` plus the folded `runtime-refusal:session-service-missing` diagnostic.
+
+### 7.3 NIT §3.7 — `event.time` preserved through the 0.2.2 fallback
+
+`DshInspectedEvent` gains optional `time?: number`; the `observeSession` materialization passes `event.time` through when the platform reports it (it does — `SessionEvent.time`; the inspect form always carried it) and does not invent it when absent. Covered by two new assertions (kept when present, tolerated when absent).
+
+### 7.4 NITs §3.3–§3.6 — evidence hygiene
+
+- `p15-gate-attempt4.log` (byte copy of the accepted `p15-gate.log`) and `p15-gate-attempt3.log` (byte copy of `p15-gate-attempt3-failed.log`) deleted; the real `-failed` logs and the accepted `p15-gate.log` remain (hash comparison recorded before deletion: attempt4 `D45BA86E…`=`p15-gate.log`, attempt3 `2836B1F6…`=`attempt3-failed.log`).
+- `p15-gate.md`: duration corrected to the log value `GATE_DURATION_S=1390.6`.
+- §1 row 4 note added: 23/23 was the §1-time count; after §6/§7 the file is 28/28.
+- §2 anchor corrected: `observeSession` is `session-query/src/index.ts:140`; `observation.ts:17-41` is the `SessionObservation` type and `:44-49` the options type.
+
+### 7.5 Delta-verification (commands, exit codes, mutation + restore)
+
+| # | Command / mutation | Exit | Observation |
+|---|---|---|---|
+| 1 | `pnpm --filter @dsh-mywork/controller run build` | **0** | controller `lib/index.js` 2.26 MB |
+| 2 | `pnpm --filter @dsh-mywork/controller run typecheck` | **0** | clean |
+| 3 | `node --test tests/preflight.test.mjs` (after fixes) | **0** | **28/28 pass**, 0 fail/cancelled/skipped |
+| 4 | **Mutation A** (`selfCheck.start()` → `void selfCheck`, web client source; no web rebuild needed for the source guard) | **1** | 28 tests / 27 pass / **1 fail**: `apply() creates the capability probe, starts it and owns it with ctx.effect` |
+| 5 | Restore A (`Copy-Item` backup; source SHA256 equal `68E874F7…D01F`) + `pnpm --filter @dsh-mywork/web run build` | 0 | `lib/index.js` SHA256 `482D00C8…CB61A` and `lib/client.js` `ECF81C85…7A83` **byte-identical to pre-mutation** |
+| 6 | **Mutation B** (remove `'sessionController'` from `HOST_REQUIRED_SERVICES`; rebuild controller) | **1** | 28 tests / 26 pass / **2 fail**: `reports a tested host as ready…`, `a missing sessionController alone is named…` |
+| 7 | Restore B (`Copy-Item` backup; source SHA256 equal `47FB4A30…E5A8`) + rebuild | 0 | `lib/index.js` SHA256 `3544C10E…8C9A` **byte-identical to pre-mutation** |
+| 8 | `node --test --test-concurrency=1` over preflight + boundaries + all `tests/web-*.test.mjs` + 5 attention suites | **0** | **298/298 pass**, 0 fail/cancelled/skipped/todo (serialised: the suites share `.tmp/t08-attention-libs`, a parallel ad-hoc invocation races EBUSY on that gitignored fixture; the canonical runner runs them serially and P-15 gate is green) |
+| 9 | `git status --porcelain -- packages/controller/src packages/web/src tests/preflight.test.mjs` | — | only the intended source/test edits (`dsh-session.ts`, `tests/preflight.test.mjs`); `packages/web/src/client/index.ts` restored byte-identical |
+
+Mutation semantics: both mutations that V-M1 found green now turn the targeted suite **RED**, and each restore proves byte-identical sources and byte-identical built `lib/` artifacts before the final green run.

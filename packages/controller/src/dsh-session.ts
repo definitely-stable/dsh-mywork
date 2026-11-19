@@ -209,6 +209,13 @@ export interface DshInspectedEvent {
    * does not need it (the delivery observer does).
    */
   readonly seq?: number
+  /**
+   * Event time as the platform reports it. Both readers return it
+   * (`SessionEvent.time`), so the 0.2.2 `observeSession` materialization keeps it
+   * rather than silently dropping a field the inspect form carried (V-M1 NIT 3.7).
+   * Optional for the same reason `seq` is: structural readers may omit it.
+   */
+  readonly time?: number
   readonly data?: Readonly<Record<string, unknown>>
 }
 
@@ -432,6 +439,7 @@ export async function readDshSession(
     const events = [...observation.events].map(event => ({
       type: event.type,
       ...(typeof event.seq === 'number' ? { seq: event.seq } : {}),
+      ...(typeof event.time === 'number' ? { time: event.time } : {}),
       ...(event.data === undefined ? {} : { data: event.data }),
     }))
     return {

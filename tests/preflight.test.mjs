@@ -94,7 +94,7 @@ function sessionQuery022 (observed) {
       return {
         header: { id: sessionId, cwd: '/workspace' },
         inheritedEventCount: 0,
-        events: [{ type: 'turn/start', seq: 7, data: { turn: 1 } }],
+        events: [{ type: 'turn/start', seq: 7, time: 1_700_000_000_000, data: { turn: 1 } }],
         [Symbol.dispose] () { observed.disposed += 1 },
       }
     },
@@ -177,8 +177,29 @@ describe('D-1 session reader: prefer inspect, fall back to sessionQuery.observeS
     const api = { controller: controller022(), sessionQuery: sessionQuery022(observed) }
     const read = await readDshSession(api, 'session-2022', new AbortController().signal)
     assert.deepEqual(read.meta, { id: 'session-2022', cwd: '/workspace' })
-    assert.deepEqual(read.events, [{ type: 'turn/start', seq: 7, data: { turn: 1 } }])
+    assert.deepEqual(read.events, [{ type: 'turn/start', seq: 7, time: 1_700_000_000_000, data: { turn: 1 } }])
     assert.equal(observed.disposed, 1, 'the observation lease must be disposed')
+  })
+
+  it('preserves event.time through the 0.2.2 fallback and tolerates its absence (V-M1 NIT 3.7)', async () => {
+    const api = {
+      controller: controller022(),
+      sessionQuery: {
+        observeSession: async sessionId => ({
+          header: { id: sessionId },
+          events: [{ type: 'turn/start', time: 42 }],
+        }),
+      },
+    }
+    const read = await readDshSession(api, 'session-time')
+    assert.equal(read.events[0].time, 42, 'a platform event time must survive the materialization')
+
+    const noTime = {
+      controller: controller022(),
+      sessionQuery: { observeSession: async sessionId => ({ header: { id: sessionId }, events: [{ type: 'turn/end' }] }) },
+    }
+    const withoutTime = await readDshSession(noTime, 'session-no-time')
+    assert.deepEqual(withoutTime.events, [{ type: 'turn/end' }], 'an absent time must not be invented')
   })
 
   it('refuses with runtime-unavailable when the host answers neither reader', async () => {
@@ -232,6 +253,9 @@ describe('P-13 preflight report: structured, loud, fail-closed', () => {
     assert.equal(report.hostVersion, '0.2.2-rc.5')
     assert.equal(report.sessionReader, 'observeSession')
     assert.equal(report.targetVersion, '0.2.2-rc.5')
+    // The declared required set is pinned literally here: a loop over the same
+    // export would silently shrink with it and could never fail (V-M1 MINOR 3.2).
+    assert.deepEqual([...HOST_REQUIRED_SERVICES], ['sessionController', 'agents', 'commands', 'webServer', 'connection'])
     for (const service of HOST_REQUIRED_SERVICES) {
       assert.equal(report.services.find(entry => entry.service === service)?.status, 'present')
     }
@@ -259,6 +283,16 @@ describe('P-13 preflight report: structured, loud, fail-closed', () => {
     assert.deepEqual(report.missingRequired, ['connection'])
     assert.equal(report.refused, true)
     assert.match(String(report.refusalCode), /missing-required-service:connection/)
+  })
+
+  it('a missing sessionController alone is named in the refusal code (V-M1 MINOR 3.2)', () => {
+    const ctx = fakeContext({ ...fullServices({ sessionController: undefined }), profileContext: { installAnchor: anchorWith('0.2.2-rc.5') } })
+    const mount = mountDshRuntime(ctx, fakeAdapters())
+    const report = createHostPreflight(ctx, mount)
+    assert.deepEqual(report.missingRequired, ['sessionController'])
+    assert.equal(report.refused, true)
+    assert.equal(report.refusalCode, 'missing-required-service:sessionController')
+    assert.ok(report.diagnostics.some(diagnostic => diagnostic.code === 'runtime-refusal:session-service-missing'))
   })
 
   it('folds the runtime-mount refusal into the preflight (D-1 fail-closed)', () => {
@@ -348,5 +382,42 @@ describe('D-1 source guard: no call site reaches the removed inspect directly', 
   it('the mount reports a typed refusal instead of a boolean', () => {
     assert.match(source, /DshRuntimeMount/)
     assert.match(source, /session-reader-missing/)
+  })
+})
+
+/**
+ * V-M1 MAJOR 3.1: the boot self-check must be pinned at its MOUNT site.
+ *
+ * The pure `createBoardBootSelfCheck` tests above prove the mapping; this guard
+ * proves the client plugin actually creates and starts it inside `apply()` — the
+ * mutation that V-M1 ran (`selfCheck.start()` -> `void selfCheck`) kept the suite
+ * green before this block existed. The client half is built as a classic
+ * `__ModuleLoader__` script, so a source-level guard over the mount path is the
+ * honest way to pin the wiring here (and `start()` behaviour is covered above).
+ */
+describe('E-03 boot self-check is wired into the client plugin mount (V-M1 MAJOR 3.1)', () => {
+  const clientSource = readFileSync(join(REPOSITORY, 'packages/web/src/client/index.ts'), 'utf8')
+
+  function functionBody (name) {
+    const match = new RegExp(`(?:export )?(?:async )?function ${name} ?\\([\\s\\S]*?\\n\\}`).exec(clientSource)
+    assert.ok(match !== null, `expected ${name} in the client plugin source`)
+    return match[0]
+  }
+
+  it('apply() creates the capability probe, starts it and owns it with ctx.effect', () => {
+    const applyBody = functionBody('apply')
+    assert.match(applyBody, /createBoardBootSelfCheck\(probeBoardSnapshot/, 'the probe must be created in apply()')
+    assert.match(applyBody, /selfCheck\.start\(\)/, 'the probe must be started; a discarded handle must fail this guard')
+    assert.match(applyBody, /selfCheck\.stop\(\)/, 'the probe must be stopped with the plugin fiber')
+    assert.doesNotMatch(applyBody, /void selfCheck/, 'the V-M1 mutation must be rejected')
+  })
+
+  it('the probe requests the MyWork snapshot route and the reporter names the fail state', () => {
+    const probeBody = functionBody('probeBoardSnapshot')
+    assert.match(probeBody, /\/api\/mywork\/v1\/board\/snapshot/)
+    assert.match(probeBody, /AbortSignal\.timeout/)
+    const applyBody = functionBody('apply')
+    assert.match(applyBody, /console\.error/, 'a fail state must be reported, not swallowed')
+    assert.match(applyBody, /board boot self-check/, 'the reported line must name the self-check')
   })
 })
