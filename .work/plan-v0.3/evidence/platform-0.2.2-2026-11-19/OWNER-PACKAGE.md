@@ -46,8 +46,8 @@ quarantine для отката. **Stage 5 не закрыт.**
 
 ## 4. Как проверить (owner smoke)
 
-1. Открыть GUI: `http://192.168.31.246:3080/` (токен — из cutover-рана `cutover-20261120-035313\logs\server.out.log` или из вывода лаунчера (`?token=`)
-   в выводе лаунчера). Проверить: MyWork-панель в меню, отсутствие «skipped bundle» в логе, board-состояние
+1. Открыть GUI: `http://192.168.31.246:3080/` (токен — из cutover-рана `cutover-20261120-035313\logs\server.out.log`; он же печатает `?token=`
+   при старте лаунчера). Проверить: MyWork-панель в меню, отсутствие «skipped bundle» в логе, board-состояние
    (ожидаемо unavailable до taskgraph-адаптера).
 2. HTTP: `GET /api/mywork/v1/board/snapshot` с cookie → MyWork JSON (`ok`/`error`), `GET /` → HTML 200,
    `/api/nonexistent` → generic 404.
