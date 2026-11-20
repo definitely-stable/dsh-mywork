@@ -21,7 +21,7 @@
 |---|---|---|---|
 | M0 — цель и гейты | P-01…P-08 (+довариант P-12) | единый `scripts/dsh-target.mjs`; манифесты `^0.2.2-rc.5` и версия 0.2.0; verify-гейты переписаны на реальный admission и подключены npm+CI; CI exact-пин + проверка против single source; negative-control Node 22 сохранён; citation-гейт перенацелен; focused 41/41; независимое **V-M0 PASS WITH FINDINGS** (1 MAJOR закрыт `tests`-фиксом task-23, MINOR/NIT — task-24) | `p01`…`p08`, `m0-summary.md`, `verification/m0-review.md`, `p03-p04-delta-vm0.md`, `p05-p07-delta-vm0.md` |
 | M1 — совместимость/рантайм | P-09…P-16 | отдельный checkout 0.2.2 + full build (10/10 gates, 371 client artifacts) + clean boot; compat-матрица 22 вердикта (7 refused/1 tested/3 untested ×2); host-contract 17 швов → найден **D-1** (удалён `sessionController.inspect`) и закрыт типизированным fallback на `sessionQuery.observeSession`; Cordis 4.1.0; E-03 preflight/loud degradation + web fail-state контракт; i18n-политика 8 локалей; **полный канонический гейт exit 0, 2707/2707, 0 fail/skip, ~23 мин**, поймал и закрыл 2 дефекта (boundary import; fixture manifest) → **V-M1 PASS WITH FINDINGS** (MAJOR teeth закрыт, delta: **FIXES VERIFIED**) | `p09-dsh-build/`, `p10`, `p11`, `p12`, `p13`, `p14`, `p15-gate.*`, `verification/m1-review.md`, `m1-delta-review.md` |
-| M2 — staging и приёмка | P-17…P-22 | инвентарь 29 записей + D-04 решения; изолированный staging home + backup; repack 0.2.0 tarballs; staged install/boot: оба бандла активны, no skipped, `runtime.registered=true`, preflight non-refused; **ordering inversion F-17-1** (mount до appReady) найден и исправлен `ctx.inject`; **F-17-2** stale subagent rows re-target; **F-20-1** (raw `ctx.sessions` на Cordis 4.1.0) найден fake-model rehearsal и исправлен; **P-19 ACCEPTANCE PASS** (16/16 HTTP, 0 failures, 0 token leaks; re-probe на repack3 PASS); **P-20 rehearsal completed** (2 запроса/6, 28 tokens, tool executed, sentinel; proved orchestration/sizing/budget/tool); **P-21 rollback drill** — см. §3; P-22 freeze — см. §4 | `p17-*`, `p18-repack.md`, `p19-staging/ACCEPTANCE.md`+`probe4.json`, `p20-canary.md`, `p21-rollback-drill.md`, `cutover/PRE-CUTOVER-REPORT.md` |
+| M2 — staging и приёмка | P-17…P-22 | инвентарь 29 записей + D-04 решения; изолированный staging home + backup; repack 0.2.0 tarballs; staged install/boot: оба бандла активны, no skipped, `runtime.registered=true`, preflight non-refused; **ordering inversion F-17-1** (mount до appReady) найден и исправлен `ctx.inject`; **F-17-2** stale subagent rows re-target; **F-20-1** (raw `ctx.sessions` на Cordis 4.1.0) найден fake-model rehearsal и исправлен; **P-19 ACCEPTANCE PASS** (16 checks: 15 PASS + 1 INFO, 0 mandatory failures, 0 token leaks; re-probe на repack3 PASS); **P-20 rehearsal completed** (2 запроса/6, 28 tokens, tool executed, sentinel; proved orchestration/sizing/budget/tool); **P-21 rollback drill** — см. §3; P-22 freeze — см. §4 | `p17-*`, `p18-repack.md`, `p19-staging/ACCEPTANCE.md`+`probe4.json`, `p20-canary.md`, `p21-rollback-drill.md`, `cutover/PRE-CUTOVER-REPORT.md` |
 | M3 — cutover | P-23/P-24 | выполняет detached worker по финальному скрипту (валидированный staging profile + pinned Node + auto-rollback); результат — §5 (append-only) | `cutover/` |
 | M4 — экосистема/закрытие | P-25…P-34 | Tier2: fail-state render в панели (task-36/`4f7fd0f`), preflight/product hardening, plugin-market index, sessionQuery diagnostics, UI borrows; Tier3 ADR/спайки; P-33 triage; финальный gate + независимое ревью — план/статус §6 | `p25p28-ui.md`, `p33-triage-prep.md`, backlog, финальные evidence |
 
@@ -81,7 +81,7 @@ quarantine старого профиля/лаунчера → установил
 заменил launcher (pinned Node 24.22.1 + target checkout) → запустил 0.2.2 → Verify PASS. **Downtime 22.4 s**;
 registry `cutover:true`. Новый live: `http://192.168.31.246:3080`, PID 27264, pinned Node 24.22.1, профиль
 12 bundles (MyWork 0.2.0 tarballs `2C5E7A11…/9E3729C1…`), 0 skipped bundles, live profile hashes == marker.
-Post-cutover live probe: PASS 16/16 (MyWork JSON exact routes, SSE, fences, limits, LAN bind), 0 failures;
+Post-cutover live probe: PASS 16 checks (15 PASS + 1 INFO control; MyWork JSON exact routes, SSE, fences, limits, LAN bind), 0 mandatory failures;
 полный канонический гейт P-24 — см. `p24-gate.log`/`p24-post-cutover.md`. Откат: `-Phase Rollback -OwnerApproved`
 (quarantine+backup сохранены; retention до P-24+7 дней). R-1 residuals (8) — owner-visible.
 Артефакты: `cutover/P23-switch-result.json`, `P23-verify-report.json`, `P23-registry.json`, `P24-live-probe.json`,
@@ -101,12 +101,12 @@ Post-cutover live probe: PASS 16/16 (MyWork JSON exact routes, SSE, fences, limi
   source git @ кампанийный commit) + README + structural test; публикация НЕ выполнялась (D-08, отдельное решение).
   Evidence `p26-p33.md`.
 - **P-33 (applied):** 17 textual R-* размечены (6 FIX-IN-P-33, 9 HISTORICAL, 2 CLOSED-SUPERSEDED), 12 runtime —
-  7 closure-маркеров по шагам 9/10, 6 `trigger not observed` (не закрыты); stale status-блоки получили одну актуальную
+  6 closure-маркеров (R-72/79/80/81/82/83) + R-85 вне этих 12; 6 `trigger not observed` (не закрыты); stale status-блоки получили одну актуальную
   строку (кампания 29; **Stage 5 не закрыт**: T05-остаток/T09-границы/T10/T17), append-only (R29-REV-3).
 - **P-29/P-30/P-31 (Tier3 ADR, Proposed, не adopted):** subagent transport (borrow semantics, keep MyWork durable
   attempt runtime), board feed (keep revisioned snapshot+SSE, Tyrpert deferred), hosted forge/worktrees/team-run
   (deferred, archive-cleanup risk документирован). `docs/decisions/ADR-029..031`.
-- **P-24/P-34:** cutover runtime-приёмка — live probe 16/16 PASS, no skipped, profile==marker; финальный полный гейт
+- **P-24/P-34:** cutover runtime-приёмка — live probe 16 checks PASS (15 PASS + 1 INFO), 0 mandatory, no skipped, profile==marker; финальный полный гейт
   P-34 на frozen HEAD — см. `p34-gate.log`/`p32-p34.md` (авторитетный; P-24 mixed-tree run зафиксирован как
   невалидный tree-гейт, его 2 реальных падения исправлены task-49/50).
 - **Финализация:** `OWNER-PACKAGE.md` (что принять/решить/как проверить/откат), `BACKLOG.md` (14 строк, включая

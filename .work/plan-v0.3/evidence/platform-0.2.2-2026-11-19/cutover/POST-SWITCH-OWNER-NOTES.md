@@ -30,7 +30,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "H:\Repo\DSH-MyWork\.work\plan-v0.
 ```
 
 - Если worker умер в неопределённой фазе: `... -Phase Recover -OwnerApproved -CutoverDir <каталог cutover-рана>`
-  (каталог — `C:\DSH-Backups\cutover-20261119-rc5\runs\<timestamp>`, см. §4).
+  (каталог — `C:\DSH-Backups\cutover-20261119-rc5\cutover-20261120-035313`, см. §4).
 - Ручное восстановление: `cutover\MANUAL-RECOVERY.md`; quarantine/backup — в
   `C:\DSH-Backups\cutover-20261119-rc5\cutover-20261120-035313\` / quarantine (не удалять: retention P-24 + ≥7 дней).
 - После rollback старый профиль/launcher восстанавливаются byte-for-byte (hash-verified), старый сервер стартует

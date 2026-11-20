@@ -22,7 +22,7 @@
 | Staging (принят) | `C:\DSH-Backups\migration-20261119-rc5\home\profiles\web`, DSH_HOME isolated; listener `192.168.31.246:3080` PID 11392 (accepted staging server; stopped before switch) | P-17/P-19 |
 | Staging manifest hashes | `package.json 278857DE…`, `cordis.patch.yml FAA3F6CF…`, `pnpm-lock 937CEE96…` (repack3 install) | live-baseline |
 | Tarballs cutover (repack3, HEAD `6147585`) | controller `2C5E7A1155D6FE1A0D6A4043D228C7F58BE3AC9EBC77ED6EBA200CA0CE59535F` (576 532 B); web `9E3729C1048D223A6B9FF3DC9AA5B622CE74641D0DC4F8A48F11EDBE5AB7BB61` (63 687 B). Старые repack2 SHA (`A5FD903A…`) **superseded** | `p18-repack.md` §5, `mywork-pack/SHA256SUMS.txt`, `p19-staging/ACCEPTANCE.md` §5 |
-| Staging acceptance | P-19 probe **PASS exit 0**, 16/16, 0 mandatory failures, 0 skipped; both MyWork rows active, no skipped bundles, runtime.registered=true, final preflight non-refused | `p19-staging/ACCEPTANCE.md`, `probe3.json` |
+| Staging acceptance | P-19 probe **PASS exit 0**, 16 checks (15 PASS + 1 INFO), 0 mandatory failures, 0 skipped; both MyWork rows active, no skipped bundles, runtime.registered=true, final preflight non-refused | `p19-staging/ACCEPTANCE.md`, `probe4.json` |
 | Плагинный набор staging | 12 bundles, 0 exemptions, `cutover:false`; antigravity ACP rows re-targeted (F-17-2), retired/orphan/lanmode/linxin/locale-ru-plugins/dsh-plugin удалены (D-04), обновления: context 0.86.0, auto-continue 0.20.1, catppuccin 0.7.5, misakanet 3.19.0, modsearch 5.10.14, dshmarket 1.73.21 | `p17-staging-decisions.md`, `p17-execution.md`, `p17-f172-subagents.md` |
 
 ## 2. Что изменится для владельца (owner-visible)
@@ -49,7 +49,7 @@
 
 1. **Проверка preconditions** (§7): все зелёные, иначе worker отказывает ДО любых записей.
 2. **Остановка писателей:** identity-verified stop по listener `0.0.0.0:3080` (PID 6796) — проверка command line,
-   затем graceful stop; staging server (PID 19304) останавливается отдельно до switch (P-22).
+   затем graceful stop; staging server (PID 11392) останавливается отдельно до switch (P-22).
 3. **Quarantine + backup:** live `profiles\web` → quarantine (rename, не удаление); критичные манифесты +
    data-каталоги (sessions/storages/dsh-mywork/task-board) — robocopy + hash manifest; registry до switch.
 4. **Atomic swap:** staged validated profile `C:\DSH-Backups\migration-20261119-rc5\home\profiles\web` → live path
@@ -57,7 +57,7 @@
 5. **Start target 0.2.2** detached (source CLI, pinned Node 24.22.1, profile web, host 192.168.31.246, port 3080),
    capture stdout/stderr в `cutover/logs/`.
 6. **Verify (в cutover-скрипте):** target server поднялся; у него target checkout в listener chain; profile hashes ==
-   validated staged profile; no `skipping profile bundle`; MyWork route отвечает MyWork JSON envelope vs control; state
+   validated staged profile; no `skipping profile bundle`; Verify зафиксировал MyWork JSON refusal (401) vs generic control; 200-envelope доказан отдельным P-24 probe; state
    dirs no-loss. Полная HTTP-матрица (SSE, trust fences, body limits, decisions/attention) — отдельный probe P-24, не
    заявляется этой строкой.
 7. **Auto-rollback при любом провале:** reverse moves + launcher restore + start old server; state = исходное.
@@ -167,7 +167,7 @@ install validated staged profile (repack3, marker `28AE8D7C…`, hash-verified) 
 `start-target.cmd`, pinned Node) → start target 0.2.2 → Verify PASS (`P23-verify-report.json`).
 **Downtime 22.4 s**, registry `cutover:true`. Новый live: `http://192.168.31.246:3080`, PID 27264, pinned Node
 24.22.1, target checkout `dsh-0.2.2-rc.5`; live profile hashes == marker; 0 skipped bundles. Post-cutover live probe:
-**PASS 16/16, 0 failures**; полный гейт P-24 — `p24-post-cutover.md`/`p24-gate.log`. R-1 residuals записаны
+**PASS 16 checks (15 PASS + 1 INFO), 0 mandatory failures**; полный гейт P-24 — `p24-post-cutover.md`/`p24-gate.log`. R-1 residuals записаны
 (8 элементов). Откат доступен: `-Phase Rollback -OwnerApproved` (quarantine+backup сохранены, retention до P-24+7 дней).
 Копии артефактов: `P23-switch-result.json`, `P23-verify-report.json`, `P23-registry.json`, `P23-switch.log`,
 `P23-server.err.log`, `P24-live-probe.json`.

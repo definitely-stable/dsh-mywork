@@ -23,7 +23,7 @@ quarantine для отката. **Stage 5 не закрыт.**
 | M4 | `p25-p27.md`, `p28-ui-borrows.md`, `p26-p33.md`, `docs/plugin-market/` (draft), `docs/decisions/ADR-029..031`, `verification/m2-m3-review.md`, `verification/final-review.md` |
 | Полный отчёт | `REPORT.md` (кампания, границы, evidence index) |
 | Backlog | `BACKLOG.md` (открытые NIT/follow-ups) |
-| Cutover-рант (immutable) | `C:\DSH-Backups\cutover-20261119-rc5\cutover-20261120-035313\` (logs/reports/registry/quarantine) |
+| Cutover-ран (immutable) | `C:\DSH-Backups\cutover-20261119-rc5\cutover-20261120-035313\` (logs/reports/registry/quarantine) |
 | Staging | `C:\DSH-Backups\migration-20261119-rc5\` (home/mywork-pack/registry/logs) |
 
 ## 3. Что владельцу нужно решить (не входит в кампанию автоматически)
@@ -46,15 +46,15 @@ quarantine для отката. **Stage 5 не закрыт.**
 
 ## 4. Как проверить (owner smoke)
 
-1. Открыть GUI: `http://192.168.31.246:3080/` (токен — из свежего boot-лога `C:\Users\Dmitry\.dsh\logs\` или `?token=`
+1. Открыть GUI: `http://192.168.31.246:3080/` (токен — из cutover-рана `cutover-20261120-035313\logs\server.out.log` или из вывода лаунчера (`?token=`)
    в выводе лаунчера). Проверить: MyWork-панель в меню, отсутствие «skipped bundle» в логе, board-состояние
    (ожидаемо unavailable до taskgraph-адаптера).
 2. HTTP: `GET /api/mywork/v1/board/snapshot` с cookie → MyWork JSON (`ok`/`error`), `GET /` → HTML 200,
    `/api/nonexistent` → generic 404.
-3. Гейт (на машине): pinned Node 24.22.1 + `node <pnpm.mjs> run check` (форма — `DECISIONS.md` L-03); ожидается exit 0,
-   ~2700+ тестов, 0 fail/skip.
+3. Гейт (на машине, copy-paste; форма L-03): задать PATH с pinned Node и шимом `H:\Repo\DSH-MyWork\.tmp\pnpm-launch`, затем
+   `& "C:\Users\Dmitry\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe" "H:\.pnpm-store\v11\links\@\pnpm\12.4.2\f6c04c51569ad17329595648978a95bb61c85b87174d5701d9eef91259f69e26\node_modules\pnpm\bin\pnpm.mjs" run check`; ожидается exit 0, ~2746 тестов, 0 fail/skip.
 4. Логи: `cutover-20261120-035313\logs\switch.log` (`switch: PASS`), `reports\verify-report.json`, registry `cutover:true`.
-5. Записать статус: `git log --oneline -20` (камианные коммиты), `git status` (дерево чистое кроме untracked evidence).
+5. Записать статус: `git log --oneline -20` (кампанийные коммиты), `git status` (дерево чистое кроме untracked evidence).
 
 ## 5. Откат (если нужен)
 
