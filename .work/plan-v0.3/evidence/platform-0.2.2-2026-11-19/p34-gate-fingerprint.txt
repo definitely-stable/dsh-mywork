@@ -2,7 +2,7 @@ P-34 FINAL GATE — tree fingerprint (F2/M-5 procedure after independent review)
 generated: 2026-11-20T05:12:44.1274166+05:00
 gate start line: === P-34 final canonical gate START 2026-11-20T04:32:01.8082527+05:00 head=0d2faa8 ===
 gate log: .work/plan-v0.3/evidence/platform-0.2.2-2026-11-19/p34-gate.log (GATE_EXIT=0, 2746/2746, 0 fail/cancelled/skipped, 1182.3 s)
-final HEAD: 7865b12860293ffeb407f747f4cfb77965dd7a2f (7865b12)
+final HEAD: e3a2e13 (после гейта добавлены только docs/evidence: 7865b12 — gate-pack, 62e69a0/ed6e8a8/e3a2e13 — коррекции ревью и delta; код/`lib/` не менялись)
 tracked modified files at fingerprint time: 6 (expected 0 for src; docs/evidence edits allowed after gate)
 git diff --name-only 0d2faa8..HEAD outside .work: 0 file(s) (0 = gate attributes to the code of current HEAD)
 newest source/test timestamp: H:\Repo\DSH-MyWork\tests\ui-attributes.test.mjs 11/20/2026 04:26:59 (must be < gate start 2026-11-20T04:32:01+05)
