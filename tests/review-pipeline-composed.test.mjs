@@ -1217,6 +1217,9 @@ function application(home, pieces, options = {}) {
     }),
     attemptContext: pieces.context,
     reviewEvidence: pieces.evidence,
+    // The pipeline fixture's gates are `unit`/`lint`; the global enforcement
+    // default is covered by the work-types E2E, so this suite states its scope.
+    enforceVerification: false,
     // T05-D1: the autonomous reviewer. The deployment supplies the durable book, the
     // run port that opens the reviewer session, and the §30 request book the session
     // is charged in; the runner, the verdict tool's storage and the ruling are the

@@ -149,7 +149,21 @@ class RecordingClock extends adapterTesting.FakeClock {
  * @param options - which fake platform services to provide.
  * @returns the context, the fiber, the clock, the fake's call counters, and the adapter registry.
  */
-async function mountRow({ withAgents = true } = {}) {
+function fakeLlm(calls) {
+  return {
+    listProviders: () => {
+      calls.providers += 1
+      return [{ id: 'opencode-go', name: 'OpenCode Go' }]
+    },
+    listModels: async provider => {
+      calls.models += 1
+      return [{ provider, id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' }]
+    },
+    resolveModelInfo: async (provider, model) => ({ provider, id: model, name: model }),
+  }
+}
+
+async function mountRow({ withAgents = true, withLlm = true } = {}) {
   const clock = new RecordingClock(1_000)
   const calls = { providers: 0, models: 0 }
   const ctx = new Context()
@@ -158,17 +172,7 @@ async function mountRow({ withAgents = true } = {}) {
     apply(context) {
       context.provide(contracts.MYWORK_CLOCK_SERVICE, clock)
       // The shape `mountModelCatalog` binds: DSH's `llm` service.
-      context.provide('llm', {
-        listProviders: () => {
-          calls.providers += 1
-          return [{ id: 'opencode-go', name: 'OpenCode Go' }]
-        },
-        listModels: async provider => {
-          calls.models += 1
-          return [{ provider, id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' }]
-        },
-        resolveModelInfo: async (provider, model) => ({ provider, id: model, name: model }),
-      })
+      if (withLlm) context.provide('llm', fakeLlm(calls))
       // DSH's agent registry. It is what composes the `instances` source; the
       // fake answers "nothing is live" without pretending the registry cannot
       // enumerate (an empty `list()` is an answer, `undefined` would be
@@ -421,6 +425,33 @@ test('control for the recovery test: a taskgraph that never appears retires the 
     // the row is perfectly capable of ending with no standing safety sleep, so
     // "a safety sleep is still pending after five ticks" there is a statement
     // about the recovered graph, not about a clock that always has a sleeper.
+  } finally {
+    await disposeOnce(row)
+  }
+})
+
+test('when llm mounts after the controller activates, the catalog adapter registers and refreshes', async () => {
+  assertScratchHome()
+  const row = await mountRow({ withLlm: false })
+  try {
+    assert.deepEqual(row.adapters.list('model-catalog'), [])
+    const llmFiber = row.ctx.plugin({
+      name: 'scheduler-arming-catalog:late-llm',
+      apply(context) {
+        context.provide('llm', fakeLlm(row.calls))
+      },
+    })
+    await llmFiber.await()
+    // Refresh runs asynchronously once inject fires and populates app.catalog.
+    const doctorEntry = () => row.ctx.get('myworkController').doctor().find(item => item.check === 'model.catalog')
+    for (let i = 0; i < 40 && doctorEntry()?.severity !== 'ok'; i += 1) await delay(5)
+    assert.deepEqual(row.adapters.list('model-catalog').map(manifest => manifest.adapterId), ['dsh-llm'])
+    assert.ok(row.calls.providers >= 1)
+    assert.ok(row.calls.models >= 1)
+    const entry = doctorEntry()
+    assert.equal(entry?.severity, 'ok')
+    assert.match(String(entry?.detail), /providers=1; models=1; outages=0/)
+    await llmFiber.dispose()
   } finally {
     await disposeOnce(row)
   }

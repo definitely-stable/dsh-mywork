@@ -179,3 +179,39 @@ test('the gate applies the Node policy as well as the SQLite rule', () => {
     }
   }
 })
+
+test('walCheckpointPassive checkpoints uncontested WAL cleanly and reports busy when blocked by an open reader', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-wal-ckpt-'))
+  const dbPath = join(directory, 'state.db')
+  const writer = await storage.openSqlite({ path: dbPath })
+  const reader = new DatabaseSync(dbPath)
+  try {
+    writer.exec('CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1); INSERT INTO t VALUES (2);')
+    const clean = storage.walCheckpointPassive(writer)
+    assert.equal(clean.busy, false)
+    assert.equal(clean.complete, true)
+    assert.ok(clean.logFrames >= 0)
+    assert.equal(clean.checkpointedFrames, clean.logFrames)
+
+    // Pin an active WAL read snapshot BEFORE the next write, then overwrite the
+    // table page in WAL so PASSIVE cannot advance past the reader's mark.
+    writer.exec('INSERT INTO t VALUES (3);')
+    reader.exec('BEGIN; SELECT COUNT(*) FROM t;')
+    writer.exec('UPDATE t SET x = 99;')
+    const contested = storage.walCheckpointPassive(writer)
+    assert.equal(contested.busy, false)
+    assert.equal(contested.complete, false)
+    assert.ok(contested.logFrames > contested.checkpointedFrames)
+    reader.exec('COMMIT;')
+    const settled = storage.walCheckpointPassive(writer)
+    assert.equal(settled.busy, false)
+    assert.equal(settled.complete, true)
+    assert.equal(settled.checkpointedFrames, settled.logFrames)
+  } finally {
+    reader.close()
+    writer.close()
+    rmSync(directory, { recursive: true, force: true })
+  }
+})

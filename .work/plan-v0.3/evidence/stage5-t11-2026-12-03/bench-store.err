@@ -1,0 +1,5 @@
+bench-board: store …
+bench-board: store 100: facts: p50=0.357ms p95=0.665ms; projection: p50=0.287ms p95=0.747ms; json: p50=0.053ms p95=0.101ms
+bench-board: store 500: facts: p50=2ms p95=2.791ms; projection: p50=1.52ms p95=2.461ms; json: p50=0.282ms p95=0.604ms
+bench-board: store 1000: facts: p50=3.045ms p95=5.021ms; projection: p50=2.178ms p95=4.369ms; json: p50=0.532ms p95=0.992ms
+bench-board: store 2000: facts: p50=5.632ms p95=8.089ms; projection: p50=4.182ms p95=6.3ms; json: p50=0.978ms p95=1.42ms

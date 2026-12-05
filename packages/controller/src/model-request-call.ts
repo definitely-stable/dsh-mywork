@@ -72,6 +72,10 @@ export interface ModelRequestCallDiagnostics {
   readonly available: boolean
   readonly providers: readonly ModelRequestCallProviderDiagnostic[]
   readonly wallTimeComplete: boolean
+  /** Calls closed with a provider quota failure code (`QUOTA`, `ACCOUNT_QUOTA`). */
+  readonly quotaFailures: number
+  /** Most recent quota failure close time, when there was one. */
+  readonly lastQuotaFailureAt?: number
 }
 
 export interface ModelRequestCallsDeps {
@@ -283,6 +287,10 @@ export function createModelRequestCalls(deps: ModelRequestCallsDeps): ModelReque
           SUM(state = 'active') AS active, SUM(state = 'queued') AS queued, SUM(state = 'unknown') AS unknown,
           MAX(peak_concurrency) AS peak, SUM(dispatched_at IS NOT NULL AND wall_time_ms IS NULL) AS incomplete
           FROM model_request_call GROUP BY provider ORDER BY provider`))
+        const quota = store().read(reader => reader.get(`SELECT
+          COALESCE(SUM(outcome IN ('error:QUOTA', 'error:ACCOUNT_QUOTA')), 0) AS failures,
+          MAX(CASE WHEN outcome IN ('error:QUOTA', 'error:ACCOUNT_QUOTA') THEN closed_at END) AS last_at
+          FROM model_request_call`))
         const byProvider = new Map(rows.map(row => [String(row.provider), row]))
         const providers = [...new Set([...caps.keys(), ...byProvider.keys()])].sort().map(provider => {
           const row = byProvider.get(provider)
@@ -291,9 +299,16 @@ export function createModelRequestCalls(deps: ModelRequestCallsDeps): ModelReque
             active: Number(row?.active ?? 0), queued: Number(row?.queued ?? 0), unknown: Number(row?.unknown ?? 0),
             peakConcurrency: Number(row?.peak ?? 0), wallTimeComplete: Number(row?.incomplete ?? 0) === 0 }
         })
-        return { available: true, providers, wallTimeComplete: providers.every(provider => provider.wallTimeComplete) }
+        const lastQuota = quota?.last_at === null || quota?.last_at === undefined ? undefined : Number(quota.last_at)
+        return {
+          available: true,
+          providers,
+          wallTimeComplete: providers.every(provider => provider.wallTimeComplete),
+          quotaFailures: Number(quota?.failures ?? 0),
+          ...(lastQuota === undefined ? {} : { lastQuotaFailureAt: lastQuota }),
+        }
       } catch {
-        return { available: false, providers: [], wallTimeComplete: false }
+        return { available: false, providers: [], wallTimeComplete: false, quotaFailures: 0 }
       }
     },
   }

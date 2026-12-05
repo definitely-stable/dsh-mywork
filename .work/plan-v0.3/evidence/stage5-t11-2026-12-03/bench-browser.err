@@ -1,0 +1,5 @@
+bench-board: browser …
+bench-board: browser 100: transfer: n=0; client.apply: p50=0.1ms p95=0.2ms; dom.commit: p50=48.6ms p95=49.455ms; scroll: p50=16.8ms p95=17.355ms
+bench-board: browser 500: transfer: n=0; client.apply: p50=0.5ms p95=0.7ms; dom.commit: p50=46.8ms p95=48.31ms; scroll: p50=16.6ms p95=17.6ms
+bench-board: browser 1000: transfer: n=0; client.apply: p50=0.7ms p95=1.155ms; dom.commit: p50=44.5ms p95=46.11ms; scroll: p50=16.7ms p95=18.1ms
+bench-board: browser 2000: transfer: n=0; client.apply: p50=1.5ms p95=2.255ms; dom.commit: p50=40.4ms p95=44.1ms; scroll: p50=15.65ms p95=17.765ms

@@ -14,7 +14,12 @@
  * @module
  */
 
+import { existsSync, mkdirSync, statSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+
+import { StorageError } from './errors.ts'
+import { openSqlite, type SqlExecutor } from './sql.ts'
 
 /** A parsed `major.minor.patch` SQLite version. */
 export type SqliteVersionTriple = readonly [major: number, minor: number, patch: number]
@@ -173,4 +178,93 @@ export function readSqliteRuntime(database?: DatabaseSync): SqliteRuntimeFingerp
   } finally {
     if (database === undefined) connection.close()
   }
+}
+
+/** Observed result of a non-blocking `PRAGMA wal_checkpoint(PASSIVE)` (T17). */
+export interface WalCheckpointResult {
+  /** True when an open reader prevented checkpointing all WAL frames. */
+  readonly busy: boolean
+  /** Total frames currently present in the write-ahead log. */
+  readonly logFrames: number
+  /** Frames successfully copied back into the main database file. */
+  readonly checkpointedFrames: number
+  /** True only when the log is clear (`!busy` and all frames checkpointed). */
+  readonly complete: boolean
+}
+
+/**
+ * Run a non-blocking passive WAL checkpoint and report SQLite's actual busy
+ * and frame counts instead of treating a non-throwing pragma as success.
+ * @param executor - open SQLite store or connection.
+ */
+export function walCheckpointPassive(executor: Pick<SqlExecutor, 'get'>): WalCheckpointResult {
+  const row = executor.get('PRAGMA wal_checkpoint(PASSIVE)') as
+    | { readonly busy?: unknown; readonly log?: unknown; readonly checkpointed?: unknown }
+    | undefined
+  const busy = Number(row?.busy ?? 1) !== 0
+  const logFrames = Math.max(0, Number(row?.log ?? 0))
+  const checkpointedFrames = Math.max(0, Number(row?.checkpointed ?? 0))
+  return Object.freeze({
+    busy,
+    logFrames,
+    checkpointedFrames,
+    complete: !busy && checkpointedFrames === logFrames,
+  })
+}
+
+/** Result of a transactionally coherent SQLite snapshot backup (`VACUUM INTO`, T17). */
+export interface CoherentBackupResult {
+  /** Absolute path of the created single-file SQLite backup. */
+  readonly path: string
+  /** Linked SQLite version that produced the backup. */
+  readonly sqliteVersion: string
+  /** Resulting backup size in bytes. */
+  readonly byteSize: number
+}
+
+/** Options accepted by {@link coherentSqliteBackup}. */
+export interface CoherentBackupOptions {
+  /** Lock wait budget in milliseconds; defaults to 5 000 ms. */
+  readonly busyTimeoutMs?: number
+}
+
+/**
+ * Create a self-contained, transactionally coherent single-file backup of an open
+ * WAL store using SQLite `VACUUM INTO` rather than copying raw `.db` files
+ * mid-journal. Refuses to overwrite an existing destination path.
+ * @param store - open store carrying the source `path`.
+ * @param destPath - non-existing target file path for the coherent backup.
+ * @param options - optional busy timeout override.
+ * @throws {StorageError} `invalid-input` on missing source, existing target, or invalid path.
+ */
+export async function coherentSqliteBackup(
+  store: { readonly path: string },
+  destPath: string,
+  options: CoherentBackupOptions = {},
+): Promise<CoherentBackupResult> {
+  if (typeof destPath !== 'string' || destPath.trim().length === 0) {
+    throw new StorageError('invalid-input', 'dsh-mywork: coherentSqliteBackup() requires a non-empty destination path')
+  }
+  const resolvedDest = resolve(destPath)
+  if (existsSync(resolvedDest)) {
+    throw new StorageError('invalid-input', `dsh-mywork: backup destination "${resolvedDest}" already exists`)
+  }
+  if (!existsSync(store.path)) {
+    throw new StorageError('invalid-input', `dsh-mywork: source store "${store.path}" does not exist`)
+  }
+  mkdirSync(dirname(resolvedDest), { recursive: true })
+  const connection = await openSqlite({
+    path: store.path,
+    busyTimeoutMs: options.busyTimeoutMs ?? 5_000,
+  })
+  try {
+    connection.run('VACUUM INTO ?', resolvedDest)
+  } finally {
+    connection.close()
+  }
+  return Object.freeze({
+    path: resolvedDest,
+    sqliteVersion: readSqliteRuntime().sqliteVersion,
+    byteSize: statSync(resolvedDest).size,
+  })
 }

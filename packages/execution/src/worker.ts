@@ -87,6 +87,7 @@ import {
   fail,
   MyWorkError,
   ok,
+  requiresWorktree,
   workTypePlanMismatch,
   workTypePlanRefusal,
 } from '@dsh-mywork/core'
@@ -247,8 +248,10 @@ export interface WorkerAdmission {
   readonly expectedRevision: Revision
   /** Lease window asked for, in milliseconds. */
   readonly leaseMs: number
-  /** Exact base commit the attempt's worktree is cut from (§19). */
-  readonly baseSha: string
+  /** Exact base commit the attempt's worktree is cut from (§19); required for `isolated-session`. */
+  readonly baseSha?: string
+  /** Declared workspace directory when running without a worktree (`no-worktree`). */
+  readonly workspaceRoot?: string
   /** Scope the session is composed under: preset, route, permission policy. */
   readonly scope: AgentRunScope
   /** Revisions frozen when the attempt was admitted (§35). */
@@ -293,13 +296,10 @@ export interface WorkerResumeRequest {
   readonly scope: AgentRunScope
   /** Revisions the attempt was admitted with; used when its session never started. */
   readonly frozen: FrozenRevisions
-  /**
-   * Attempt prompt, as {@link buildAttemptPrompt} answered it — without the frozen
-   * context. When the session never started, the worker appends the context it
-   * renders from the attempt's **stored** snapshot (§21.7) and starts the session
-   * with that; an adopted session is never prompted again.
-   */
+  /** Prompt returned by `buildAttemptPrompt`, without the frozen context. */
   readonly prompt: string
+  /** Declared workspace directory when adopting a `no-worktree` attempt whose session never started. */
+  readonly workspaceRoot?: string
   /** Operation identity of the recovery. */
   readonly meta: OperationMeta
 }
@@ -405,8 +405,8 @@ export interface WorkerDeps {
    * "claim exactly once" is where a double attempt would come from.
    */
   readonly saga: ClaimSaga
-  /** Worktree isolation port (§19); the only thing here that may touch git. */
-  readonly worktrees: WorktreePort
+  /** Worktree isolation port (§19); required for `isolated-session`, optional for pure `no-worktree` compositions. */
+  readonly worktrees?: WorktreePort
   /** Context fabric port: the attempt's frozen snapshot (§21.7). */
   readonly context: AttemptContextPort
   /** Attempt run port: the session of one attempt (§22, §36). */
@@ -618,17 +618,21 @@ function callOptions(options: WorkerRunOptions): { readonly signal: AbortSignal 
  */
 export function buildAttemptPrompt(
   admission: { readonly taskId: TaskId; readonly attemptId: AttemptId; readonly instructions: string },
-  worktree: Pick<WorktreeRef, 'path' | 'branch' | 'baseSha'>,
+  worktree?: Pick<WorktreeRef, 'path' | 'branch' | 'baseSha'>,
+  workspaceRoot?: string,
 ): string {
-  return [
+  const lines = [
     admission.instructions.trim(),
     '',
     `task: ${admission.taskId}`,
     `attempt: ${admission.attemptId}`,
-    `worktree: ${worktree.path}`,
-    `branch: ${worktree.branch}`,
-    `base: ${worktree.baseSha}`,
-  ].join('\n')
+  ]
+  if (worktree !== undefined) {
+    lines.push(`worktree: ${worktree.path}`, `branch: ${worktree.branch}`, `base: ${worktree.baseSha}`)
+  } else if (workspaceRoot !== undefined && workspaceRoot.trim() !== '') {
+    lines.push(`workspace: ${workspaceRoot}`)
+  }
+  return lines.join('\n')
 }
 
 /** Reject a malformed admission before the saga is touched. */
@@ -640,10 +644,6 @@ function requireAdmission(admission: WorkerAdmission): void {
   requireText(input['agentId'], 'agentId')
   requireCounter(input['expectedRevision'], 'expectedRevision')
   requireCounter(input['leaseMs'], 'leaseMs')
-  requireText(input['baseSha'], 'baseSha')
-  if (typeof input['baseSha'] !== 'string' || !new RegExp(`^[0-9a-f]{${GIT_SHA_LENGTH}}$`).test(input['baseSha'])) {
-    throw new ExecutionError('invalid-input', `dsh-mywork: baseSha must be ${GIT_SHA_LENGTH} lowercase hex characters`)
-  }
   requireText(input['instructions'], 'instructions')
   // T09: a present work type must be one of the closed six. Absent is `code`, so
   // no accepted admission changes meaning; a value the contract does not carry is
@@ -653,6 +653,21 @@ function requireAdmission(admission: WorkerAdmission): void {
       'invalid-input',
       `dsh-mywork: worker admission workType ${JSON.stringify(input['workType'])} is not one of the six work types (ADR028)`,
     )
+  }
+  const plan = resolveWorkTypePlan(input['workType'])
+  if (requiresWorktree(plan)) {
+    requireText(input['baseSha'], 'baseSha')
+    if (typeof input['baseSha'] !== 'string' || !new RegExp(`^[0-9a-f]{${GIT_SHA_LENGTH}}$`).test(input['baseSha'])) {
+      throw new ExecutionError('invalid-input', `dsh-mywork: baseSha must be ${GIT_SHA_LENGTH} lowercase hex characters`)
+    }
+  } else {
+    requireText(input['workspaceRoot'], 'workspaceRoot')
+    if (input['baseSha'] !== undefined) {
+      throw new ExecutionError(
+        'invalid-input',
+        `dsh-mywork: worker admission for "${plan.execution}" work must not supply baseSha`,
+      )
+    }
   }
   const scope = requireObject(input['scope'], 'the run scope')
   requireText(scope['agentPreset'], 'scope.agentPreset')
@@ -1059,21 +1074,26 @@ export function createWorker(deps: WorkerDeps): Worker {
    * @returns the registration, or `undefined` when the attempt has no binding yet;
    * a failed `Result` when the binding and the admission disagree.
    */
+  /** Read a stored `attempt_worktree` path when the table and row exist; used both to adopt and to guard `no-worktree`. */
+  function readStoredWorktreeRow(attemptId: AttemptId) {
+    return store.transaction(tx => {
+      const kept = tx.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", ATTEMPT_WORKTREE_TABLE)
+      return kept === undefined ? undefined : readAttemptWorktree(tx, attemptId)
+    })
+  }
+
   function adoptDurableBinding(
     admission: WorkerAdmission,
     attemptId: AttemptId,
     meta: OperationMeta,
   ): Result<WorktreeRegistration | undefined> {
-    const row = store.transaction(tx => {
-      const kept = tx.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", ATTEMPT_WORKTREE_TABLE)
-      return kept === undefined ? undefined : readAttemptWorktree(tx, attemptId)
-    })
+    const row = readStoredWorktreeRow(attemptId)
     if (row === undefined) return ok(undefined, meta)
     if (row.baseSha !== admission.baseSha) {
       const conflict = new ExecutionError(
         'conflict',
         `dsh-mywork: attempt "${attemptId}" is bound to the checkout "${row.path}" cut from ${row.baseSha}, `
-          + `and the admission pins ${admission.baseSha}; the attempt is not the one the binding describes`,
+          + `and the admission pins ${String(admission.baseSha)}; the attempt is not the one the binding describes`,
         { details: { attemptId, path: row.path, recorded: row.baseSha, admission: admission.baseSha } },
       )
       // The code travels with its details so a caller keeps the typed vocabulary of
@@ -1098,41 +1118,40 @@ export function createWorker(deps: WorkerDeps): Worker {
     )
   }
 
-  /**
-   * Prepare the attempt's worktree: adopt the durable binding when there is one,
-   * and ask the port only when there is not (`R-81г`).
-   *
-   * The row comes **first**, and its presence ends the question: the claim saga
-   * writes it in the same cycle, before the launch (`service.ts`), and the review
-   * queue writes a copy of the reviewed attempt's row for the successor of a
-   * rejection (`review-queue.ts`). In both cases the directory named by the row is
-   * the one the attempt owns, so asking `prepare` again would let the port name a
-   * *second* directory — derived from the attempt id, as the adapter derives it —
-   * and the run would happen somewhere the durable row does not describe. That is
-   * the §19 "two truths about one attempt" the schema exists to forbid, and it is
-   * why this is a guarantee of the composition rather than a policy of the port:
-   * the row is a durable fact about a directory that exists, while a registry is an
-   * in-memory snapshot a restart does not have.
-   *
-   * An attempt with **no** row keeps the previous path exactly: `prepare`, and a
-   * `WORKTREE_ALREADY_REGISTERED` answer adopted through `resolve`.
-   */
   async function prepareWorktree(
     admission: WorkerAdmission,
     attemptId: AttemptId,
     meta: OperationMeta,
     options: WorkerRunOptions,
   ): Promise<Result<WorktreeRegistration>> {
+    const port = worktrees
+    if (port === undefined) {
+      return fail(
+        new MyWorkError('ADAPTER_UNAVAILABLE', `dsh-mywork: attempt "${attemptId}" requires a worktree, but no worktree port is composed`, {
+          details: { attemptId, reason: 'worktrees-unavailable' },
+        }),
+        meta,
+      )
+    }
+    const baseSha = admission.baseSha
+    if (typeof baseSha !== 'string') {
+      return fail(
+        new MyWorkError('CONTRACT_MISMATCH', `dsh-mywork: attempt "${attemptId}" requires baseSha for isolated-session work`, {
+          details: { attemptId, reason: 'base-sha-missing' },
+        }),
+        meta,
+      )
+    }
     const adopted = adoptDurableBinding(admission, attemptId, meta)
     if (!adopted.ok) return adopted
     if (adopted.value !== undefined) return ok(adopted.value, meta)
     const prepared = await call('worktrees.prepare', meta, () =>
-      worktrees.prepare(
+      port.prepare(
         {
           workspaceId: admission.workspaceId,
           taskId: admission.taskId,
           attemptId,
-          baseSha: admission.baseSha,
+          baseSha,
         },
         meta,
         callOptions(options),
@@ -1142,7 +1161,7 @@ export function createWorker(deps: WorkerDeps): Worker {
     // `WORKTREE_ALREADY_REGISTERED` is the idempotent answer, not a failure: the
     // attempt owns exactly one worktree, so a second `prepare` adopts the first.
     if (resolveWorktreeRefusal(prepared.error.details['refusal']) !== 'WORKTREE_ALREADY_REGISTERED') return prepared
-    return call('worktrees.resolve', meta, () => worktrees.resolve(attemptId, meta, callOptions(options)))
+    return call('worktrees.resolve', meta, () => port.resolve(attemptId, meta, callOptions(options)))
   }
 
   /**
@@ -1546,7 +1565,7 @@ export function createWorker(deps: WorkerDeps): Worker {
   /** One completion path keeps the head, gate evidence and settlement identical after run and resume. */
   async function finishRun(
     attempt: AttemptRecord,
-    worktree: WorktreeRef,
+    worktree: WorktreeRef | undefined,
     run: AttemptRunOutcome,
     base: Omit<SettlementInput, 'outcome' | 'reused'>,
   ): Promise<Result<AttemptRunReport>> {
@@ -1556,18 +1575,20 @@ export function createWorker(deps: WorkerDeps): Worker {
     // §19, E-17: the verdicts are asked for and recorded after the session
     // answered and before a `completed` report is possible. A set that did not
     // pass settles the attempt as failed, so nothing can queue a review of work
-    // that nothing verified.
+    // that nothing verified. For `no-worktree` plans (`worktree === undefined`),
+    // neither head reads nor workspace git-gates run.
     const runRefs = Object.freeze([...base.artifactRefs, ...run.artifactRefs])
-    // `R-73` (D5): one reading of the attempt's head, taken after the work and
-    // before the gates, serves both statements that must not disagree — the pin
-    // every verdict answers about, and the head the attempt settles with.
-    const head = await attemptHead(worktree, run.outcome, meta)
+    const head = worktree === undefined
+      ? ok(undefined, meta)
+      : await attemptHead(worktree, run.outcome, meta)
     if (!head.ok) return refuse({ ...base, artifactRefs: runRefs }, head.error)
     const settlesWith =
-      head.value === undefined
+      head.value === undefined || worktree === undefined
         ? {}
         : { headSha: head.value, worktree: Object.freeze({ ...worktree, headSha: head.value }) }
-    const verdicts = await gateVerdictsFor(attempt, worktree, head.value, run.outcome, meta)
+    const verdicts = worktree === undefined
+      ? ok(Object.freeze([]), meta)
+      : await gateVerdictsFor(attempt, worktree, head.value, run.outcome, meta)
     if (!verdicts.ok) {
       // The verdicts written before the judgement are still this attempt's
       // evidence, so the report of the failed attempt names them too.
@@ -1724,7 +1745,8 @@ export function createWorker(deps: WorkerDeps): Worker {
   async function startSession(
     attempt: AttemptRecord,
     runId: string,
-    worktree: WorktreeRef,
+    worktree: WorktreeRef | undefined,
+    workspacePath: string,
     scope: AgentRunScope,
     frozen: FrozenRevisions,
     prompt: string,
@@ -1732,28 +1754,26 @@ export function createWorker(deps: WorkerDeps): Worker {
     options: WorkerRunOptions,
   ): Promise<Result<AttemptRunAnswer>> {
     return call('runtime.run', meta, () =>
-      runtime.run({ runId, attemptId: attempt.id, worktree, frozen, scope, prompt }, meta, callOptions(options)),
+      runtime.run(
+        {
+          runId,
+          attemptId: attempt.id,
+          ...(worktree === undefined ? { workspacePath } : { worktree }),
+          frozen,
+          scope,
+          prompt,
+        },
+        meta,
+        callOptions(options),
+      ),
     )
   }
 
-  /**
-   * Adopt the session a restart left behind, or start one when it never started.
-   *
-   * The session identity is durable, so an attempt whose run began is resumed
-   * rather than started again; the scope is re-asserted on the adopted session
-   * because the platform's restriction is process-local and does not survive in
-   * the session log (§39, `E-39`). An adopted session is not prompted: the
-   * process that started it already handed it the attempt prompt and its frozen
-   * context, so the record names the context alone. A session that never started
-   * is started with the attempt prompt and the context rendered from the stored
-   * snapshot — the text the first process would have handed it.
-   * @returns the run's outcome and the record of the context it was shown;
-   *   `payload` travels with a refusal too, so a refused start is still on record.
-   */
   async function adoptSession(
     attempt: AttemptRecord,
     runId: string,
-    worktree: WorktreeRef,
+    worktree: WorktreeRef | undefined,
+    workspacePath: string | undefined,
     scope: AgentRunScope,
     frozen: FrozenRevisions,
     attemptPrompt: string,
@@ -1786,8 +1806,20 @@ export function createWorker(deps: WorkerDeps): Worker {
       )
       return { ran, payload: payloadRecord(context.frozen, context.rendered) }
     }
+    const targetPath = worktree?.path ?? workspacePath
+    if (targetPath === undefined || targetPath.trim() === '') {
+      return {
+        ran: fail(
+          new MyWorkError('CONTRACT_MISMATCH', `dsh-mywork: adopting unstarted run "${runId}" of attempt "${attempt.id}" requires workspaceRoot`, {
+            details: { attemptId: attempt.id, runId, reason: 'workspace-root-missing' },
+          }),
+          meta,
+        ),
+        payload: payloadRecord(context.frozen, context.rendered),
+      }
+    }
     const prompt = composeAttemptPrompt(attemptPrompt, context.rendered)
-    const ran = await startSession(attempt, runId, worktree, scope, frozen, prompt, meta, options)
+    const ran = await startSession(attempt, runId, worktree, targetPath, scope, frozen, prompt, meta, options)
     return { ran, payload: payloadRecord(context.frozen, context.rendered, prompt) }
   }
 
@@ -1896,22 +1928,51 @@ export function createWorker(deps: WorkerDeps): Worker {
         frozen: admission.frozen,
         artifactRefs: Object.freeze([]),
       }
-      const prepared = await prepareWorktree(admission, attemptId, meta, options)
-      if (!prepared.ok) return refuse(base, prepared.error)
-      const worktree = worktreeRefOf(prepared.value)
+      const plan = resolveWorkTypePlan(attempt.workType)
+      const needsWorktree = requiresWorktree(plan)
+      let worktree: WorktreeRef | undefined
+      let workspacePath: string
+      if (needsWorktree) {
+        const prepared = await prepareWorktree(admission, attemptId, meta, options)
+        if (!prepared.ok) return refuse(base, prepared.error)
+        worktree = worktreeRefOf(prepared.value)
+        workspacePath = worktree.path
+      } else {
+        const stray = readStoredWorktreeRow(attemptId)
+        if (stray !== undefined) {
+          return refuse(
+            base,
+            new MyWorkError(
+              'CONTRACT_MISMATCH',
+              `dsh-mywork: attempt "${attemptId}" has plan "${plan.execution}" and must not bind worktree "${stray.path}"`,
+              { details: { attemptId, path: stray.path, reason: 'unexpected-worktree-for-no-worktree-plan' } },
+            ),
+          )
+        }
+        const root = admission.workspaceRoot
+        if (typeof root !== 'string' || root.trim() === '') {
+          return refuse(
+            base,
+            new MyWorkError('CONTRACT_MISMATCH', `dsh-mywork: attempt "${attemptId}" requires workspaceRoot for "${plan.execution}"`, {
+              details: { attemptId, reason: 'workspace-root-missing' },
+            }),
+          )
+        }
+        workspacePath = root
+      }
       // An attempt this path already froze — a continuation that adopted a live
       // attempt (`AttemptLaunch.resume`, R-81) — keeps the context it was frozen
       // with, read through the resume path's checks; the fabric is asked only for
       // an attempt that has none stored yet.
       const stored = readStoredContext(attempt, meta)
-      if (!stored.ok) return refuse({ ...base, worktree }, stored.error)
+      if (!stored.ok) return refuse({ ...base, ...(worktree === undefined ? {} : { worktree }) }, stored.error)
       const snapshot = stored.value === undefined
-        ? await materializeContext(attempt, worktree.path, admission.frozen, meta, options)
+        ? await materializeContext(attempt, workspacePath, admission.frozen, meta, options)
         : ok(stored.value, meta)
-      if (!snapshot.ok) return refuse({ ...base, worktree }, snapshot.error)
+      if (!snapshot.ok) return refuse({ ...base, ...(worktree === undefined ? {} : { worktree }) }, snapshot.error)
       const withSnapshot: Omit<SettlementInput, 'outcome' | 'reused'> = {
         ...base,
-        worktree,
+        ...(worktree === undefined ? {} : { worktree }),
         artifactRefs: Object.freeze([snapshot.value.ref]),
       }
       // §21.1, §21.7: the session is shown the stored snapshot, rendered once, and
@@ -1919,7 +1980,11 @@ export function createWorker(deps: WorkerDeps): Worker {
       const rendered = renderFrozen(snapshot.value, attemptId, meta)
       if (!rendered.ok) return refuse(withSnapshot, rendered.error)
       const prompt = composeAttemptPrompt(
-        buildAttemptPrompt({ taskId: admission.taskId, attemptId, instructions: admission.instructions }, worktree),
+        buildAttemptPrompt(
+          { taskId: admission.taskId, attemptId, instructions: admission.instructions },
+          worktree,
+          workspacePath,
+        ),
         rendered.value,
       )
       const shown = { ...withSnapshot, contextPayload: payloadRecord(snapshot.value, rendered.value, prompt) }
@@ -1927,6 +1992,7 @@ export function createWorker(deps: WorkerDeps): Worker {
         attempt,
         runId,
         worktree,
+        workspacePath,
         admission.scope,
         admission.frozen,
         prompt,
@@ -1958,9 +2024,7 @@ export function createWorker(deps: WorkerDeps): Worker {
       // Full T09 (plan 28 §B3): a resume runs under the plan the attempt recorded.
       // A durable plan whose execution this deployment cannot run is a typed
       // capability refusal **before** the worktree is resolved or a session
-      // adopted; a plan this build declares is not refused (all six run
-      // `isolated-session`). An unreadable stored value is refused by the launch
-      // surface's revalidation, which can compare it with the task's current plan.
+      // adopted.
       const planRefusal = workTypePlanRefusal(attempt.workType)
       if (planRefusal !== undefined) return fail(planRefusal, meta)
       // A waiting attempt is continued only by an answer delivery that has
@@ -1996,21 +2060,49 @@ export function createWorker(deps: WorkerDeps): Worker {
         frozen: request.frozen,
         artifactRefs: Object.freeze([]),
       }
-      // `resolve`, never `prepare`: the attempt owns exactly one worktree, and a
-      // restart that created a second one would be the duplicate this path exists
-      // to prevent.
-      const resolved = await call('worktrees.resolve', meta, () =>
-        worktrees.resolve(attempt.id, meta, callOptions(options)),
-      )
-      if (!resolved.ok) return refuse(base, resolved.error)
-      const worktree = worktreeRefOf(resolved.value)
+      const plan = resolveWorkTypePlan(attempt.workType)
+      const needsWorktree = requiresWorktree(plan)
+      let worktree: WorktreeRef | undefined
+      let workspacePath: string | undefined
+      if (needsWorktree) {
+        if (worktrees === undefined) {
+          return refuse(
+            base,
+            new MyWorkError('ADAPTER_UNAVAILABLE', `dsh-mywork: attempt "${attempt.id}" requires a worktree, but no worktree port is composed`, {
+              details: { attemptId: attempt.id, reason: 'worktrees-unavailable' },
+            }),
+          )
+        }
+        // `resolve`, never `prepare`: the attempt owns exactly one worktree, and a
+        // restart that created a second one would be the duplicate this path exists
+        // to prevent.
+        const resolved = await call('worktrees.resolve', meta, () =>
+          worktrees.resolve(attempt.id, meta, callOptions(options)),
+        )
+        if (!resolved.ok) return refuse(base, resolved.error)
+        worktree = worktreeRefOf(resolved.value)
+        workspacePath = worktree.path
+      } else {
+        const stray = readStoredWorktreeRow(attempt.id)
+        if (stray !== undefined) {
+          return refuse(
+            base,
+            new MyWorkError(
+              'CONTRACT_MISMATCH',
+              `dsh-mywork: attempt "${attempt.id}" has plan "${plan.execution}" and must not bind worktree "${stray.path}"`,
+              { details: { attemptId: attempt.id, path: stray.path, reason: 'unexpected-worktree-for-no-worktree-plan' } },
+            ),
+          )
+        }
+        workspacePath = request.workspaceRoot
+      }
       // The context is the one the attempt was frozen with, read from its
       // artifact: a resume never asks the fabric again (§21.7, §35).
       const snapshot = readFrozenContext(attempt, meta)
-      if (!snapshot.ok) return refuse({ ...base, worktree }, snapshot.error)
+      if (!snapshot.ok) return refuse({ ...base, ...(worktree === undefined ? {} : { worktree }) }, snapshot.error)
       const withSnapshot: Omit<SettlementInput, 'outcome' | 'reused'> = {
         ...base,
-        worktree,
+        ...(worktree === undefined ? {} : { worktree }),
         artifactRefs: Object.freeze([snapshot.value.ref]),
       }
       const rendered = renderFrozen(snapshot.value, attempt.id, meta)
@@ -2019,6 +2111,7 @@ export function createWorker(deps: WorkerDeps): Worker {
         attempt,
         runId,
         worktree,
+        workspacePath,
         request.scope,
         request.frozen,
         request.prompt,

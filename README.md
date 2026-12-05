@@ -37,6 +37,54 @@ review path, verification-name evaluator, expiry re-request acceptance,
 HTTP/CLI-публикация (T17) и GUI published evidence; остаток T05-C и остальные
 задачи Stage 5 ведутся по плану 24 §1.1 и кампании 29 (статус выше, 2026-11-20).
 
+**Срез 2026-11-26 (план 31):** T17 закрыт в безопасном объёме — doctor с
+schema/seams/runtime-node, когерентный snapshot-экспорт с строгой проверкой
+manifest, repair с dry-run без checkpoint и commit после backup, retention только
+terminal board ops/delivered outbox/inbox dedup, локальный CLI
+`scripts/mywork-ops.mjs` (export/verify-export/backup/repair/retention) и
+HTTP-маршрут публикации evidence. T09: `non-git-ops` исполняется без worktree,
+non-diff review допускается, verification-name evaluator включается явно,
+expiry re-request получил HTTP-маршрут. T10: published evidence виден в
+инспекторе с timestamp, глубокий deep link честно сообщает «нет на этом снимке».
+Открыты и требуют решения владельца: import (D-31-1), удаление artifacts/audit
+без legal hold (D-31-2), profile/quota doctor (D-31-3), archived deep link и
+живая браузерная приёмка (D-31-4), глобальное включение verification (D-31-5).
+Stage 5 не закрыт. [План 31](.work/plan-v0.3/31-STAGE5-REMAINDERS-CLOSURE-2026-11-26.md),
+[evidence](.work/plan-v0.3/evidence/stage5-remainders-2026-11-26/REPORT.md).
+
+**Срез 2026-11-27 (план 32, owner-gated closures):** D-31-1…D-31-5 закрыты в
+объявленном объёме. Import — **derived-copy** (`imp-…` ids, `artifact_import`,
+audit не импортируется, CLI `import`), authoritative restore остаётся coherent
+DB backup. Retention получил legal-hold таблицу, консервативный предикат
+публикаций/review/decisions/context/checkpoint/gate/unresolved и явные
+`--delete-artifacts`/`--delete-audit` (backup-first, dry-run по умолчанию); audit
+удаляется только через собственный tombstone. Doctor читает profile fingerprint
+с baseline на mount и считает quota failures из call journal. T10 получил
+server-side `tombstone`-маркер задачи (`GET /api/mywork/v1/board/task`), честные
+archived/absent/unknown notice и headless-Chrome приёмку
+(`scripts/browser-acceptance.mjs`). `enforceVerification` включён глобально по
+умолчанию; `false` — явный исторический opt-out. Stage 5 не закрыт: T05-остаток,
+T11/T12/T14/T19/T20 и live visual acceptance остаются следующими кампаниями.
+[План 32](.work/plan-v0.3/32-OWNER-GATED-CLOSURES-2026-11-27.md),
+[evidence](.work/plan-v0.3/evidence/owner-gated-closures-2026-11-27/REPORT.md).
+
+**Срез 2026-12-03 (план 33, T11 performance):** board read path измерен на
+pinned Node 24.22.1 / SQLite 3.53.4 / bd 1.3.4 / Chrome 158. Warm p95 при 2000
+карточках: projection+JSON ≈7.8 ms, facts SQL ≈7.2 ms, browser apply ≈1.6 ms,
+browser commit ≈46.3 ms — все цели T11 выполнены. Cold 2000 commit снижен с
+≈1.5 s до ≈142 ms измеренным `content-visibility` containment без новой
+зависимости и без виртуализации. SSE slow-client теперь держит один latest
+invalidate до `drain` и закрывает поток по 30-секундному stall bound; projection
+memo пишет только lease-holder, stale epoch не двигает `board_view`; конкурентные
+Beads-биндинги одной задачи сериализуются в процессе (метаданные CLI без CAS —
+граница записана). `bd list/get` на этой инсталляции ≈1–3 s на процесс — это
+backend/transport cost, не projection; remote SLO остаётся отдельным замером.
+Canonical gate: exit 0, **2837/2837**, plan/ledgers PASS; независимое ревью и
+delta-проверки не оставили открытых BLOCKER/MAJOR. Приёмка T11 и live visual
+acceptance остаются за владельцем; T12/T14/T19/T20 и Stage 5 не закрываются.
+[План 33](.work/plan-v0.3/33-STAGE5-T11-PERFORMANCE-2026-12-03.md),
+[evidence](.work/plan-v0.3/evidence/stage5-t11-2026-12-03/REPORT.md).
+
 Ревью перед этапом 5 от 2026-10-15: [.work/plan-v0.3/evidence/pre-stage5-review-2026-10-15.md](.work/plan-v0.3/evidence/pre-stage5-review-2026-10-15.md).
 Там зафиксированы исправления, регрессионные проверки и оставшиеся границы
 приёмки. Этап 5 выполняется отдельно по мастер-плану.
@@ -53,7 +101,7 @@ MyWork и содержимое живого профиля туда не вхо�
 packages/contracts     @dsh-mywork/contracts       — доменные контракты, порты, словари и матрица authority §8
 packages/core          @dsh-mywork/core            — чистые политики: переходы состояний, конфигурация §6 и Team Work §13, граф, routing §29, бюджет §30, Context Fabric §21, память §23, skills
 packages/storage       @dsh-mywork/storage         — durable state: SQLite, schemaVersion, миграции, outbox/inbox, retention
-packages/evidence      @dsh-mywork/evidence        — Artifact Store и append-only Audit §32–§34
+packages/evidence      @dsh-mywork/evidence        — Artifact Store и Audit §32–§34 (append-only by default; explicit retention tombstone)
 packages/lease         @dsh-mywork/lease           — controller lease §5.3, монотонный epoch и lifecycle §16.1/§49
 packages/adapter-sdk   @dsh-mywork/adapter-sdk     — каталог портов §36, registry и capability negotiation §37/§44, conformance kit §39, ошибки и fakes
 packages/planner       @dsh-mywork/planner         — staged plan mutation, BlockerResolutionGate и recovery §9/ADR024
@@ -436,6 +484,45 @@ Runtime-данные не лежат в репозитории: `@dsh-mywork/sto
 Историческая база миграции 2026-10-31 — прежняя цель `0.2.1-rc.5`: она заменена этой кампанией (см. `.work/plan-v0.3/02-PLATFORM-DELTA-0.2.1-rc.5.md`), а выбор цели и следствия дельты зафиксированы в `.work/plan-v0.3/02-PLATFORM-DELTA-0.2.2-rc.5.md`. Cutover, приёмка и откат отслеживаются в `.work/reports/dsh-migration-2026-10-31.md`; план кампании — `.work/plan-v0.3/29-PLATFORM-0.2.2-ALIGNMENT-2026-11-19.md`. Cutover выполнен 2026-11-20 (P-23 switch/verify PASS, marker `28AE8D7C…`, downtime 22.4 s); post-cutover приёмка — P-24, её evidence — `.work/plan-v0.3/evidence/platform-0.2.2-2026-11-19/cutover/`.
 
 ## Команды
+
+После входа в веб-интерфейс DSH с MyWork откройте `/api/mywork/v1/doctor`.
+Отчёт содержит версии Node, DSH и SQLite, результат preflight,
+состояние баз и lease, регистрацию taskgraph и последнее наблюдение каталога
+моделей, drift профиля и quota failures. Диагностика читает открытые базы,
+профиль и сохранённые наблюдения; она не пишет ни в store, ни в профиль.
+Deep link к задаче вне snapshot разрешает `GET /api/mywork/v1/board/task?taskId=…`,
+который отличает `archived` (tombstone графа) от `absent` и `unknown`.
+
+Локальный операторский CLI (T17) работает без запущенного DSH:
+
+```sh
+node scripts/mywork-ops.mjs export --home C:\Users\me\.dsh --out H:\backup\bundle
+node scripts/mywork-ops.mjs verify-export --bundle H:\backup\bundle
+node scripts/mywork-ops.mjs import --home C:\Users\me\.dsh --bundle H:\backup\bundle
+node scripts/mywork-ops.mjs backup --home C:\Users\me\.dsh --out H:\backup\state
+node scripts/mywork-ops.mjs repair --home C:\Users\me\.dsh --board-older-than 30d
+node scripts/mywork-ops.mjs retention --home C:\Users\me\.dsh --board-older-than 30d
+node scripts/mywork-ops.mjs retention --home C:\Users\me\.dsh --delete-artifacts --delete-audit \
+  --artifact-older-than 90d --audit-older-than 180d
+node scripts/mywork-ops.mjs legal-hold --home C:\Users\me\.dsh --add artifact:art-1 \
+  --reason "owner review" --commit
+node scripts/mywork-ops.mjs legal-hold --home C:\Users\me\.dsh --release hold-… --commit
+```
+
+`repair`, `retention` и `import` по умолчанию делают dry-run; запись требует
+`--commit`, а destructive retention и import — ещё и `--backup <пустой-каталог>`.
+`legal-hold` без аргументов только читает; `--add`/`--release` требуют
+`--commit`, но не backup (они не удаляют evidence). Read-команды работают со
+снимком баз, write-команды отказывают, пока жив controller lease. `backup`
+копирует и `registry.sqlite`, и `controller.sqlite` с manifest. Import создаёт
+**derived copies** (`imp-…`) и записывает `artifact_import`; оригинальные id и
+audit bundle не восстанавливаются — authoritative recovery выполняется только из
+coherent DB backup. Artifacts и audit удаляются лишь при явных
+`--delete-artifacts`/`--delete-audit` и только там, где legal-hold предикат
+(публикации, review packages, HumanDecision, context snapshots/checkpoints,
+gate evidence, незавершённые attempts/decisions/integrations) их не защищает;
+audit дополнительно требует собственный tombstone. Doctor читает profile
+fingerprint drift и quota failures из read-only источников.
 
 Пакетный менеджер: `corepack pnpm -r run <script>` (обычный `pnpm` сломан, см. `.work/plan-v0.3/evidence/foundation-01-pnpm.md`). Флаг `-r` обязателен: без него запуск падает из-за вложенного `pnpm` 11.7.0 из `.bin` DSH-чекаута.
 

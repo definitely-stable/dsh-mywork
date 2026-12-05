@@ -1,0 +1,120 @@
+﻿# Pre-campaign baseline (2026-11-26)
+
+Branch: stage5/board-surface
+HEAD: b619b263baaa97a90d96c81ffc23fc96d1e4dcf5
+
+## git status --porcelain
+ M .work/plan-v0.3/evidence/platform-0.2.2-2026-11-19/cutover/start-target.cmd
+ M README.md
+ M packages/contracts/src/attempt-run.ts
+ M packages/contracts/src/index.ts
+ M packages/contracts/src/worktype.ts
+ M packages/controller/src/app.ts
+ M packages/controller/src/attempt-launch.ts
+ M packages/controller/src/attempt-run.ts
+ M packages/controller/src/board-facts.ts
+ M packages/controller/src/board-store.ts
+ M packages/controller/src/human-decision-store.ts
+ M packages/controller/src/index.ts
+ M packages/controller/src/integration.ts
+ M packages/controller/src/model-catalog.ts
+ M packages/controller/src/publish.ts
+ M packages/controller/src/reject-continuation.ts
+ M packages/controller/src/review-evidence.ts
+ M packages/controller/src/review-launch.ts
+ M packages/controller/src/review-run.ts
+ M packages/controller/src/web-routes.ts
+ M packages/controller/src/work-acceptance.ts
+ M packages/core/src/finish-criteria.ts
+ M packages/core/src/index.ts
+ M packages/core/src/review.ts
+ M packages/core/src/worktype-plan.ts
+ M packages/evidence/src/index.ts
+ M packages/evidence/src/metadata.ts
+ M packages/execution/src/index.ts
+ M packages/execution/src/review-queue.ts
+ M packages/execution/src/service.ts
+ M packages/execution/src/worker.ts
+ M packages/storage/src/index.ts
+ M packages/storage/src/sqlite-runtime.ts
+ M packages/web/src/client/index.ts
+ M tests/attempt-launch.test.mjs
+ M tests/board-facts.test.mjs
+ M tests/board-mount.test.mjs
+ M tests/dsh-target.test.mjs
+ M tests/scheduler-arming-catalog.test.mjs
+ M tests/storage/sqlite-runtime.test.mjs
+ M tests/web-p28-ui.test.mjs
+ M tests/web-routes.test.mjs
+ M tests/work-type-plan.test.mjs
+ M tests/work-types-e2e.test.mjs
+ M tests/worker-flow.test.mjs
+?? .claude/
+?? .work/plan-v0.3/31-STAGE5-REMAINDERS-CLOSURE-2026-11-26.md
+?? packages/controller/src/doctor.ts
+?? packages/controller/src/http-envelope.ts
+?? packages/controller/src/publish-routes.ts
+?? packages/controller/src/repair.ts
+?? packages/evidence/src/export.ts
+?? tests/controller-repair.test.mjs
+?? tests/evidence-export.test.mjs
+?? tests/t09-remainders.test.mjs
+?? tests/web-publish.test.mjs
+
+## git diff --stat
+ .../cutover/start-target.cmd                       |   4 +-
+ README.md                                          |   5 +
+ packages/contracts/src/attempt-run.ts              |   6 +-
+ packages/contracts/src/index.ts                    |   4 +
+ packages/contracts/src/worktype.ts                 |  72 +++---
+ packages/controller/src/app.ts                     |  49 +++-
+ packages/controller/src/attempt-launch.ts          | 237 ++++++++++++-----
+ packages/controller/src/attempt-run.ts             |  41 ++-
+ packages/controller/src/board-facts.ts             |  43 +++-
+ packages/controller/src/board-store.ts             |  13 +
+ packages/controller/src/human-decision-store.ts    |   2 +-
+ packages/controller/src/index.ts                   |  83 +++++-
+ packages/controller/src/integration.ts             | 151 ++++++++++-
+ packages/controller/src/model-catalog.ts           |  62 +++--
+ packages/controller/src/publish.ts                 |  48 ++++
+ packages/controller/src/reject-continuation.ts     |  15 +-
+ packages/controller/src/review-evidence.ts         |  55 +++-
+ packages/controller/src/review-launch.ts           |  57 +++--
+ packages/controller/src/review-run.ts              | 130 +++++++---
+ packages/controller/src/web-routes.ts              | 265 ++++---------------
+ packages/controller/src/work-acceptance.ts         | 149 +++++++++++
+ packages/core/src/finish-criteria.ts               |  22 +-
+ packages/core/src/index.ts                         |   4 +
+ packages/core/src/review.ts                        |   8 +
+ packages/core/src/worktype-plan.ts                 |  24 +-
+ packages/evidence/src/index.ts                     |  11 +-
+ packages/evidence/src/metadata.ts                  |  33 +++
+ packages/execution/src/index.ts                    |   2 +
+ packages/execution/src/review-queue.ts             | 188 +++++++++++---
+ packages/execution/src/service.ts                  |  16 +-
+ packages/execution/src/worker.ts                   | 281 ++++++++++++++-------
+ packages/storage/src/index.ts                      |   5 +
+ packages/storage/src/sqlite-runtime.ts             |  94 +++++++
+ packages/web/src/client/index.ts                   |  23 +-
+ tests/attempt-launch.test.mjs                      |   1 +
+ tests/board-facts.test.mjs                         |  48 ++++
+ tests/board-mount.test.mjs                         |  61 ++++-
+ tests/dsh-target.test.mjs                          |  39 ++-
+ tests/scheduler-arming-catalog.test.mjs            |  55 +++-
+ tests/storage/sqlite-runtime.test.mjs              |  36 +++
+ tests/web-p28-ui.test.mjs                          |  16 ++
+ tests/web-routes.test.mjs                          |  24 ++
+ tests/work-type-plan.test.mjs                      |  26 +-
+ tests/work-types-e2e.test.mjs                      | 101 +++++---
+ tests/worker-flow.test.mjs                         |  17 +-
+ 45 files changed, 1999 insertions(+), 627 deletions(-)
+
+## Toolchain
+System node: v26.13.1
+Pinned node: v24.22.1
+Pinned check-runtime: PASS (SQLite 3.53.4, accepted=true)
+
+## Focused baseline (before campaign edits)
+tests/t09-remainders.test.mjs + controller-repair + evidence-export + web-publish: 12/12 pass
+worker-flow + work-types-e2e + work-type-plan + attempt-launch + web-routes + board-facts + board-mount + web-p28-ui + scheduler-arming-catalog + dsh-target: 163/163 pass
+direct tsc --noEmit all packages: clean

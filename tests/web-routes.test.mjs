@@ -10,7 +10,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
-import { Writable } from 'node:stream'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 
@@ -20,6 +19,7 @@ const controller = await import(pathToFileURL(join(repoRoot, 'packages/controlle
 
 const SNAPSHOT_PATH = '/api/mywork/v1/board/snapshot'
 const EVENTS_PATH = '/api/mywork/v1/events'
+const DOCTOR_PATH = '/api/mywork/v1/doctor'
 
 const settle = () => new Promise(resolve => setImmediate(resolve))
 
@@ -43,7 +43,7 @@ function fakeResponse() {
   }
   res.write = chunk => {
     res.chunks.push(chunk)
-    return true
+    return res.blocked !== true
   }
   res.end = chunk => {
     if (chunk !== undefined) res.chunks.push(chunk)
@@ -112,9 +112,11 @@ function fakeConnection(status) {
 
 function fakeTimers() {
   const active = new Map()
+  const timeouts = new Map()
   let next = 1
   return {
     active,
+    timeouts,
     setInterval(callback, ms) {
       const handle = next++
       active.set(handle, { callback, ms })
@@ -123,8 +125,22 @@ function fakeTimers() {
     clearInterval(handle) {
       active.delete(handle)
     },
+    setTimeout(callback, ms) {
+      const handle = next++
+      timeouts.set(handle, { callback, ms })
+      return handle
+    },
+    clearTimeout(handle) {
+      timeouts.delete(handle)
+    },
     fire() {
       for (const { callback } of [...active.values()]) callback()
+    },
+    fireTimeouts() {
+      for (const [handle, { callback }] of [...timeouts]) {
+        timeouts.delete(handle)
+        callback()
+      }
     },
   }
 }
@@ -140,17 +156,41 @@ function routesOf(options) {
 
 const jsonBody = res => JSON.parse(res.body())
 
-test('three exact routes are produced, at the documented paths', () => {
+test('doctor accepts GET only, fences reads, and does not expose diagnostic exceptions', async () => {
+  let reads = 0
+  const doctor = () => {
+    reads += 1
+    throw new Error('private path and credentials')
+  }
+  for (const [method, rejection, expectedStatus, expectedCode] of [
+    ['POST', undefined, 405, 'method-not-allowed'],
+    ['GET', 401, 401, 'unauthorized'],
+    ['GET', 403, 403, 'forbidden'],
+    ['GET', undefined, 500, 'internal'],
+  ]) {
+    const { routes } = routesOf({ board: fakeBoard(), connection: fakeConnection(rejection), doctor })
+    const route = routes.find(route => route.path === DOCTOR_PATH)
+    const res = fakeResponse()
+    await route.handler(fakeRequest({ method, url: DOCTOR_PATH }), res)
+    assert.equal(res.statusCode, expectedStatus)
+    assert.equal(jsonBody(res).error.code, expectedCode)
+    assert.doesNotMatch(res.body(), /private path and credentials/)
+    assert.equal(reads, expectedStatus === 500 ? 1 : 0)
+  }
+})
+
+test('four exact routes are produced, at the documented paths', () => {
   const { routes, snapshot, events } = routesOf({ board: fakeBoard(), connection: fakeConnection(undefined) })
-  assert.equal(routes.length, 3)
+  assert.equal(routes.length, 4)
   assert.equal(controller.BOARD_MOVES_PATH, '/api/mywork/v1/board/moves')
   assert.ok(routes.every(route => route.kind === 'exact' && typeof route.handler === 'function'))
   assert.equal(controller.BOARD_SNAPSHOT_PATH, SNAPSHOT_PATH)
+  assert.equal(controller.BOARD_TASK_PATH, '/api/mywork/v1/board/task')
   assert.equal(controller.BOARD_EVENTS_PATH, EVENTS_PATH)
   assert.ok(snapshot !== undefined && events !== undefined)
 })
 
-test('a composed operator adds the resolve-attention route as a fourth exact path', () => {
+test('a composed operator adds the resolve-attention route as a fifth exact path', () => {
   const attention = {
     available: () => true,
     async resolveAttention() {
@@ -158,14 +198,14 @@ test('a composed operator adds the resolve-attention route as a fourth exact pat
     },
   }
   const { routes } = routesOf({ board: fakeBoard(), connection: fakeConnection(undefined), attention })
-  assert.equal(routes.length, 4)
+  assert.equal(routes.length, 5)
   assert.equal(controller.BOARD_ATTENTION_RESOLVE_PATH, '/api/mywork/v1/board/attention/resolve')
   const resolve = routes.find(route => route.path === controller.BOARD_ATTENTION_RESOLVE_PATH)
   assert.notEqual(resolve, undefined)
   assert.equal(resolve.kind, 'exact')
   assert.equal(typeof resolve.handler, 'function')
-  // Without the operator the board keeps its three routes: the surface is optional.
-  assert.equal(routesOf({ board: fakeBoard(), connection: fakeConnection(undefined) }).routes.length, 3)
+  // Without the operator the board keeps its four routes: the surface is optional.
+  assert.equal(routesOf({ board: fakeBoard(), connection: fakeConnection(undefined) }).routes.length, 4)
 })
 
 for (const [label, pick, path] of [
@@ -445,36 +485,79 @@ test('events: a write that throws closes the stream instead of escaping', async 
   assert.equal(timers.active.size, 0)
 })
 
-for (const trigger of ['initial', 'invalidate', 'heartbeat']) {
-  test(`SSE pressure: ${trigger} closes a slow writer and stops its buffer growth`, async () => {
-    let blocked = trigger === 'initial'
-    const res = new Writable({ highWaterMark: 1, write(_chunk, _encoding, callback) {
-      if (!blocked) callback()
-    } })
-    res.writeHead = () => res
-    const board = fakeBoard()
-    const timers = fakeTimers()
-    const set = controller.createBoardRouteSet({ board, connection: fakeConnection(undefined), timers })
-    const route = set.routes.find(route => route.path === EVENTS_PATH)
-    await route.handler(fakeRequest({ url: EVENTS_PATH }), res)
-    if (trigger !== 'initial') {
-      blocked = true
-      if (trigger === 'heartbeat') timers.fire()
-      else board.emit({ ...FRAME, boardRevision: 4, cursor: 'e1.4' })
-    }
-    assert.equal(res.destroyed, true, 'write=false must close the socket rather than queue later frames')
-    assert.equal(set.openStreams(), 0)
-    assert.equal(board.listeners.size, 0)
-    assert.equal(timers.active.size, 0)
-    const queued = res.writableLength
-    for (let i = 5; i < 10005; i++) board.emit({ ...FRAME, boardRevision: i, cursor: `e1.${i}` })
-    timers.fire()
-    assert.ok(res.writableLength <= queued, 'later invalidates do not grow the slow client buffer')
-    set.closeAll()
-    await settle()
-    assert.equal(board.calls.unsubscribe, trigger === 'initial' ? 0 : 1)
-  })
-}
+test('T11: maxStallMs must be a platform timer budget', () => {
+  const board = fakeBoard()
+  const connection = fakeConnection(undefined)
+  assert.throws(() => controller.createBoardRouteSet({ board, connection, maxStallMs: 0 }), TypeError)
+  assert.throws(() => controller.createBoardRouteSet({ board, connection, maxStallMs: 2_147_483_648 }), TypeError)
+})
+
+test('SSE pressure: a blocked initial write keeps the stream open with one stall bound', async () => {
+  const res = fakeResponse()
+  res.blocked = true
+  const board = fakeBoard()
+  const timers = fakeTimers()
+  const set = controller.createBoardRouteSet({ board, connection: fakeConnection(undefined), timers })
+  const route = set.routes.find(route => route.path === EVENTS_PATH)
+  await route.handler(fakeRequest({ url: EVENTS_PATH }), res)
+  assert.deepEqual(res.chunks, ['retry: 5000\n\n'], 'the stalled retry is in the buffer, the frame waits')
+  assert.notEqual(res.destroyed, true, 'a blocked stream is not destroyed immediately')
+  assert.equal(set.openStreams(), 1)
+  assert.equal(timers.timeouts.size, 1, 'the stall bound is armed')
+  assert.equal([...timers.timeouts.values()][0].ms, controller.BOARD_SSE_MAX_STALL_MS)
+  assert.equal(controller.BOARD_SSE_MAX_STALL_MS, 30_000)
+  timers.fireTimeouts()
+  assert.equal(res.ended, true, 'past the bound the client reconnects to a fresh snapshot')
+  assert.equal(res.destroyed, true, 'the stalled socket is released, not only removed from the registry')
+  assert.equal(set.openStreams(), 0)
+  assert.equal(board.calls.unsubscribe, 1)
+  assert.equal(timers.timeouts.size, 0)
+})
+
+test('SSE pressure: one latest invalidate is delivered on drain, not a queue', async () => {
+  const res = fakeResponse()
+  const board = fakeBoard()
+  const timers = fakeTimers()
+  const set = controller.createBoardRouteSet({ board, connection: fakeConnection(undefined), timers })
+  await set.routes.find(route => route.path === EVENTS_PATH).handler(fakeRequest({ url: EVENTS_PATH }), res)
+  const before = res.chunks.length
+
+  res.blocked = true
+  board.emit({ ...FRAME, boardRevision: 4, cursor: 'e1.4' })
+  assert.equal(res.chunks.length, before + 1, 'the write that hit backpressure is already in the buffer')
+  assert.equal(timers.timeouts.size, 1)
+
+  for (let i = 5; i < 10_005; i++) board.emit({ ...FRAME, boardRevision: i, cursor: `e1.${i}` })
+  assert.equal(res.chunks.length, before + 1, 'later invalidates replace one pending frame, they do not queue')
+  assert.equal(timers.timeouts.size, 1, 'the age bound is not multiplied per frame')
+
+  res.blocked = false
+  res.emit('drain')
+  assert.equal(res.chunks.length, before + 2, 'the latest frame is written after drain')
+  assert.match(res.chunks.at(-1), /^id: e1\.10004\n/)
+  assert.equal(timers.timeouts.size, 0, 'draining clears the stall bound')
+  assert.equal(set.openStreams(), 1)
+  set.closeAll()
+  await settle()
+  assert.equal(board.calls.unsubscribe, 1)
+})
+
+test('SSE pressure: a heartbeat does not write to a blocked stream', async () => {
+  const res = fakeResponse()
+  const board = fakeBoard()
+  const timers = fakeTimers()
+  const set = controller.createBoardRouteSet({ board, connection: fakeConnection(undefined), timers })
+  await set.routes.find(route => route.path === EVENTS_PATH).handler(fakeRequest({ url: EVENTS_PATH }), res)
+  res.blocked = true
+  board.emit({ ...FRAME, boardRevision: 4, cursor: 'e1.4' })
+  const written = res.chunks.length
+  timers.fire()
+  assert.equal(res.chunks.length, written, 'a blocked stream has no room for keep-alive comments')
+  assert.equal(set.openStreams(), 1)
+  timers.fireTimeouts()
+  assert.equal(res.ended, true)
+  assert.equal(set.openStreams(), 0)
+})
 
 /** A board whose subscriptions remember their end callback, as the real service does. */
 function endingBoard() {
@@ -584,13 +667,13 @@ async function callEvidence(route, url, { method = 'GET' } = {}) {
   return res
 }
 
-test('T10: a composed evidence reader adds the bounded body route as a fourth exact path', () => {
+test('T10: a composed evidence reader adds the bounded body route as a fifth exact path', () => {
   const bare = controller.createBoardRouteSet({ board: fakeBoard(), connection: fakeConnection(undefined) }).routes
-  assert.equal(bare.length, 3, 'without the reader the board keeps its three routes')
+  assert.equal(bare.length, 4, 'without the reader the board keeps its four routes')
   assert.equal(controller.BOARD_EVIDENCE_PATH, EVIDENCE_PATH, 'the pinned path is the exported constant')
   const evidence = fakeEvidence({ ok: true, value: EVIDENCE_BODY })
   const routes = controller.createBoardRouteSet({ board: fakeBoard(), connection: fakeConnection(undefined), evidence }).routes
-  assert.equal(routes.length, 4)
+  assert.equal(routes.length, 5)
   const route = routes.find(candidate => candidate.path === EVIDENCE_PATH)
   assert.notEqual(route, undefined)
   assert.equal(route.kind, 'exact')

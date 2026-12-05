@@ -36,6 +36,7 @@ import {
   type FinishCriteriaFacts,
   type OperationMeta,
   type Result,
+  type VerificationName,
   type WorkType,
 } from '@dsh-mywork/contracts'
 
@@ -68,6 +69,22 @@ export function missingFinishEvidence(
  */
 export function missingFinishAcceptance(criteria: FinishCriteria, facts: FinishCriteriaFacts): boolean {
   return criteria.humanAcceptance === 'always' && facts.acceptance !== 'answered'
+}
+
+/**
+ * Every required verification name that `facts.verified` does not prove, in
+ * `criteria.verification` order. When `facts.verified` is omitted (`undefined`),
+ * returns an empty list so legacy two-field callers remain compatible.
+ * @param criteria - the work type's criteria.
+ * @param facts - what the completion path can prove.
+ */
+export function missingFinishVerifications(
+  criteria: FinishCriteria,
+  facts: FinishCriteriaFacts,
+): readonly VerificationName[] {
+  if (facts.verified === undefined) return Object.freeze([])
+  const verified = facts.verified
+  return Object.freeze(criteria.verification.filter(name => !verified.includes(name)))
 }
 
 /**
@@ -112,10 +129,12 @@ export function evaluateFinishCriteria(
   const resolved: WorkType = workType ?? 'code'
   const missingEvidence = missingFinishEvidence(criteria, facts)
   const missingAcceptance = missingFinishAcceptance(criteria, facts)
-  if (missingEvidence.length === 0 && !missingAcceptance) return ok(criteria, meta)
+  const missingVerifications = missingFinishVerifications(criteria, facts)
+  if (missingEvidence.length === 0 && !missingAcceptance && missingVerifications.length === 0) return ok(criteria, meta)
 
   const parts: string[] = []
   if (missingEvidence.length > 0) parts.push(`missing evidence ${missingEvidence.join(', ')}`)
+  if (missingVerifications.length > 0) parts.push(`missing verification ${missingVerifications.join(', ')}`)
   if (missingAcceptance) {
     parts.push(
       `missing human acceptance (required "${criteria.humanAcceptance}", observed "${facts.acceptance}")`,
@@ -128,6 +147,7 @@ export function evaluateFinishCriteria(
         requiredEvidence: criteria.requiredEvidence,
         missingEvidence,
         verification: criteria.verification,
+        ...(facts.verified === undefined ? {} : { missingVerifications }),
         integrationStrategy: criteria.integrationStrategy,
         humanAcceptance: Object.freeze({
           required: criteria.humanAcceptance,

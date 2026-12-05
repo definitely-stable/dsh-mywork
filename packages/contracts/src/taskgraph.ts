@@ -51,6 +51,13 @@ export interface TaskGraphCapabilities {
   readonly 'guarded-batch': boolean
   /** Metadata is written per key (`bd update --set-metadata`). */
   readonly 'metadata-set': boolean
+  /**
+   * A metadata write carries a revision/compare precondition. `false` means the
+   * backend can write a key but cannot promise "only if the observed revision is
+   * still current"; a caller needing that strong contract must be refused rather
+   * than given a hopeful write. Beads CLI: `false`.
+   */
+  readonly 'metadata-cas': boolean
   /** A durable mutation journal can be read by cursor (`bd events tail --since`). */
   readonly 'events-journal': boolean
   /** An issue can be claimed atomically (`bd update --claim`). */
@@ -69,6 +76,7 @@ export const TASK_GRAPH_CAPABILITIES: readonly (keyof TaskGraphCapabilities)[] =
   'batch-dep-remove',
   'guarded-batch',
   'metadata-set',
+  'metadata-cas',
   'events-journal',
   'claim-lease',
   'heartbeat',
@@ -135,6 +143,25 @@ export interface TaskRef {
 export interface BlockedTaskRef extends TaskRef {
   /** Ids the task is waiting for, as the graph reported them. */
   readonly blockedBy: readonly TaskId[]
+}
+
+/**
+ * Whether one task exists, is archived, or is absent (D-31-4).
+ *
+ * `archived` is a graph-owned fact, not a UI guess: the Beads adapter reports its
+ * `tombstone` status here. A backend that cannot distinguish absence from an
+ * infrastructure failure answers `unknown` instead of inventing either.
+ */
+export type TaskLookupState = 'present' | 'archived' | 'absent' | 'unknown'
+
+/** One task lookup answer. */
+export interface TaskLookup {
+  readonly taskId: TaskId
+  readonly state: TaskLookupState
+  /** The task when it is present and readable. */
+  readonly task?: Task
+  /** Stable reason when the state is `unknown`. */
+  readonly reason?: string
 }
 
 /** Where readiness came from. Recorded so a projection can say how it knows. */
@@ -375,6 +402,16 @@ export interface TaskGraphPort {
    * @throws never; a missing task is reported as a typed failure.
    */
   get(id: TaskId): Promise<Task>
+  /**
+   * Read one task, if it exists (D-31-4).
+   *
+   * Optional: a backend that can only list tasks leaves this absent and the
+   * board reports `unknown` for a deep link outside the snapshot. A backend
+   * with an archive concept states it here; the board never infers archive from
+   * a missing row.
+   * @param id - task to look up.
+   */
+  lookup?(id: TaskId): Promise<TaskLookup>
   /**
    * Tasks that may start now, from the backend's own readiness query.
    * @param query - filters; absent means the whole workspace.

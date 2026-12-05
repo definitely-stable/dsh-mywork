@@ -67,6 +67,8 @@
  * @module
  */
 
+import { parse as parsePath, resolve as resolvePath } from 'node:path'
+
 import {
   ATTEMPT_TERMINAL_STATES,
   attemptRunId,
@@ -95,11 +97,9 @@ import {
   type WorkTypePlan,
 } from '@dsh-mywork/contracts'
 import {
-  defineOperationMeta,
-  fail,
-  isWithinRoot,
-  MyWorkError,
-  ok,
+  defineOperationMeta, fail,
+  isWithinRoot, MyWorkError, ok,
+  requiresWorktree,
   workTypePlanMismatch,
   workTypePlanRefusal,
 } from '@dsh-mywork/core'
@@ -562,6 +562,39 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
     return frozen
   }
 
+  /** Read and validate a declared workspace root when `no-worktree` runs outside a repo checkout. */
+  async function resolveNoWorktreeRoot(
+    workspaceId: string,
+  ): Promise<{ readonly ok: true; readonly root: string } | { readonly ok: false; readonly reason: string }> {
+    let declared: readonly SchedulerWorkspaceState[] | undefined
+    try {
+      declared = await deps.workspaces?.()
+    } catch {
+      declared = undefined
+    }
+    const workspace = declared?.find(entry => entry.workspaceId === workspaceId)
+    if (workspace === undefined) {
+      return {
+        ok: false,
+        reason: `the declared root of workspace "${workspaceId}" could not be read for no-worktree execution`,
+      }
+    }
+    if (!isDeclaredAbsolutePath(workspace.root)) {
+      return {
+        ok: false,
+        reason: `workspace "${workspaceId}" declares root "${workspace.root}", which is not an explicit absolute directory for no-worktree execution`,
+      }
+    }
+    const resolved = resolvePath(workspace.root)
+    if (parsePath(resolved).root === resolved) {
+      return {
+        ok: false,
+        reason: `workspace "${workspaceId}" declares filesystem root "${workspace.root}", which cannot be used directly for no-worktree execution`,
+      }
+    }
+    return { ok: true, root: workspace.root }
+  }
+
   /**
    * Escalate the task of an attempt whose end is unknown, and say what happened.
    * Never throws: the record is written whatever the graph answered.
@@ -919,26 +952,6 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         return { ok: false, code, reason }
       }
 
-      if (deps.repository !== undefined) {
-        const repository = deps.repository
-        let declared: readonly SchedulerWorkspaceState[] | undefined
-        try {
-          declared = await deps.workspaces?.()
-        } catch {
-          declared = undefined
-        }
-        const workspace = declared?.find(entry => entry.workspaceId === admission.workspaceId)
-        // A relative root would be resolved against the repository and always pass.
-        if (workspace === undefined || !isDeclaredAbsolutePath(workspace.root) || !isWithinRoot(repository, workspace.root)) {
-          const code = 'WORKSPACE_OUTSIDE_REPOSITORY'
-          const reason = workspace === undefined
-            ? `the root of workspace "${admission.workspaceId}" could not be read, so it cannot be checked against the repository "${repository}"; the decision is not claimed`
-            : `workspace "${admission.workspaceId}" declares the root "${workspace.root}", which is not the repository "${repository}" its attempts are cut from; the decision is not claimed`
-          record({ ...base, outcome: 'refused', code, reason })
-          return { ok: false, code, reason }
-        }
-      }
-
       let task: GraphTask
       try {
         task = await graph.get(admission.taskId)
@@ -953,13 +966,41 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
       // this refusal still catches is a task whose reserved metadata key is
       // unreadable (review F2) or a plan this deployment cannot execute — refused
       // here, so no attempt row is inserted, no worktree or branch is cut, and the
-      // task is not moved to `assigned`. Refusing here is the fix for the composed
-      // path defect: the worker's own refusal remains defense-in-depth, not the
-      // first line.
+      // task is not moved to `assigned`.
       const workTypeRefusal = workTypeClaimRefusal(task)
       if (workTypeRefusal !== undefined) {
         record({ ...base, outcome: 'refused', code: workTypeRefusal.code, reason: workTypeRefusal.message })
         return { ok: false, code: workTypeRefusal.code, reason: workTypeRefusal.message }
+      }
+
+      const plan = resolveWorkTypePlan(task.workType)
+      if (requiresWorktree(plan)) {
+        if (deps.repository !== undefined) {
+          const repository = deps.repository
+          let declared: readonly SchedulerWorkspaceState[] | undefined
+          try {
+            declared = await deps.workspaces?.()
+          } catch {
+            declared = undefined
+          }
+          const workspace = declared?.find(entry => entry.workspaceId === admission.workspaceId)
+          // A relative root would be resolved against the repository and always pass.
+          if (workspace === undefined || !isDeclaredAbsolutePath(workspace.root) || !isWithinRoot(repository, workspace.root)) {
+            const code = 'WORKSPACE_OUTSIDE_REPOSITORY'
+            const reason = workspace === undefined
+              ? `the root of workspace "${admission.workspaceId}" could not be read, so it cannot be checked against the repository "${repository}"; the decision is not claimed`
+              : `workspace "${admission.workspaceId}" declares the root "${workspace.root}", which is not the repository "${repository}" its attempts are cut from; the decision is not claimed`
+            record({ ...base, outcome: 'refused', code, reason })
+            return { ok: false, code, reason }
+          }
+        }
+      } else {
+        const rootCheck = await resolveNoWorktreeRoot(admission.workspaceId)
+        if (!rootCheck.ok) {
+          const code = 'WORKSPACE_ROOT_INVALID'
+          record({ ...base, outcome: 'refused', code, reason: rootCheck.reason })
+          return { ok: false, code, reason: rootCheck.reason }
+        }
       }
       return { ok: true }
     },
@@ -1059,16 +1100,41 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
           reason: `the attempt is already settled as "${attempt.state}"; no port was touched`,
         })
       }
-      if (worktreeBaseSha === undefined) {
-        return abandon({
-          ...base,
-          outcome: 'refused',
-          code: 'NO_WORKTREE',
-          reason:
-            'the attempt holds no worktree row, so no base commit is pinned: §19 isolation is not '
-            + 'configured for it. The row is left as the claim left it for the §49 reaper — it never '
-            + 'started, and this launch does not settle work it did not run',
-        })
+      const plan = resolveWorkTypePlan(attempt.workType)
+      const needsWorktree = requiresWorktree(plan)
+      let admissionTarget: { readonly baseSha: string } | { readonly workspaceRoot: string }
+      if (needsWorktree) {
+        if (worktreeBaseSha === undefined) {
+          return abandon({
+            ...base,
+            outcome: 'refused',
+            code: 'NO_WORKTREE',
+            reason:
+              'the attempt holds no worktree row, so no base commit is pinned: §19 isolation is not '
+              + 'configured for it. The row is left as the claim left it for the §49 reaper — it never '
+              + 'started, and this launch does not settle work it did not run',
+          })
+        }
+        admissionTarget = { baseSha: worktreeBaseSha }
+      } else {
+        if (worktreeBaseSha !== undefined) {
+          return abandon({
+            ...base,
+            outcome: 'refused',
+            code: 'CONTRACT_MISMATCH',
+            reason: `attempt "${attempt.id}" has plan "${plan.execution}" and must not carry an attempt_worktree row`,
+          })
+        }
+        const resolvedRoot = await resolveNoWorktreeRoot(attempt.workspaceId)
+        if (!resolvedRoot.ok) {
+          return abandon({
+            ...base,
+            outcome: 'refused',
+            code: 'CONTRACT_MISMATCH',
+            reason: resolvedRoot.reason,
+          })
+        }
+        admissionTarget = { workspaceRoot: resolvedRoot.root }
       }
 
       let task: GraphTask
@@ -1085,9 +1151,7 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
       // T09 review F1/F2 (race): the reserved metadata may have moved between the
       // precheck and the claim. The attempt the saga minted is left for the §49
       // reaper rather than run under a work plan nobody declared; no session is
-      // composed and the worker is never asked. Full T09: every declared type is
-      // runnable, so what this line refuses is an unreadable work type or a plan
-      // this deployment cannot execute — not a non-`code` type.
+      // composed and the worker is never asked.
       const raced = workTypeClaimRefusal(task)
       if (raced !== undefined) {
         return abandon({ ...base, outcome: 'refused', code: raced.code, reason: raced.message })
@@ -1114,7 +1178,7 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         agentId: attempt.agentId,
         expectedRevision: task.revision,
         leaseMs,
-        baseSha: worktreeBaseSha,
+        ...admissionTarget,
         scope: Object.freeze({ agentPreset: preset }),
         frozen: frozenRevisionsOf(identity),
         instructions: buildAttemptInstructions(task.title, task.description),
@@ -1242,16 +1306,41 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
           reason: `the attempt is already settled as "${attempt.state}"; no port was touched`,
         })
       }
-      if (worktreeBaseSha === undefined) {
-        return abandon({
-          ...base,
-          outcome: 'refused',
-          code: 'NO_WORKTREE',
-          reason:
-            'the attempt holds no worktree row, so no base commit is pinned: §19 isolation is not '
-            + 'configured for it. The row is left as the claim left it for the §49 reaper — it never '
-            + 'started, and this launch does not settle work it did not run',
-        })
+      const resumePlan = resolveWorkTypePlan(attempt.workType)
+      const needsWorktree = requiresWorktree(resumePlan)
+      let admissionTarget: { readonly baseSha: string } | { readonly workspaceRoot: string }
+      if (needsWorktree) {
+        if (worktreeBaseSha === undefined) {
+          return abandon({
+            ...base,
+            outcome: 'refused',
+            code: 'NO_WORKTREE',
+            reason:
+              'the attempt holds no worktree row, so no base commit is pinned: §19 isolation is not '
+              + 'configured for it. The row is left as the claim left it for the §49 reaper — it never '
+              + 'started, and this launch does not settle work it did not run',
+          })
+        }
+        admissionTarget = { baseSha: worktreeBaseSha }
+      } else {
+        if (worktreeBaseSha !== undefined) {
+          return abandon({
+            ...base,
+            outcome: 'refused',
+            code: 'CONTRACT_MISMATCH',
+            reason: `attempt "${attempt.id}" has plan "${resumePlan.execution}" and must not carry an attempt_worktree row`,
+          })
+        }
+        const resolvedRoot = await resolveNoWorktreeRoot(attempt.workspaceId)
+        if (!resolvedRoot.ok) {
+          return abandon({
+            ...base,
+            outcome: 'refused',
+            code: 'CONTRACT_MISMATCH',
+            reason: resolvedRoot.reason,
+          })
+        }
+        admissionTarget = { workspaceRoot: resolvedRoot.root }
       }
 
       let task: GraphTask
@@ -1321,7 +1410,7 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         agentId: attempt.agentId,
         expectedRevision: task.revision,
         leaseMs,
-        baseSha: worktreeBaseSha,
+        ...admissionTarget,
         scope: Object.freeze({ agentPreset: preset }),
         frozen: frozenRevisionsOf(identity),
         instructions: buildAttemptInstructions(task.title, task.description),
@@ -1471,10 +1560,28 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
       if (runner === undefined) {
         return fail(new MyWorkError('ADAPTER_UNAVAILABLE', 'the attempt worker is not composed in this controller'), refusalMeta)
       }
-      if (registration === undefined || worktreeBaseSha === undefined) {
-        return fail(new MyWorkError('CONTRACT_MISMATCH', `attempt "${attempt.id}" holds no worktree row, so its continuation has no checkout`, {
-          details: { attemptId: attempt.id, reason: 'no-worktree' },
-        }), refusalMeta)
+      const waitPlan = resolveWorkTypePlan(attempt.workType)
+      const needsWorktree = requiresWorktree(waitPlan)
+      let workspaceRoot: string | undefined
+      if (needsWorktree) {
+        if (registration === undefined || worktreeBaseSha === undefined) {
+          return fail(new MyWorkError('CONTRACT_MISMATCH', `attempt "${attempt.id}" holds no worktree row, so its continuation has no checkout`, {
+            details: { attemptId: attempt.id, reason: 'no-worktree' },
+          }), refusalMeta)
+        }
+      } else {
+        if (registration !== undefined || worktreeBaseSha !== undefined) {
+          return fail(new MyWorkError('CONTRACT_MISMATCH', `attempt "${attempt.id}" has plan "${waitPlan.execution}" and must not carry an attempt_worktree row`, {
+            details: { attemptId: attempt.id, reason: 'unexpected-worktree-for-no-worktree-plan' },
+          }), refusalMeta)
+        }
+        const resolvedRoot = await resolveNoWorktreeRoot(attempt.workspaceId)
+        if (!resolvedRoot.ok) {
+          return fail(new MyWorkError('CONTRACT_MISMATCH', resolvedRoot.reason, {
+            details: { attemptId: attempt.id, workspaceId: attempt.workspaceId, reason: 'workspace-root-invalid' },
+          }), refusalMeta)
+        }
+        workspaceRoot = resolvedRoot.root
       }
       const identity = await identityByAgentId(attempt.agentId)
       const preset = presetOf(identity)
@@ -1494,12 +1601,14 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         }), refusalMeta)
       }
       const meta = metaOf(attempt.operationId, attempt, task.revision)
-      const worktree = Object.freeze({
-        path: registration.path,
-        branch: registration.branch,
-        baseSha: registration.baseSha,
-        headSha: registration.baseSha,
-      })
+      const worktree = registration === undefined
+        ? undefined
+        : Object.freeze({
+            path: registration.path,
+            branch: registration.branch,
+            baseSha: registration.baseSha,
+            headSha: registration.baseSha,
+          })
       const resumeRequest: WorkerResumeRequest = Object.freeze({
         attemptId: attempt.id,
         scope: Object.freeze({ agentPreset: preset }),
@@ -1507,7 +1616,9 @@ export function createAttemptLaunch(deps: AttemptLaunchDeps): AttemptLaunch {
         prompt: buildAttemptPrompt(
           { taskId: attempt.taskId, attemptId: attempt.id, instructions: buildAttemptInstructions(task.title, task.description) },
           worktree,
+          workspaceRoot,
         ),
+        ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
         meta,
       })
       const base: LaunchRecordBase = { at, taskId: attempt.taskId, attemptId: attempt.id }

@@ -1,0 +1,214 @@
+Scope: 15 of 16 workspace projects
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\contracts\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 5 files
+ℹ lib\index.js        129.60 kB │ gzip:  34.35 kB
+ℹ lib\index.js.map    631.71 kB │ gzip: 158.80 kB
+ℹ lib\index.d.ts.map   88.97 kB │ gzip:  29.41 kB
+ℹ lib\index.d.ts      482.31 kB │ gzip: 129.68 kB
+ℹ 4 files, total: 1.33 MB
+✔ Build complete in 970ms
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\web\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 9 files
+ℹ lib\index.js        4.10 kB │ gzip: 1.75 kB
+ℹ lib\index.js.map    7.43 kB │ gzip: 2.79 kB
+ℹ lib\index.d.ts.map  0.65 kB │ gzip: 0.37 kB
+ℹ lib\index.d.ts      4.15 kB │ gzip: 1.78 kB
+ℹ 4 files, total: 16.32 kB
+✔ Build complete in 761ms
+web: wrote lib/client.js (223274 bytes) and lib/types/client/index.d.ts
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\adapter-sdk\tsdown.config.ts 
+ℹ entry: src/index.ts, src/testing.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 13 files
+ℹ lib\index.js                     46.91 kB │ gzip:  11.84 kB
+ℹ lib\testing.js                   31.79 kB │ gzip:   8.86 kB
+ℹ lib\errors-DMxM4Y6Z.js.map      617.78 kB │ gzip: 155.79 kB
+ℹ lib\index.js.map                 98.61 kB │ gzip:  23.44 kB
+ℹ lib\testing.js.map               67.62 kB │ gzip:  17.29 kB
+ℹ lib\errors-DMxM4Y6Z.js           54.92 kB │ gzip:  13.37 kB
+ℹ lib\testing.d.ts.map              6.46 kB │ gzip:   2.40 kB
+ℹ lib\registry-BG1ToHEf.d.ts.map    6.39 kB │ gzip:   2.37 kB
+ℹ lib\index.d.ts.map                4.36 kB │ gzip:   1.74 kB
+ℹ lib\testing.d.ts                 34.34 kB │ gzip:   9.53 kB
+ℹ lib\index.d.ts                   28.40 kB │ gzip:   8.90 kB
+ℹ lib\registry-BG1ToHEf.d.ts       37.30 kB │ gzip:  11.22 kB
+ℹ 12 files, total: 1.03 MB
+✔ Build complete in 12576ms
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\core\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 5 files
+ℹ lib\index.js        590.74 kB │ gzip: 153.78 kB
+ℹ lib\index.js.map      1.58 MB
+ℹ lib\index.d.ts.map   84.29 kB │ gzip:  26.99 kB
+ℹ lib\index.d.ts      444.09 kB │ gzip: 122.85 kB
+ℹ 4 files, total: 2.70 MB
+✔ Build complete in 14917ms
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\gate-runner\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 5 files
+ℹ lib\index.js         96.83 kB │ gzip:  25.34 kB
+ℹ lib\index.js.map    699.09 kB │ gzip: 176.20 kB
+ℹ lib\index.d.ts.map    6.40 kB │ gzip:   2.46 kB
+ℹ lib\index.d.ts       40.76 kB │ gzip:  12.46 kB
+ℹ 4 files, total: 843.08 kB
+✔ Build complete in 11876ms
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\storage\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 5 files
+ℹ lib\index.js        122.18 kB │ gzip:  33.11 kB
+ℹ lib\index.js.map    750.62 kB │ gzip: 191.64 kB
+ℹ lib\index.d.ts.map    9.26 kB │ gzip:   3.50 kB
+ℹ lib\index.d.ts       53.96 kB │ gzip:  16.62 kB
+ℹ 4 files, total: 936.02 kB
+✔ Build complete in 12635ms
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\beads-adapter\tsdown.config.ts 
+ℹ entry: src/index.ts, src/plugin.ts, src/memory-plugin.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 17 files
+ℹ lib\index.js                     6.47 kB │ gzip:  2.51 kB
+ℹ lib\memory-plugin.js             3.36 kB │ gzip:  1.25 kB
+ℹ lib\plugin.js                    3.15 kB │ gzip:  1.34 kB
+ℹ lib\workspace-D4JfFZcH.js.map    1.16 MB
+ℹ lib\adapter-owlx96m5.js.map    135.05 kB │ gzip: 36.63 kB
+ℹ lib\workspace-D4JfFZcH.js      116.68 kB │ gzip: 32.48 kB
+ℹ lib\adapter-owlx96m5.js         70.42 kB │ gzip: 21.22 kB
+ℹ lib\index.d.ts.map              16.08 kB │ gzip:  5.74 kB
+ℹ lib\index.js.map                 8.98 kB │ gzip:  3.26 kB
+ℹ lib\memory-plugin.js.map         8.65 kB │ gzip:  3.07 kB
+ℹ lib\plugin.js.map                7.51 kB │ gzip:  2.88 kB
+ℹ lib\memory-plugin.d.ts.map       0.26 kB │ gzip:  0.19 kB
+ℹ lib\plugin.d.ts.map              0.23 kB │ gzip:  0.18 kB
+ℹ lib\index.d.ts                 101.54 kB │ gzip: 31.34 kB
+ℹ lib\plugin.d.ts                  1.34 kB │ gzip:  0.74 kB
+ℹ lib\memory-plugin.d.ts           1.08 kB │ gzip:  0.56 kB
+ℹ 16 files, total: 1.64 MB
+✔ Build complete in 27583ms
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\scheduler\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 5 files
+ℹ lib\index.js        145.48 kB │ gzip: 38.03 kB
+ℹ lib\index.js.map      1.08 MB
+ℹ lib\index.d.ts.map    8.44 kB │ gzip:  2.99 kB
+ℹ lib\index.d.ts       43.78 kB │ gzip: 12.99 kB
+ℹ 4 files, total: 1.28 MB
+✔ Build complete in 12530ms
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\worktree-adapter\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 5 files
+ℹ lib\index.js        95.63 kB │ gzip: 25.25 kB
+ℹ lib\index.js.map     1.05 MB
+ℹ lib\index.d.ts.map   4.46 kB │ gzip:  1.64 kB
+ℹ lib\index.d.ts      23.98 kB │ gzip:  7.65 kB
+ℹ 4 files, total: 1.18 MB
+✔ Build complete in 12997ms
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\evidence\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 5 files
+ℹ lib\index.js        130.95 kB │ gzip:  31.37 kB
+ℹ lib\index.js.map    757.78 kB │ gzip: 188.13 kB
+ℹ lib\index.d.ts.map    8.43 kB │ gzip:   2.94 kB
+ℹ lib\index.d.ts       44.53 kB │ gzip:  12.17 kB
+ℹ 4 files, total: 941.69 kB
+✔ Build complete in 16567ms
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\lease\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 5 files
+ℹ lib\index.js        82.62 kB │ gzip: 21.38 kB
+ℹ lib\index.js.map     1.04 MB
+ℹ lib\index.d.ts.map   4.26 kB │ gzip:  1.65 kB
+ℹ lib\index.d.ts      22.86 kB │ gzip:  7.03 kB
+ℹ 4 files, total: 1.15 MB
+✔ Build complete in 16891ms
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\memory-native\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 5 files
+ℹ lib\index.js        96.42 kB │ gzip: 24.42 kB
+ℹ lib\index.js.map     1.06 MB
+ℹ lib\index.d.ts.map   7.02 kB │ gzip:  2.71 kB
+ℹ lib\index.d.ts      37.20 kB │ gzip: 11.44 kB
+ℹ 4 files, total: 1.20 MB
+✔ Build complete in 18667ms
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\execution\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 5 files
+ℹ lib\index.js        565.60 kB │ gzip: 140.13 kB
+ℹ lib\index.js.map      2.14 MB
+ℹ lib\index.d.ts.map   59.84 kB │ gzip:  18.92 kB
+ℹ lib\index.d.ts      320.12 kB │ gzip:  88.52 kB
+ℹ 4 files, total: 3.08 MB
+✔ Build complete in 37292ms
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\planner\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 5 files
+ℹ lib\index.js        207.35 kB │ gzip: 51.08 kB
+ℹ lib\index.js.map      1.36 MB
+ℹ lib\index.d.ts.map   15.83 kB │ gzip:  5.32 kB
+ℹ lib\index.d.ts       77.25 kB │ gzip: 22.47 kB
+ℹ 4 files, total: 1.66 MB
+✔ Build complete in 17688ms
+ℹ tsdown v0.22.2 powered by rolldown v1.1.5
+ℹ config file: H:\Repo\DSH-MyWork\packages\controller\tsdown.config.ts 
+ℹ entry: src/index.ts
+ℹ target: es2024
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning 2 files
+ℹ lib\index.js  2.40 MB
+ℹ 1 files, total: 2.40 MB
+✔ Build complete in 126ms

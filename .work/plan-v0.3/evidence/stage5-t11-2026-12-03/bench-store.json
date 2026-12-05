@@ -1,0 +1,3715 @@
+{
+  "schema": "mywork.bench-board/v1",
+  "generatedAt": "2026-12-03T19:54:44.821Z",
+  "mode": "store",
+  "quick": false,
+  "seed": 7,
+  "counts": [
+    100,
+    500,
+    1000,
+    2000
+  ],
+  "cold": 5,
+  "warm": 50,
+  "environment": {
+    "node": "24.22.1",
+    "sqlite": "3.53.4",
+    "platform": "win32",
+    "arch": "x64",
+    "cpus": 8,
+    "repoHead": "b619b263baaa97a90d96c81ffc23fc96d1e4dcf5",
+    "sourceDirty": true,
+    "client": {
+      "bytes": 230092,
+      "mtimeMs": 1796326481599.395,
+      "sha256": "f24ee2f73440237a7c5f16b1c2587c6fe28d26e925c7e3ccf7cd776d6181d2b6"
+    },
+    "built": {
+      "contracts": {
+        "bytes": 129597,
+        "mtimeMs": 1796326480057.8606,
+        "sha256": "51d8d7cdd0f1faf52202edc448a02a6908e57691a0c41bb0ef5ef046ed1aacd8"
+      },
+      "core": {
+        "bytes": 590743,
+        "mtimeMs": 1796326510022.8975,
+        "sha256": "dc18a3c9a3701524d70f306f1977368ae7b0e1395d66394a060355aa3dca85a5"
+      },
+      "controller": {
+        "bytes": 2403781,
+        "mtimeMs": 1796326702438.1145,
+        "sha256": "dd22172e5667c32e57e6b8fb630edda9cb0696ab237e8b9e144b02d9c93c0464"
+      },
+      "storage": {
+        "bytes": 122179,
+        "mtimeMs": 1796326535774.7324,
+        "sha256": "926ef3bd45162d3dfc46d6717fca75795ecb11649597bfe4768e762c4f2d7f4a"
+      },
+      "execution": {
+        "bytes": 565599,
+        "mtimeMs": 1796326682916.327,
+        "sha256": "fe1c7731a61fd9253304603870fa06801d43fc488378e0e27f5df9f6e63a2588"
+      },
+      "beads": {
+        "bytes": 6468,
+        "mtimeMs": 1796326563956.1665,
+        "sha256": "ebb7ddd74fddafa3ee8c46277fcb098d72500b1e0b9c4cfe4a8643aac1a98a6b"
+      }
+    }
+  },
+  "results": {
+    "store": [
+      {
+        "count": 100,
+        "samples": {
+          "cold": [
+            {
+              "index": 0,
+              "kind": "cold",
+              "totalMs": 7.105,
+              "spans": {
+                "snapshot": 3.827,
+                "facts": 0.647,
+                "projection": 2.528,
+                "json": 0.102
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 1,
+              "kind": "cold",
+              "totalMs": 2.031,
+              "spans": {
+                "snapshot": 0.884,
+                "facts": 0.444,
+                "projection": 0.636,
+                "json": 0.068
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 2,
+              "kind": "cold",
+              "totalMs": 1.667,
+              "spans": {
+                "snapshot": 0.68,
+                "facts": 0.444,
+                "projection": 0.471,
+                "json": 0.072
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 3,
+              "kind": "cold",
+              "totalMs": 2.328,
+              "spans": {
+                "snapshot": 0.612,
+                "facts": 1.209,
+                "projection": 0.432,
+                "json": 0.074
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 4,
+              "kind": "cold",
+              "totalMs": 1.514,
+              "spans": {
+                "snapshot": 0.572,
+                "facts": 0.455,
+                "projection": 0.369,
+                "json": 0.119
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            }
+          ],
+          "warm": [
+            {
+              "index": 0,
+              "kind": "warm",
+              "totalMs": 1.63,
+              "spans": {
+                "snapshot": 0.617,
+                "facts": 0.465,
+                "projection": 0.466,
+                "json": 0.082
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 1,
+              "kind": "warm",
+              "totalMs": 1.628,
+              "spans": {
+                "snapshot": 0.674,
+                "facts": 0.441,
+                "projection": 0.433,
+                "json": 0.08
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 2,
+              "kind": "warm",
+              "totalMs": 1.889,
+              "spans": {
+                "snapshot": 0.594,
+                "facts": 0.369,
+                "projection": 0.859,
+                "json": 0.066
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 3,
+              "kind": "warm",
+              "totalMs": 1.331,
+              "spans": {
+                "snapshot": 0.52,
+                "facts": 0.35,
+                "projection": 0.369,
+                "json": 0.092
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 4,
+              "kind": "warm",
+              "totalMs": 1.42,
+              "spans": {
+                "snapshot": 0.581,
+                "facts": 0.329,
+                "projection": 0.405,
+                "json": 0.106
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 5,
+              "kind": "warm",
+              "totalMs": 2.171,
+              "spans": {
+                "snapshot": 0.831,
+                "facts": 0.685,
+                "projection": 0.538,
+                "json": 0.118
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 6,
+              "kind": "warm",
+              "totalMs": 1.431,
+              "spans": {
+                "snapshot": 0.61,
+                "facts": 0.415,
+                "projection": 0.318,
+                "json": 0.088
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 7,
+              "kind": "warm",
+              "totalMs": 1.508,
+              "spans": {
+                "snapshot": 0.772,
+                "facts": 0.368,
+                "projection": 0.304,
+                "json": 0.064
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 8,
+              "kind": "warm",
+              "totalMs": 1.135,
+              "spans": {
+                "snapshot": 0.438,
+                "facts": 0.337,
+                "projection": 0.297,
+                "json": 0.063
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 9,
+              "kind": "warm",
+              "totalMs": 1.182,
+              "spans": {
+                "snapshot": 0.454,
+                "facts": 0.321,
+                "projection": 0.331,
+                "json": 0.077
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 10,
+              "kind": "warm",
+              "totalMs": 1.375,
+              "spans": {
+                "snapshot": 0.572,
+                "facts": 0.33,
+                "projection": 0.407,
+                "json": 0.066
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 11,
+              "kind": "warm",
+              "totalMs": 1.457,
+              "spans": {
+                "snapshot": 0.443,
+                "facts": 0.349,
+                "projection": 0.599,
+                "json": 0.065
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 12,
+              "kind": "warm",
+              "totalMs": 1.282,
+              "spans": {
+                "snapshot": 0.515,
+                "facts": 0.4,
+                "projection": 0.304,
+                "json": 0.063
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 13,
+              "kind": "warm",
+              "totalMs": 1.142,
+              "spans": {
+                "snapshot": 0.453,
+                "facts": 0.318,
+                "projection": 0.302,
+                "json": 0.068
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 14,
+              "kind": "warm",
+              "totalMs": 1.085,
+              "spans": {
+                "snapshot": 0.418,
+                "facts": 0.31,
+                "projection": 0.295,
+                "json": 0.062
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 15,
+              "kind": "warm",
+              "totalMs": 1.196,
+              "spans": {
+                "snapshot": 0.424,
+                "facts": 0.351,
+                "projection": 0.345,
+                "json": 0.076
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 16,
+              "kind": "warm",
+              "totalMs": 1.369,
+              "spans": {
+                "snapshot": 0.684,
+                "facts": 0.332,
+                "projection": 0.29,
+                "json": 0.063
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 17,
+              "kind": "warm",
+              "totalMs": 1.094,
+              "spans": {
+                "snapshot": 0.428,
+                "facts": 0.305,
+                "projection": 0.298,
+                "json": 0.063
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 18,
+              "kind": "warm",
+              "totalMs": 1.077,
+              "spans": {
+                "snapshot": 0.415,
+                "facts": 0.313,
+                "projection": 0.287,
+                "json": 0.062
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 19,
+              "kind": "warm",
+              "totalMs": 1.682,
+              "spans": {
+                "snapshot": 0.51,
+                "facts": 0.429,
+                "projection": 0.564,
+                "json": 0.178
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 20,
+              "kind": "warm",
+              "totalMs": 1.308,
+              "spans": {
+                "snapshot": 0.591,
+                "facts": 0.344,
+                "projection": 0.289,
+                "json": 0.084
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 21,
+              "kind": "warm",
+              "totalMs": 1.345,
+              "spans": {
+                "snapshot": 0.674,
+                "facts": 0.304,
+                "projection": 0.282,
+                "json": 0.085
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 22,
+              "kind": "warm",
+              "totalMs": 1.055,
+              "spans": {
+                "snapshot": 0.396,
+                "facts": 0.307,
+                "projection": 0.289,
+                "json": 0.063
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 23,
+              "kind": "warm",
+              "totalMs": 1.082,
+              "spans": {
+                "snapshot": 0.439,
+                "facts": 0.304,
+                "projection": 0.275,
+                "json": 0.064
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 24,
+              "kind": "warm",
+              "totalMs": 1.088,
+              "spans": {
+                "snapshot": 0.387,
+                "facts": 0.309,
+                "projection": 0.329,
+                "json": 0.063
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 25,
+              "kind": "warm",
+              "totalMs": 1.338,
+              "spans": {
+                "snapshot": 0.404,
+                "facts": 0.318,
+                "projection": 0.535,
+                "json": 0.081
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 26,
+              "kind": "warm",
+              "totalMs": 1.104,
+              "spans": {
+                "snapshot": 0.439,
+                "facts": 0.315,
+                "projection": 0.288,
+                "json": 0.063
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 27,
+              "kind": "warm",
+              "totalMs": 1.057,
+              "spans": {
+                "snapshot": 0.415,
+                "facts": 0.304,
+                "projection": 0.276,
+                "json": 0.062
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 28,
+              "kind": "warm",
+              "totalMs": 1.051,
+              "spans": {
+                "snapshot": 0.415,
+                "facts": 0.298,
+                "projection": 0.277,
+                "json": 0.061
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 29,
+              "kind": "warm",
+              "totalMs": 1.18,
+              "spans": {
+                "snapshot": 0.434,
+                "facts": 0.321,
+                "projection": 0.282,
+                "json": 0.143
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 30,
+              "kind": "warm",
+              "totalMs": 1.48,
+              "spans": {
+                "snapshot": 0.787,
+                "facts": 0.344,
+                "projection": 0.285,
+                "json": 0.063
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 31,
+              "kind": "warm",
+              "totalMs": 1.287,
+              "spans": {
+                "snapshot": 0.569,
+                "facts": 0.343,
+                "projection": 0.297,
+                "json": 0.078
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 32,
+              "kind": "warm",
+              "totalMs": 1.305,
+              "spans": {
+                "snapshot": 0.536,
+                "facts": 0.332,
+                "projection": 0.322,
+                "json": 0.115
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 33,
+              "kind": "warm",
+              "totalMs": 1.8,
+              "spans": {
+                "snapshot": 0.681,
+                "facts": 0.51,
+                "projection": 0.499,
+                "json": 0.111
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 34,
+              "kind": "warm",
+              "totalMs": 1.784,
+              "spans": {
+                "snapshot": 0.665,
+                "facts": 0.517,
+                "projection": 0.491,
+                "json": 0.111
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 35,
+              "kind": "warm",
+              "totalMs": 1.548,
+              "spans": {
+                "snapshot": 0.839,
+                "facts": 0.347,
+                "projection": 0.287,
+                "json": 0.074
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 36,
+              "kind": "warm",
+              "totalMs": 1.092,
+              "spans": {
+                "snapshot": 0.426,
+                "facts": 0.316,
+                "projection": 0.285,
+                "json": 0.064
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 37,
+              "kind": "warm",
+              "totalMs": 1.099,
+              "spans": {
+                "snapshot": 0.427,
+                "facts": 0.316,
+                "projection": 0.284,
+                "json": 0.072
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 38,
+              "kind": "warm",
+              "totalMs": 1.073,
+              "spans": {
+                "snapshot": 0.395,
+                "facts": 0.31,
+                "projection": 0.298,
+                "json": 0.069
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 39,
+              "kind": "warm",
+              "totalMs": 1.267,
+              "spans": {
+                "snapshot": 0.37,
+                "facts": 0.299,
+                "projection": 0.534,
+                "json": 0.064
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 40,
+              "kind": "warm",
+              "totalMs": 1.049,
+              "spans": {
+                "snapshot": 0.391,
+                "facts": 0.318,
+                "projection": 0.278,
+                "json": 0.063
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 41,
+              "kind": "warm",
+              "totalMs": 1.166,
+              "spans": {
+                "snapshot": 0.373,
+                "facts": 0.313,
+                "projection": 0.416,
+                "json": 0.063
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 42,
+              "kind": "warm",
+              "totalMs": 1.058,
+              "spans": {
+                "snapshot": 0.408,
+                "facts": 0.308,
+                "projection": 0.279,
+                "json": 0.062
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 43,
+              "kind": "warm",
+              "totalMs": 1.035,
+              "spans": {
+                "snapshot": 0.392,
+                "facts": 0.306,
+                "projection": 0.274,
+                "json": 0.063
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 44,
+              "kind": "warm",
+              "totalMs": 1.286,
+              "spans": {
+                "snapshot": 0.387,
+                "facts": 0.526,
+                "projection": 0.307,
+                "json": 0.066
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 45,
+              "kind": "warm",
+              "totalMs": 1.135,
+              "spans": {
+                "snapshot": 0.413,
+                "facts": 0.307,
+                "projection": 0.289,
+                "json": 0.126
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 46,
+              "kind": "warm",
+              "totalMs": 1.521,
+              "spans": {
+                "snapshot": 0.503,
+                "facts": 0.651,
+                "projection": 0.304,
+                "json": 0.064
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 47,
+              "kind": "warm",
+              "totalMs": 1.881,
+              "spans": {
+                "snapshot": 0.709,
+                "facts": 0.778,
+                "projection": 0.307,
+                "json": 0.087
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 48,
+              "kind": "warm",
+              "totalMs": 1.226,
+              "spans": {
+                "snapshot": 0.444,
+                "facts": 0.35,
+                "projection": 0.358,
+                "json": 0.074
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            },
+            {
+              "index": 49,
+              "kind": "warm",
+              "totalMs": 1.505,
+              "spans": {
+                "snapshot": 0.781,
+                "facts": 0.349,
+                "projection": 0.3,
+                "json": 0.076
+              },
+              "bytes": 35611,
+              "attempts": 100,
+              "cards": 100,
+              "panelState": "ready"
+            }
+          ]
+        },
+        "stats": {
+          "snapshot": {
+            "cold": {
+              "n": 5,
+              "min": 0.572,
+              "p50": 0.68,
+              "p95": 3.238,
+              "max": 3.827,
+              "mean": 1.315
+            },
+            "warm": {
+              "n": 50,
+              "min": 0.37,
+              "p50": 0.449,
+              "p95": 0.784,
+              "max": 0.839,
+              "mean": 0.521
+            }
+          },
+          "facts": {
+            "cold": {
+              "n": 5,
+              "min": 0.444,
+              "p50": 0.455,
+              "p95": 1.097,
+              "max": 1.209,
+              "mean": 0.64
+            },
+            "warm": {
+              "n": 50,
+              "min": 0.298,
+              "p50": 0.331,
+              "p95": 0.595,
+              "max": 0.778,
+              "mean": 0.37
+            }
+          },
+          "projection": {
+            "cold": {
+              "n": 5,
+              "min": 0.369,
+              "p50": 0.471,
+              "p95": 2.15,
+              "max": 2.528,
+              "mean": 0.887
+            },
+            "warm": {
+              "n": 50,
+              "min": 0.274,
+              "p50": 0.303,
+              "p95": 0.552,
+              "max": 0.859,
+              "mean": 0.357
+            }
+          },
+          "json": {
+            "cold": {
+              "n": 5,
+              "min": 0.068,
+              "p50": 0.074,
+              "p95": 0.116,
+              "max": 0.119,
+              "mean": 0.087
+            },
+            "warm": {
+              "n": 50,
+              "min": 0.061,
+              "p50": 0.067,
+              "p95": 0.122,
+              "max": 0.178,
+              "mean": 0.079
+            }
+          }
+        },
+        "memory": {
+          "rssBefore": 67457024,
+          "rssAfter": 76812288
+        }
+      },
+      {
+        "count": 500,
+        "samples": {
+          "cold": [
+            {
+              "index": 0,
+              "kind": "cold",
+              "totalMs": 8.961,
+              "spans": {
+                "snapshot": 5.039,
+                "facts": 2.002,
+                "projection": 1.489,
+                "json": 0.432
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 1,
+              "kind": "cold",
+              "totalMs": 5.559,
+              "spans": {
+                "snapshot": 1.92,
+                "facts": 1.542,
+                "projection": 1.687,
+                "json": 0.41
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 2,
+              "kind": "cold",
+              "totalMs": 6.037,
+              "spans": {
+                "snapshot": 2.819,
+                "facts": 1.419,
+                "projection": 1.387,
+                "json": 0.412
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 3,
+              "kind": "cold",
+              "totalMs": 6.293,
+              "spans": {
+                "snapshot": 1.925,
+                "facts": 1.774,
+                "projection": 2.235,
+                "json": 0.359
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 4,
+              "kind": "cold",
+              "totalMs": 5.58,
+              "spans": {
+                "snapshot": 2.374,
+                "facts": 1.434,
+                "projection": 1.391,
+                "json": 0.38
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            }
+          ],
+          "warm": [
+            {
+              "index": 0,
+              "kind": "warm",
+              "totalMs": 5.132,
+              "spans": {
+                "snapshot": 1.876,
+                "facts": 1.354,
+                "projection": 1.434,
+                "json": 0.468
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 1,
+              "kind": "warm",
+              "totalMs": 5.364,
+              "spans": {
+                "snapshot": 2.314,
+                "facts": 1.342,
+                "projection": 1.361,
+                "json": 0.347
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 2,
+              "kind": "warm",
+              "totalMs": 4.799,
+              "spans": {
+                "snapshot": 1.721,
+                "facts": 1.306,
+                "projection": 1.421,
+                "json": 0.351
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 3,
+              "kind": "warm",
+              "totalMs": 5.767,
+              "spans": {
+                "snapshot": 2.453,
+                "facts": 1.464,
+                "projection": 1.432,
+                "json": 0.418
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 4,
+              "kind": "warm",
+              "totalMs": 4.85,
+              "spans": {
+                "snapshot": 1.744,
+                "facts": 1.31,
+                "projection": 1.453,
+                "json": 0.343
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 5,
+              "kind": "warm",
+              "totalMs": 6.245,
+              "spans": {
+                "snapshot": 2.648,
+                "facts": 1.611,
+                "projection": 1.554,
+                "json": 0.433
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 6,
+              "kind": "warm",
+              "totalMs": 4.863,
+              "spans": {
+                "snapshot": 1.715,
+                "facts": 1.364,
+                "projection": 1.431,
+                "json": 0.352
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 7,
+              "kind": "warm",
+              "totalMs": 6.577,
+              "spans": {
+                "snapshot": 3.271,
+                "facts": 1.526,
+                "projection": 1.304,
+                "json": 0.475
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 8,
+              "kind": "warm",
+              "totalMs": 4.898,
+              "spans": {
+                "snapshot": 1.567,
+                "facts": 1.629,
+                "projection": 1.286,
+                "json": 0.416
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 9,
+              "kind": "warm",
+              "totalMs": 4.941,
+              "spans": {
+                "snapshot": 2,
+                "facts": 1.332,
+                "projection": 1.234,
+                "json": 0.374
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 10,
+              "kind": "warm",
+              "totalMs": 4.424,
+              "spans": {
+                "snapshot": 1.527,
+                "facts": 1.305,
+                "projection": 1.252,
+                "json": 0.34
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 11,
+              "kind": "warm",
+              "totalMs": 5.235,
+              "spans": {
+                "snapshot": 2.281,
+                "facts": 1.345,
+                "projection": 1.244,
+                "json": 0.365
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 12,
+              "kind": "warm",
+              "totalMs": 4.624,
+              "spans": {
+                "snapshot": 1.563,
+                "facts": 1.404,
+                "projection": 1.306,
+                "json": 0.351
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 13,
+              "kind": "warm",
+              "totalMs": 4.923,
+              "spans": {
+                "snapshot": 1.753,
+                "facts": 1.437,
+                "projection": 1.381,
+                "json": 0.352
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 14,
+              "kind": "warm",
+              "totalMs": 4.898,
+              "spans": {
+                "snapshot": 1.746,
+                "facts": 1.402,
+                "projection": 1.411,
+                "json": 0.339
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 15,
+              "kind": "warm",
+              "totalMs": 5.481,
+              "spans": {
+                "snapshot": 1.81,
+                "facts": 1.425,
+                "projection": 1.821,
+                "json": 0.425
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 16,
+              "kind": "warm",
+              "totalMs": 4.428,
+              "spans": {
+                "snapshot": 1.509,
+                "facts": 1.343,
+                "projection": 1.178,
+                "json": 0.398
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 17,
+              "kind": "warm",
+              "totalMs": 4.99,
+              "spans": {
+                "snapshot": 1.538,
+                "facts": 1.476,
+                "projection": 1.347,
+                "json": 0.629
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 18,
+              "kind": "warm",
+              "totalMs": 4.96,
+              "spans": {
+                "snapshot": 1.793,
+                "facts": 1.411,
+                "projection": 1.411,
+                "json": 0.344
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 19,
+              "kind": "warm",
+              "totalMs": 4.962,
+              "spans": {
+                "snapshot": 1.772,
+                "facts": 1.431,
+                "projection": 1.413,
+                "json": 0.346
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 20,
+              "kind": "warm",
+              "totalMs": 5.174,
+              "spans": {
+                "snapshot": 2.21,
+                "facts": 1.355,
+                "projection": 1.191,
+                "json": 0.419
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 21,
+              "kind": "warm",
+              "totalMs": 7.052,
+              "spans": {
+                "snapshot": 2.162,
+                "facts": 2.215,
+                "projection": 1.935,
+                "json": 0.74
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 22,
+              "kind": "warm",
+              "totalMs": 4.713,
+              "spans": {
+                "snapshot": 1.625,
+                "facts": 1.348,
+                "projection": 1.322,
+                "json": 0.418
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 23,
+              "kind": "warm",
+              "totalMs": 4.607,
+              "spans": {
+                "snapshot": 1.556,
+                "facts": 1.351,
+                "projection": 1.338,
+                "json": 0.361
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 24,
+              "kind": "warm",
+              "totalMs": 5.415,
+              "spans": {
+                "snapshot": 1.537,
+                "facts": 2.194,
+                "projection": 1.273,
+                "json": 0.412
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 25,
+              "kind": "warm",
+              "totalMs": 4.931,
+              "spans": {
+                "snapshot": 1.625,
+                "facts": 1.481,
+                "projection": 1.473,
+                "json": 0.352
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 26,
+              "kind": "warm",
+              "totalMs": 7.874,
+              "spans": {
+                "snapshot": 3.47,
+                "facts": 2.615,
+                "projection": 1.339,
+                "json": 0.45
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 27,
+              "kind": "warm",
+              "totalMs": 5.197,
+              "spans": {
+                "snapshot": 1.8,
+                "facts": 1.695,
+                "projection": 1.298,
+                "json": 0.405
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 28,
+              "kind": "warm",
+              "totalMs": 6.676,
+              "spans": {
+                "snapshot": 2.537,
+                "facts": 1.645,
+                "projection": 2.065,
+                "json": 0.429
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 29,
+              "kind": "warm",
+              "totalMs": 4.532,
+              "spans": {
+                "snapshot": 1.603,
+                "facts": 1.358,
+                "projection": 1.217,
+                "json": 0.354
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 30,
+              "kind": "warm",
+              "totalMs": 4.546,
+              "spans": {
+                "snapshot": 1.577,
+                "facts": 1.316,
+                "projection": 1.301,
+                "json": 0.351
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 31,
+              "kind": "warm",
+              "totalMs": 4.442,
+              "spans": {
+                "snapshot": 1.482,
+                "facts": 1.317,
+                "projection": 1.286,
+                "json": 0.357
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 32,
+              "kind": "warm",
+              "totalMs": 4.504,
+              "spans": {
+                "snapshot": 1.511,
+                "facts": 1.394,
+                "projection": 1.201,
+                "json": 0.398
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 33,
+              "kind": "warm",
+              "totalMs": 5.084,
+              "spans": {
+                "snapshot": 1.501,
+                "facts": 1.955,
+                "projection": 1.211,
+                "json": 0.417
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 34,
+              "kind": "warm",
+              "totalMs": 4.71,
+              "spans": {
+                "snapshot": 1.588,
+                "facts": 1.563,
+                "projection": 1.212,
+                "json": 0.346
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 35,
+              "kind": "warm",
+              "totalMs": 4.461,
+              "spans": {
+                "snapshot": 1.564,
+                "facts": 1.333,
+                "projection": 1.209,
+                "json": 0.354
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 36,
+              "kind": "warm",
+              "totalMs": 4.928,
+              "spans": {
+                "snapshot": 1.793,
+                "facts": 1.502,
+                "projection": 1.281,
+                "json": 0.351
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 37,
+              "kind": "warm",
+              "totalMs": 5.095,
+              "spans": {
+                "snapshot": 1.497,
+                "facts": 1.318,
+                "projection": 1.848,
+                "json": 0.432
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 38,
+              "kind": "warm",
+              "totalMs": 4.55,
+              "spans": {
+                "snapshot": 1.572,
+                "facts": 1.336,
+                "projection": 1.273,
+                "json": 0.369
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 39,
+              "kind": "warm",
+              "totalMs": 5.329,
+              "spans": {
+                "snapshot": 1.605,
+                "facts": 1.505,
+                "projection": 1.818,
+                "json": 0.4
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 40,
+              "kind": "warm",
+              "totalMs": 4.918,
+              "spans": {
+                "snapshot": 1.56,
+                "facts": 1.471,
+                "projection": 1.432,
+                "json": 0.454
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 41,
+              "kind": "warm",
+              "totalMs": 4.738,
+              "spans": {
+                "snapshot": 1.58,
+                "facts": 1.422,
+                "projection": 1.283,
+                "json": 0.453
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 42,
+              "kind": "warm",
+              "totalMs": 6.947,
+              "spans": {
+                "snapshot": 3.194,
+                "facts": 1.94,
+                "projection": 1.394,
+                "json": 0.419
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 43,
+              "kind": "warm",
+              "totalMs": 4.617,
+              "spans": {
+                "snapshot": 1.62,
+                "facts": 1.367,
+                "projection": 1.284,
+                "json": 0.346
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 44,
+              "kind": "warm",
+              "totalMs": 4.701,
+              "spans": {
+                "snapshot": 1.625,
+                "facts": 1.353,
+                "projection": 1.372,
+                "json": 0.351
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 45,
+              "kind": "warm",
+              "totalMs": 4.699,
+              "spans": {
+                "snapshot": 1.79,
+                "facts": 1.352,
+                "projection": 1.202,
+                "json": 0.354
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 46,
+              "kind": "warm",
+              "totalMs": 5.391,
+              "spans": {
+                "snapshot": 1.541,
+                "facts": 1.299,
+                "projection": 2.135,
+                "json": 0.416
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 47,
+              "kind": "warm",
+              "totalMs": 4.725,
+              "spans": {
+                "snapshot": 1.642,
+                "facts": 1.356,
+                "projection": 1.376,
+                "json": 0.351
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 48,
+              "kind": "warm",
+              "totalMs": 4.499,
+              "spans": {
+                "snapshot": 1.497,
+                "facts": 1.322,
+                "projection": 1.284,
+                "json": 0.397
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            },
+            {
+              "index": 49,
+              "kind": "warm",
+              "totalMs": 4.515,
+              "spans": {
+                "snapshot": 1.478,
+                "facts": 1.317,
+                "projection": 1.335,
+                "json": 0.386
+              },
+              "bytes": 176163,
+              "attempts": 500,
+              "cards": 500,
+              "panelState": "ready"
+            }
+          ]
+        },
+        "stats": {
+          "snapshot": {
+            "cold": {
+              "n": 5,
+              "min": 1.92,
+              "p50": 2.374,
+              "p95": 4.595,
+              "max": 5.039,
+              "mean": 2.815
+            },
+            "warm": {
+              "n": 50,
+              "min": 1.478,
+              "p50": 1.625,
+              "p95": 2.948,
+              "max": 3.47,
+              "mean": 1.839
+            }
+          },
+          "facts": {
+            "cold": {
+              "n": 5,
+              "min": 1.419,
+              "p50": 1.542,
+              "p95": 1.956,
+              "max": 2.002,
+              "mean": 1.634
+            },
+            "warm": {
+              "n": 50,
+              "min": 1.299,
+              "p50": 1.381,
+              "p95": 2.086,
+              "max": 2.615,
+              "mean": 1.484
+            }
+          },
+          "projection": {
+            "cold": {
+              "n": 5,
+              "min": 1.387,
+              "p50": 1.489,
+              "p95": 2.125,
+              "max": 2.235,
+              "mean": 1.638
+            },
+            "warm": {
+              "n": 50,
+              "min": 1.178,
+              "p50": 1.337,
+              "p95": 1.896,
+              "max": 2.135,
+              "mean": 1.397
+            }
+          },
+          "json": {
+            "cold": {
+              "n": 5,
+              "min": 0.359,
+              "p50": 0.41,
+              "p95": 0.428,
+              "max": 0.432,
+              "mean": 0.399
+            },
+            "warm": {
+              "n": 50,
+              "min": 0.339,
+              "p50": 0.38,
+              "p95": 0.472,
+              "max": 0.74,
+              "mean": 0.398
+            }
+          }
+        },
+        "memory": {
+          "rssBefore": 84819968,
+          "rssAfter": 111960064
+        }
+      },
+      {
+        "count": 1000,
+        "samples": {
+          "cold": [
+            {
+              "index": 0,
+              "kind": "cold",
+              "totalMs": 11.253,
+              "spans": {
+                "snapshot": 4.244,
+                "facts": 2.958,
+                "projection": 3.084,
+                "json": 0.967
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 1,
+              "kind": "cold",
+              "totalMs": 14.188,
+              "spans": {
+                "snapshot": 3.244,
+                "facts": 7.521,
+                "projection": 2.604,
+                "json": 0.82
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 2,
+              "kind": "cold",
+              "totalMs": 8.668,
+              "spans": {
+                "snapshot": 2.948,
+                "facts": 2.659,
+                "projection": 2.376,
+                "json": 0.685
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 3,
+              "kind": "cold",
+              "totalMs": 9.91,
+              "spans": {
+                "snapshot": 4.061,
+                "facts": 2.567,
+                "projection": 2.568,
+                "json": 0.715
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 4,
+              "kind": "cold",
+              "totalMs": 8.961,
+              "spans": {
+                "snapshot": 2.918,
+                "facts": 2.848,
+                "projection": 2.515,
+                "json": 0.68
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            }
+          ],
+          "warm": [
+            {
+              "index": 0,
+              "kind": "warm",
+              "totalMs": 10.33,
+              "spans": {
+                "snapshot": 2.899,
+                "facts": 3.993,
+                "projection": 2.588,
+                "json": 0.851
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 1,
+              "kind": "warm",
+              "totalMs": 9.043,
+              "spans": {
+                "snapshot": 3.052,
+                "facts": 2.631,
+                "projection": 2.556,
+                "json": 0.804
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 2,
+              "kind": "warm",
+              "totalMs": 9.222,
+              "spans": {
+                "snapshot": 3.065,
+                "facts": 2.654,
+                "projection": 2.817,
+                "json": 0.686
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 3,
+              "kind": "warm",
+              "totalMs": 9.972,
+              "spans": {
+                "snapshot": 3.563,
+                "facts": 2.849,
+                "projection": 2.746,
+                "json": 0.814
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 4,
+              "kind": "warm",
+              "totalMs": 11.315,
+              "spans": {
+                "snapshot": 3.606,
+                "facts": 2.861,
+                "projection": 3.987,
+                "json": 0.861
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 5,
+              "kind": "warm",
+              "totalMs": 9.945,
+              "spans": {
+                "snapshot": 3.248,
+                "facts": 3.019,
+                "projection": 2.767,
+                "json": 0.911
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 6,
+              "kind": "warm",
+              "totalMs": 9.404,
+              "spans": {
+                "snapshot": 3.453,
+                "facts": 2.674,
+                "projection": 2.462,
+                "json": 0.814
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 7,
+              "kind": "warm",
+              "totalMs": 9.817,
+              "spans": {
+                "snapshot": 3.567,
+                "facts": 2.834,
+                "projection": 2.743,
+                "json": 0.672
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 8,
+              "kind": "warm",
+              "totalMs": 10.483,
+              "spans": {
+                "snapshot": 3.706,
+                "facts": 3.131,
+                "projection": 2.844,
+                "json": 0.802
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 9,
+              "kind": "warm",
+              "totalMs": 11.812,
+              "spans": {
+                "snapshot": 4.524,
+                "facts": 3.043,
+                "projection": 3.366,
+                "json": 0.881
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 10,
+              "kind": "warm",
+              "totalMs": 9.445,
+              "spans": {
+                "snapshot": 3.499,
+                "facts": 2.709,
+                "projection": 2.459,
+                "json": 0.778
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 11,
+              "kind": "warm",
+              "totalMs": 8.835,
+              "spans": {
+                "snapshot": 3.106,
+                "facts": 2.666,
+                "projection": 2.358,
+                "json": 0.705
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 12,
+              "kind": "warm",
+              "totalMs": 8.892,
+              "spans": {
+                "snapshot": 3.087,
+                "facts": 2.772,
+                "projection": 2.359,
+                "json": 0.674
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 13,
+              "kind": "warm",
+              "totalMs": 10.91,
+              "spans": {
+                "snapshot": 3.052,
+                "facts": 3.152,
+                "projection": 3.941,
+                "json": 0.766
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 14,
+              "kind": "warm",
+              "totalMs": 8.878,
+              "spans": {
+                "snapshot": 3,
+                "facts": 2.694,
+                "projection": 2.51,
+                "json": 0.675
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 15,
+              "kind": "warm",
+              "totalMs": 10.271,
+              "spans": {
+                "snapshot": 3.125,
+                "facts": 3.225,
+                "projection": 3.229,
+                "json": 0.693
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 16,
+              "kind": "warm",
+              "totalMs": 8.904,
+              "spans": {
+                "snapshot": 3.063,
+                "facts": 2.609,
+                "projection": 2.538,
+                "json": 0.693
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 17,
+              "kind": "warm",
+              "totalMs": 8.701,
+              "spans": {
+                "snapshot": 2.977,
+                "facts": 2.588,
+                "projection": 2.439,
+                "json": 0.697
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 18,
+              "kind": "warm",
+              "totalMs": 9.941,
+              "spans": {
+                "snapshot": 3.998,
+                "facts": 2.681,
+                "projection": 2.465,
+                "json": 0.796
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 19,
+              "kind": "warm",
+              "totalMs": 8.843,
+              "spans": {
+                "snapshot": 2.957,
+                "facts": 2.626,
+                "projection": 2.451,
+                "json": 0.808
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 20,
+              "kind": "warm",
+              "totalMs": 9.118,
+              "spans": {
+                "snapshot": 3.051,
+                "facts": 2.579,
+                "projection": 2.571,
+                "json": 0.917
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 21,
+              "kind": "warm",
+              "totalMs": 15.159,
+              "spans": {
+                "snapshot": 5.603,
+                "facts": 5.228,
+                "projection": 3.38,
+                "json": 0.947
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 22,
+              "kind": "warm",
+              "totalMs": 10.117,
+              "spans": {
+                "snapshot": 3.116,
+                "facts": 2.758,
+                "projection": 3.41,
+                "json": 0.833
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 23,
+              "kind": "warm",
+              "totalMs": 8.953,
+              "spans": {
+                "snapshot": 3.035,
+                "facts": 2.779,
+                "projection": 2.453,
+                "json": 0.685
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 24,
+              "kind": "warm",
+              "totalMs": 8.727,
+              "spans": {
+                "snapshot": 2.947,
+                "facts": 2.616,
+                "projection": 2.374,
+                "json": 0.79
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 25,
+              "kind": "warm",
+              "totalMs": 8.81,
+              "spans": {
+                "snapshot": 3.028,
+                "facts": 2.661,
+                "projection": 2.358,
+                "json": 0.763
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 26,
+              "kind": "warm",
+              "totalMs": 8.874,
+              "spans": {
+                "snapshot": 2.946,
+                "facts": 2.634,
+                "projection": 2.517,
+                "json": 0.777
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 27,
+              "kind": "warm",
+              "totalMs": 10.204,
+              "spans": {
+                "snapshot": 4.03,
+                "facts": 2.719,
+                "projection": 2.539,
+                "json": 0.916
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 28,
+              "kind": "warm",
+              "totalMs": 8.786,
+              "spans": {
+                "snapshot": 3.031,
+                "facts": 2.687,
+                "projection": 2.321,
+                "json": 0.746
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 29,
+              "kind": "warm",
+              "totalMs": 10.715,
+              "spans": {
+                "snapshot": 3.15,
+                "facts": 3.246,
+                "projection": 3.222,
+                "json": 1.097
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 30,
+              "kind": "warm",
+              "totalMs": 9.132,
+              "spans": {
+                "snapshot": 3.207,
+                "facts": 2.695,
+                "projection": 2.551,
+                "json": 0.678
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 31,
+              "kind": "warm",
+              "totalMs": 10.116,
+              "spans": {
+                "snapshot": 3.113,
+                "facts": 2.645,
+                "projection": 3.472,
+                "json": 0.886
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 32,
+              "kind": "warm",
+              "totalMs": 8.561,
+              "spans": {
+                "snapshot": 2.946,
+                "facts": 2.644,
+                "projection": 2.296,
+                "json": 0.675
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 33,
+              "kind": "warm",
+              "totalMs": 8.589,
+              "spans": {
+                "snapshot": 3.006,
+                "facts": 2.59,
+                "projection": 2.304,
+                "json": 0.689
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 34,
+              "kind": "warm",
+              "totalMs": 8.561,
+              "spans": {
+                "snapshot": 2.882,
+                "facts": 2.556,
+                "projection": 2.448,
+                "json": 0.674
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 35,
+              "kind": "warm",
+              "totalMs": 8.475,
+              "spans": {
+                "snapshot": 2.934,
+                "facts": 2.559,
+                "projection": 2.305,
+                "json": 0.677
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 36,
+              "kind": "warm",
+              "totalMs": 9.788,
+              "spans": {
+                "snapshot": 2.856,
+                "facts": 3.674,
+                "projection": 2.455,
+                "json": 0.804
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 37,
+              "kind": "warm",
+              "totalMs": 8.553,
+              "spans": {
+                "snapshot": 2.953,
+                "facts": 2.601,
+                "projection": 2.33,
+                "json": 0.669
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 38,
+              "kind": "warm",
+              "totalMs": 8.838,
+              "spans": {
+                "snapshot": 3.181,
+                "facts": 2.621,
+                "projection": 2.352,
+                "json": 0.684
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 39,
+              "kind": "warm",
+              "totalMs": 8.841,
+              "spans": {
+                "snapshot": 3.014,
+                "facts": 2.732,
+                "projection": 2.421,
+                "json": 0.674
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 40,
+              "kind": "warm",
+              "totalMs": 8.882,
+              "spans": {
+                "snapshot": 3.065,
+                "facts": 2.565,
+                "projection": 2.534,
+                "json": 0.719
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 41,
+              "kind": "warm",
+              "totalMs": 10.291,
+              "spans": {
+                "snapshot": 4.213,
+                "facts": 2.768,
+                "projection": 2.441,
+                "json": 0.868
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 42,
+              "kind": "warm",
+              "totalMs": 8.507,
+              "spans": {
+                "snapshot": 3.004,
+                "facts": 2.553,
+                "projection": 2.291,
+                "json": 0.659
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 43,
+              "kind": "warm",
+              "totalMs": 8.54,
+              "spans": {
+                "snapshot": 2.913,
+                "facts": 2.587,
+                "projection": 2.354,
+                "json": 0.685
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 44,
+              "kind": "warm",
+              "totalMs": 8.976,
+              "spans": {
+                "snapshot": 3.11,
+                "facts": 2.613,
+                "projection": 2.549,
+                "json": 0.705
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 45,
+              "kind": "warm",
+              "totalMs": 9.846,
+              "spans": {
+                "snapshot": 2.972,
+                "facts": 2.685,
+                "projection": 3.378,
+                "json": 0.811
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 46,
+              "kind": "warm",
+              "totalMs": 9.066,
+              "spans": {
+                "snapshot": 3.015,
+                "facts": 2.914,
+                "projection": 2.458,
+                "json": 0.679
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 47,
+              "kind": "warm",
+              "totalMs": 9.414,
+              "spans": {
+                "snapshot": 3.002,
+                "facts": 3.089,
+                "projection": 2.621,
+                "json": 0.702
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 48,
+              "kind": "warm",
+              "totalMs": 8.493,
+              "spans": {
+                "snapshot": 2.977,
+                "facts": 2.583,
+                "projection": 2.258,
+                "json": 0.675
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            },
+            {
+              "index": 49,
+              "kind": "warm",
+              "totalMs": 8.969,
+              "spans": {
+                "snapshot": 3.241,
+                "facts": 2.597,
+                "projection": 2.449,
+                "json": 0.681
+              },
+              "bytes": 352316,
+              "attempts": 1000,
+              "cards": 1000,
+              "panelState": "ready"
+            }
+          ]
+        },
+        "stats": {
+          "snapshot": {
+            "cold": {
+              "n": 5,
+              "min": 2.918,
+              "p50": 3.244,
+              "p95": 4.207,
+              "max": 4.244,
+              "mean": 3.483
+            },
+            "warm": {
+              "n": 50,
+              "min": 2.856,
+              "p50": 3.058,
+              "p95": 4.131,
+              "max": 5.603,
+              "mean": 3.242
+            }
+          },
+          "facts": {
+            "cold": {
+              "n": 5,
+              "min": 2.567,
+              "p50": 2.848,
+              "p95": 6.608,
+              "max": 7.521,
+              "mean": 3.711
+            },
+            "warm": {
+              "n": 50,
+              "min": 2.553,
+              "p50": 2.683,
+              "p95": 3.481,
+              "max": 5.228,
+              "mean": 2.832
+            }
+          },
+          "projection": {
+            "cold": {
+              "n": 5,
+              "min": 2.376,
+              "p50": 2.568,
+              "p95": 2.988,
+              "max": 3.084,
+              "mean": 2.629
+            },
+            "warm": {
+              "n": 50,
+              "min": 2.258,
+              "p50": 2.488,
+              "p95": 3.444,
+              "max": 3.987,
+              "mean": 2.661
+            }
+          },
+          "json": {
+            "cold": {
+              "n": 5,
+              "min": 0.68,
+              "p50": 0.715,
+              "p95": 0.938,
+              "max": 0.967,
+              "mean": 0.773
+            },
+            "warm": {
+              "n": 50,
+              "min": 0.659,
+              "p50": 0.732,
+              "p95": 0.917,
+              "max": 1.097,
+              "mean": 0.763
+            }
+          }
+        },
+        "memory": {
+          "rssBefore": 119861248,
+          "rssAfter": 156971008
+        }
+      },
+      {
+        "count": 2000,
+        "samples": {
+          "cold": [
+            {
+              "index": 0,
+              "kind": "cold",
+              "totalMs": 24.182,
+              "spans": {
+                "snapshot": 8.429,
+                "facts": 5.634,
+                "projection": 8.328,
+                "json": 1.792
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 1,
+              "kind": "cold",
+              "totalMs": 26.686,
+              "spans": {
+                "snapshot": 6.391,
+                "facts": 5.223,
+                "projection": 13.471,
+                "json": 1.601
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 2,
+              "kind": "cold",
+              "totalMs": 20.716,
+              "spans": {
+                "snapshot": 6.495,
+                "facts": 7.146,
+                "projection": 5.454,
+                "json": 1.622
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 3,
+              "kind": "cold",
+              "totalMs": 22.315,
+              "spans": {
+                "snapshot": 6.437,
+                "facts": 5.431,
+                "projection": 8.075,
+                "json": 2.372
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 4,
+              "kind": "cold",
+              "totalMs": 21.024,
+              "spans": {
+                "snapshot": 6.919,
+                "facts": 6.807,
+                "projection": 5.655,
+                "json": 1.643
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            }
+          ],
+          "warm": [
+            {
+              "index": 0,
+              "kind": "warm",
+              "totalMs": 25.357,
+              "spans": {
+                "snapshot": 9.169,
+                "facts": 7.13,
+                "projection": 7.217,
+                "json": 1.841
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 1,
+              "kind": "warm",
+              "totalMs": 23.98,
+              "spans": {
+                "snapshot": 9.314,
+                "facts": 6.029,
+                "projection": 6.88,
+                "json": 1.757
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 2,
+              "kind": "warm",
+              "totalMs": 23.555,
+              "spans": {
+                "snapshot": 9.245,
+                "facts": 6.067,
+                "projection": 6.343,
+                "json": 1.9
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 3,
+              "kind": "warm",
+              "totalMs": 21.981,
+              "spans": {
+                "snapshot": 9.594,
+                "facts": 5.63,
+                "projection": 5.139,
+                "json": 1.616
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 4,
+              "kind": "warm",
+              "totalMs": 17.893,
+              "spans": {
+                "snapshot": 6.063,
+                "facts": 5.163,
+                "projection": 5.147,
+                "json": 1.521
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 5,
+              "kind": "warm",
+              "totalMs": 19.564,
+              "spans": {
+                "snapshot": 6.439,
+                "facts": 5.625,
+                "projection": 5.938,
+                "json": 1.562
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 6,
+              "kind": "warm",
+              "totalMs": 22.483,
+              "spans": {
+                "snapshot": 8.112,
+                "facts": 6.572,
+                "projection": 6.132,
+                "json": 1.667
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 7,
+              "kind": "warm",
+              "totalMs": 21.855,
+              "spans": {
+                "snapshot": 7.183,
+                "facts": 5.587,
+                "projection": 7.477,
+                "json": 1.609
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 8,
+              "kind": "warm",
+              "totalMs": 18.925,
+              "spans": {
+                "snapshot": 6.068,
+                "facts": 5.349,
+                "projection": 5.935,
+                "json": 1.573
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 9,
+              "kind": "warm",
+              "totalMs": 17.746,
+              "spans": {
+                "snapshot": 6.014,
+                "facts": 5.265,
+                "projection": 4.921,
+                "json": 1.546
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 10,
+              "kind": "warm",
+              "totalMs": 19.364,
+              "spans": {
+                "snapshot": 6.229,
+                "facts": 5.503,
+                "projection": 5.598,
+                "json": 2.034
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 11,
+              "kind": "warm",
+              "totalMs": 20.332,
+              "spans": {
+                "snapshot": 8.119,
+                "facts": 5.395,
+                "projection": 5.109,
+                "json": 1.709
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 12,
+              "kind": "warm",
+              "totalMs": 20.529,
+              "spans": {
+                "snapshot": 8.314,
+                "facts": 5.457,
+                "projection": 5.115,
+                "json": 1.643
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 13,
+              "kind": "warm",
+              "totalMs": 17.487,
+              "spans": {
+                "snapshot": 5.96,
+                "facts": 5.163,
+                "projection": 4.843,
+                "json": 1.521
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 14,
+              "kind": "warm",
+              "totalMs": 17.595,
+              "spans": {
+                "snapshot": 6.035,
+                "facts": 5.139,
+                "projection": 4.851,
+                "json": 1.57
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 15,
+              "kind": "warm",
+              "totalMs": 17.695,
+              "spans": {
+                "snapshot": 5.933,
+                "facts": 5.223,
+                "projection": 4.977,
+                "json": 1.562
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 16,
+              "kind": "warm",
+              "totalMs": 20.136,
+              "spans": {
+                "snapshot": 5.861,
+                "facts": 5.423,
+                "projection": 7.115,
+                "json": 1.736
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 17,
+              "kind": "warm",
+              "totalMs": 17.795,
+              "spans": {
+                "snapshot": 6.02,
+                "facts": 5.358,
+                "projection": 4.901,
+                "json": 1.516
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 18,
+              "kind": "warm",
+              "totalMs": 17.754,
+              "spans": {
+                "snapshot": 6.177,
+                "facts": 5.099,
+                "projection": 4.971,
+                "json": 1.506
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 19,
+              "kind": "warm",
+              "totalMs": 18.342,
+              "spans": {
+                "snapshot": 6.279,
+                "facts": 5.15,
+                "projection": 5.066,
+                "json": 1.848
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 20,
+              "kind": "warm",
+              "totalMs": 19.835,
+              "spans": {
+                "snapshot": 8.119,
+                "facts": 5.205,
+                "projection": 4.985,
+                "json": 1.526
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 21,
+              "kind": "warm",
+              "totalMs": 20.725,
+              "spans": {
+                "snapshot": 6,
+                "facts": 7.325,
+                "projection": 5.387,
+                "json": 2.013
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 22,
+              "kind": "warm",
+              "totalMs": 18.811,
+              "spans": {
+                "snapshot": 6.681,
+                "facts": 5.481,
+                "projection": 5.059,
+                "json": 1.59
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 23,
+              "kind": "warm",
+              "totalMs": 17.806,
+              "spans": {
+                "snapshot": 6.205,
+                "facts": 5.239,
+                "projection": 4.831,
+                "json": 1.532
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 24,
+              "kind": "warm",
+              "totalMs": 18.704,
+              "spans": {
+                "snapshot": 6.667,
+                "facts": 5.605,
+                "projection": 4.851,
+                "json": 1.581
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 25,
+              "kind": "warm",
+              "totalMs": 17.446,
+              "spans": {
+                "snapshot": 5.776,
+                "facts": 5.124,
+                "projection": 5.043,
+                "json": 1.502
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 26,
+              "kind": "warm",
+              "totalMs": 19.592,
+              "spans": {
+                "snapshot": 7.836,
+                "facts": 5.357,
+                "projection": 4.828,
+                "json": 1.571
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 27,
+              "kind": "warm",
+              "totalMs": 17.915,
+              "spans": {
+                "snapshot": 5.863,
+                "facts": 5.23,
+                "projection": 5.166,
+                "json": 1.656
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 28,
+              "kind": "warm",
+              "totalMs": 18.149,
+              "spans": {
+                "snapshot": 5.937,
+                "facts": 5.256,
+                "projection": 5.314,
+                "json": 1.642
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 29,
+              "kind": "warm",
+              "totalMs": 17.87,
+              "spans": {
+                "snapshot": 6.041,
+                "facts": 5.255,
+                "projection": 5.059,
+                "json": 1.515
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 30,
+              "kind": "warm",
+              "totalMs": 19.407,
+              "spans": {
+                "snapshot": 5.982,
+                "facts": 5.168,
+                "projection": 6.652,
+                "json": 1.605
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 31,
+              "kind": "warm",
+              "totalMs": 17.611,
+              "spans": {
+                "snapshot": 5.807,
+                "facts": 5.214,
+                "projection": 5.021,
+                "json": 1.568
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 32,
+              "kind": "warm",
+              "totalMs": 17.868,
+              "spans": {
+                "snapshot": 5.809,
+                "facts": 5.625,
+                "projection": 4.918,
+                "json": 1.515
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 33,
+              "kind": "warm",
+              "totalMs": 17.792,
+              "spans": {
+                "snapshot": 5.745,
+                "facts": 5.108,
+                "projection": 5.318,
+                "json": 1.621
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 34,
+              "kind": "warm",
+              "totalMs": 17.664,
+              "spans": {
+                "snapshot": 6.151,
+                "facts": 5.101,
+                "projection": 4.907,
+                "json": 1.504
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 35,
+              "kind": "warm",
+              "totalMs": 19.81,
+              "spans": {
+                "snapshot": 5.678,
+                "facts": 7.152,
+                "projection": 5.263,
+                "json": 1.716
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 36,
+              "kind": "warm",
+              "totalMs": 18.149,
+              "spans": {
+                "snapshot": 6.236,
+                "facts": 5.47,
+                "projection": 4.87,
+                "json": 1.573
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 37,
+              "kind": "warm",
+              "totalMs": 17.627,
+              "spans": {
+                "snapshot": 5.822,
+                "facts": 5.26,
+                "projection": 4.754,
+                "json": 1.791
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 38,
+              "kind": "warm",
+              "totalMs": 29.721,
+              "spans": {
+                "snapshot": 8.102,
+                "facts": 8.559,
+                "projection": 11.177,
+                "json": 1.883
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 39,
+              "kind": "warm",
+              "totalMs": 17.875,
+              "spans": {
+                "snapshot": 6.017,
+                "facts": 5.295,
+                "projection": 4.965,
+                "json": 1.598
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 40,
+              "kind": "warm",
+              "totalMs": 19.663,
+              "spans": {
+                "snapshot": 7.782,
+                "facts": 5.354,
+                "projection": 4.916,
+                "json": 1.611
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 41,
+              "kind": "warm",
+              "totalMs": 17.56,
+              "spans": {
+                "snapshot": 5.824,
+                "facts": 5.358,
+                "projection": 4.849,
+                "json": 1.53
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 42,
+              "kind": "warm",
+              "totalMs": 17.653,
+              "spans": {
+                "snapshot": 5.805,
+                "facts": 5.266,
+                "projection": 5.051,
+                "json": 1.531
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 43,
+              "kind": "warm",
+              "totalMs": 17.545,
+              "spans": {
+                "snapshot": 5.794,
+                "facts": 5.302,
+                "projection": 4.917,
+                "json": 1.532
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 44,
+              "kind": "warm",
+              "totalMs": 19.492,
+              "spans": {
+                "snapshot": 5.852,
+                "facts": 5.281,
+                "projection": 6.709,
+                "json": 1.65
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 45,
+              "kind": "warm",
+              "totalMs": 17.762,
+              "spans": {
+                "snapshot": 5.817,
+                "facts": 5.354,
+                "projection": 5.024,
+                "json": 1.567
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 46,
+              "kind": "warm",
+              "totalMs": 18.231,
+              "spans": {
+                "snapshot": 6.12,
+                "facts": 5.612,
+                "projection": 5,
+                "json": 1.499
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 47,
+              "kind": "warm",
+              "totalMs": 20.303,
+              "spans": {
+                "snapshot": 5.705,
+                "facts": 5.221,
+                "projection": 7.711,
+                "json": 1.666
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 48,
+              "kind": "warm",
+              "totalMs": 19.22,
+              "spans": {
+                "snapshot": 6.838,
+                "facts": 5.541,
+                "projection": 5.244,
+                "json": 1.596
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            },
+            {
+              "index": 49,
+              "kind": "warm",
+              "totalMs": 20.137,
+              "spans": {
+                "snapshot": 5.985,
+                "facts": 7.201,
+                "projection": 5.255,
+                "json": 1.696
+              },
+              "bytes": 704222,
+              "attempts": 2000,
+              "cards": 2000,
+              "panelState": "ready"
+            }
+          ]
+        },
+        "stats": {
+          "snapshot": {
+            "cold": {
+              "n": 5,
+              "min": 6.391,
+              "p50": 6.495,
+              "p95": 8.127,
+              "max": 8.429,
+              "mean": 6.934
+            },
+            "warm": {
+              "n": 50,
+              "min": 5.678,
+              "p50": 6.052,
+              "p95": 9.211,
+              "max": 9.594,
+              "mean": 6.602
+            }
+          },
+          "facts": {
+            "cold": {
+              "n": 5,
+              "min": 5.223,
+              "p50": 5.634,
+              "p95": 7.078,
+              "max": 7.146,
+              "mean": 6.048
+            },
+            "warm": {
+              "n": 50,
+              "min": 5.099,
+              "p50": 5.354,
+              "p95": 7.179,
+              "max": 8.559,
+              "mean": 5.597
+            }
+          },
+          "projection": {
+            "cold": {
+              "n": 5,
+              "min": 5.454,
+              "p50": 8.075,
+              "p95": 12.442,
+              "max": 13.471,
+              "mean": 8.197
+            },
+            "warm": {
+              "n": 50,
+              "min": 4.754,
+              "p50": 5.063,
+              "p95": 7.36,
+              "max": 11.177,
+              "mean": 5.534
+            }
+          },
+          "json": {
+            "cold": {
+              "n": 5,
+              "min": 1.601,
+              "p50": 1.643,
+              "p95": 2.256,
+              "max": 2.372,
+              "mean": 1.806
+            },
+            "warm": {
+              "n": 50,
+              "min": 1.499,
+              "p50": 1.593,
+              "p95": 1.892,
+              "max": 2.034,
+              "mean": 1.632
+            }
+          }
+        },
+        "memory": {
+          "rssBefore": 171048960,
+          "rssAfter": 241844224
+        }
+      }
+    ]
+  },
+  "skips": {},
+  "durationMs": 2704
+}

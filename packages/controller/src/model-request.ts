@@ -712,6 +712,23 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/**
+ * The durable call outcome of a thrown provider error. A host error that names
+ * a stable code keeps it (`error:QUOTA`, `error:ACCOUNT_QUOTA`), so the doctor
+ * can count quota failures from the call journal instead of guessing. Messages
+ * and stacks never enter the column.
+ */
+function failureOutcome(error: unknown): string {
+  try {
+    const record = typeof error === 'object' && error !== null ? error as { readonly code?: unknown; readonly failure?: { readonly code?: unknown }; readonly cause?: { readonly code?: unknown } } : undefined
+    const candidates = [record?.code, record?.failure?.code, record?.cause?.code]
+    const code = candidates.find(candidate => typeof candidate === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(candidate))
+    return typeof code === 'string' ? `error:${code}` : 'error'
+  } catch {
+    return 'error'
+  }
+}
+
 /** A frozen refusal. */
 function reject(reason: string, decision?: BudgetDecision): ModelRequestVerdict {
   return Object.freeze({ kind: 'reject', reason, ...(decision === undefined ? {} : { decision }) })
@@ -1311,6 +1328,12 @@ export function createModelRequestLedger(deps: ModelRequestLedgerDeps): ModelReq
       const execution = calls.diagnostics()
       reports.push(report('model-request.wall-time', execution.wallTimeComplete ? 'ok' : 'warning',
         execution.available ? `call wall-time ${execution.wallTimeComplete ? 'complete' : 'unknown or incomplete'}` : 'unknown: call journal unavailable'))
+      reports.push(!execution.available
+        ? report('model-request.quota', 'warning', 'unknown: call journal unavailable')
+        : execution.quotaFailures === 0
+          ? report('model-request.quota', 'ok', 'no quota failure observed in the call journal')
+          : report('model-request.quota', 'warning',
+              `quota failures: ${execution.quotaFailures}; last at ${execution.lastQuotaFailureAt ?? 'unknown'}`))
       for (const provider of execution.providers) {
         reports.push(report(`model-request.provider.${provider.provider}`, provider.unknown > 0 ? 'warning' : 'ok',
           `configured: ${provider.configured ?? 'unlimited'}; enforced: ${provider.enforced}; active: ${provider.active}; queued: ${provider.queued}; unknown: ${provider.unknown}; peak: ${provider.peakConcurrency}`))
@@ -1536,13 +1559,29 @@ export function mountModelRequestGuard(host: ModelRequestHost, ledger: ModelRequ
       // Pricing settlement uses the dispatch route even if request/context is absent.
       rememberRoute(routes, sessionId, route)
       for await (const chunk of next()) {
-        const finish = chunk as { readonly type?: unknown; readonly reason?: { readonly kind?: unknown } } | null
-        if (finish?.type === 'finish') outcome = typeof finish.reason?.kind === 'string' ? finish.reason.kind : 'completed'
+        const finish = chunk as {
+          readonly type?: unknown
+          readonly reason?: {
+            readonly kind?: unknown
+            readonly code?: unknown
+            readonly failure?: { readonly code?: unknown }
+            readonly cause?: { readonly code?: unknown }
+          }
+        } | null
+        if (finish?.type === 'finish') {
+          // DSH reports provider failures as a finish chunk with
+          // `reason.kind === 'error'` and the code under `reason.failure.code`.
+          // A thrown error is not the only quota path; keep both producers.
+          const kind = finish.reason?.kind
+          outcome = kind === 'error'
+            ? failureOutcome(finish.reason)
+            : typeof kind === 'string' ? kind : 'completed'
+        }
         yield chunk
       }
       if (outcome === 'cancelled') outcome = request?.signal?.aborted ? 'aborted' : 'completed'
     } catch (error) {
-      outcome = request?.signal?.aborted ? 'aborted' : 'error'
+      outcome = request?.signal?.aborted ? 'aborted' : failureOutcome(error)
       throw error
     } finally {
       try { ledger.calls.close(identity, outcome) } catch (error) { warn(`dsh-mywork: call completion is unknown: ${describe(error)}`) }

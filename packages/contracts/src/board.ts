@@ -796,6 +796,35 @@ export interface BoardSnapshotZone {
 }
 
 /**
+ * Where a deep-linked task stands (T10, D-31-4).
+ *
+ * A board snapshot contains only the tasks visible in its zones; a URL can name
+ * a task that is not there. `archived` is a claim the **task graph** makes: its
+ * own tombstone/archive status. A graph that cannot answer says `unknown`, and
+ * the UI keeps the honest "not on this snapshot" text instead of inventing an
+ * archive.
+ */
+export type BoardTaskAvailabilityState =
+  /** The task is in the graph and visible on the snapshot. */
+  | 'present'
+  /** The graph reports the task as archived/tombstoned. */
+  | 'archived'
+  /** The graph answered and the task does not exist. */
+  | 'absent'
+  /** No source could answer; the UI must not claim archive or absence. */
+  | 'unknown'
+
+/** Answer of `GET /api/mywork/v1/board/task`. */
+export interface BoardTaskAvailability {
+  readonly taskId: TaskId
+  readonly state: BoardTaskAvailabilityState
+  /** Machine-readable observation source, for diagnostics. */
+  readonly source: 'snapshot' | 'graph' | 'none'
+  /** Stable reason when the state is `unknown`. */
+  readonly reason?: string
+}
+
+/**
  * A board snapshot (B-11): what `GET …/v1/board/snapshot` returns.
  *
  * `boardRevision` moves only when the projected contents change — a read never

@@ -80,6 +80,8 @@ export interface BoardFactsSources {
   readonly liveness: () => AgentLivenessPort | undefined
   /** The leadership epoch; a capability is only published while this controller holds the lease. */
   readonly epoch: () => ControllerEpoch | undefined
+  /** Published evidence/deliverable rows per task from `artifact_publish` (T10/T09). */
+  readonly publications?: () => { publicationsForTasks(taskIds: readonly TaskId[]): ReadonlyMap<TaskId, readonly EvidenceSummary[]> } | undefined
   /** Most cards one batch answers for; default {@link BOARD_FACTS_MAX_TASKS}. */
   readonly maxTasks?: number
 }
@@ -144,7 +146,7 @@ interface PackageRef {
 function packageRefsOf(packageValue: ReviewEvidencePackage, approvalId: string | undefined): readonly PackageRef[] {
   const at = packageValue.assembledAt
   const refs: PackageRef[] = [
-    { artifactId: packageValue.diff.artifactId, role: 'diff', at },
+    ...(packageValue.diff === undefined ? [] : [{ artifactId: packageValue.diff.artifactId, role: 'diff', at }]),
     ...packageValue.gates.map(gate => ({ artifactId: gate.artifactId, role: 'gate-result', at })),
     { artifactId: packageValue.workerReport.artifactId, role: 'worker-report', at },
     { artifactId: packageValue.contextSnapshot.artifactId, role: 'context-snapshot', at },
@@ -494,12 +496,47 @@ export function createBoardFactsReader(sources: BoardFactsSources): BoardFactsRe
         // Unreadable integration facts: those cards show no integration row.
       }
 
+      let reviewEvidenceRead = false
+      const reviewEvidence = new Map<TaskId, readonly EvidenceSummary[]>()
       try {
         const read = readEvidence(sources.queue(), claims)
-        mergeFamily(facts, read.fields)
+        for (const [taskId, entry] of read.fields) reviewEvidence.set(taskId, entry.evidence)
         provenance.evidence = read.provenance
+        reviewEvidenceRead = true
       } catch {
-        // Unreadable evidence refs: those cards show no evidence row.
+        // Unreadable review evidence: published artifacts (if any) may still render below.
+      }
+
+      const publishedByTask = new Map<TaskId, readonly EvidenceSummary[]>()
+      try {
+        const pubReader = sources.publications?.()
+        if (pubReader !== undefined) {
+          for (const [taskId, items] of pubReader.publicationsForTasks(bounded.map(task => task.id))) {
+            if (items.length > 0) publishedByTask.set(taskId, items)
+          }
+          if (!reviewEvidenceRead && publishedByTask.size > 0) provenance.evidence = 'review-queue'
+        }
+      } catch {
+        // Unreadable publication ledger: fall back to review-package refs alone.
+      }
+
+      if (reviewEvidence.size > 0 || publishedByTask.size > 0) {
+        const merged = new Map<TaskId, { readonly evidence: readonly EvidenceSummary[] }>()
+        for (const task of bounded) {
+          const pubItems = publishedByTask.get(task.id) ?? []
+          const revItems = reviewEvidence.get(task.id) ?? []
+          if (pubItems.length === 0 && revItems.length === 0) continue
+          const seen = new Set<string>()
+          const combined: EvidenceSummary[] = []
+          for (const item of [...pubItems, ...revItems]) {
+            if (seen.has(item.artifactId)) continue
+            seen.add(item.artifactId)
+            combined.push(item)
+            if (combined.length >= BOARD_CARD_EVIDENCE_MAX) break
+          }
+          merged.set(task.id, Object.freeze({ evidence: Object.freeze(combined) }))
+        }
+        mergeFamily(facts, merged)
       }
 
       try {

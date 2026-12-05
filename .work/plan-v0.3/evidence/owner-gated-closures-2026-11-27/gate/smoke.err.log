@@ -1,0 +1,6 @@
+dsh-mywork: controller mounted service=myworkController version=0.2.0 contexts=control sqlite=3.53.4 sqliteWalResetSafe=true
+dsh-mywork: review path not composed (missing-seams): evidence, isolation
+dsh-mywork: reconciled H:\Repo\DSH-MyWork\.tmp\smoke-home\dsh-mywork\state\controller.sqlite: 0 staged operation(s), 0 open claim(s), 0 stale lease(s)
+dsh-mywork: scheduler not armed (incomplete-observation): missing sources: instances
+dsh-mywork: controller stopped service=myworkController version=0.2.0 uptimeMs=129
+dsh-mywork: scheduler disarmed (stopped) at 1795726832380

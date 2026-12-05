@@ -32,6 +32,9 @@ export const SNAPSHOT_URL = 'api/mywork/v1/board/snapshot'
 /** Event stream route, relative to the page base. */
 export const EVENTS_URL = 'api/mywork/v1/events'
 
+/** Deep-linked task availability route, relative to the page base (D-31-4). */
+export const TASK_AVAILABILITY_URL = 'api/mywork/v1/board/task'
+
 /** How long a snapshot read may take before it is abandoned. */
 export const SNAPSHOT_TIMEOUT_MS = 15_000
 
@@ -60,6 +63,11 @@ export type FeedLink =
 export interface FeedState {
   /** Last snapshot the server returned, if any. */
   readonly snapshot?: BoardSnapshot
+  /**
+   * Where the task named by the URL stands, when the page was opened with a
+   * deep link (D-31-4). `archived` is a graph answer, never a UI guess.
+   */
+  readonly deepLink?: BoardDeepLink
   /** Link state. */
   readonly link: FeedLink
   /** HTTP status of the last failed read, when it failed with one. */
@@ -76,6 +84,14 @@ export interface FeedState {
   readonly terminal?: boolean
   /** Clock reading the ages are computed against. */
   readonly now: EpochMs
+}
+
+/** The graph's answer for one deep-linked task. */
+export interface BoardDeepLink {
+  readonly taskId: string
+  readonly state: 'present' | 'archived' | 'absent' | 'unknown'
+  readonly reason?: string
+  readonly source?: 'snapshot' | 'graph' | 'none'
 }
 
 /** `EventSource.CLOSED`: the browser gave up and will not reconnect by itself. */
@@ -120,6 +136,12 @@ export interface BoardFeed {
   subscribe(listener: () => void): () => void
   /** Read the snapshot now, coalescing with a read in flight. */
   refresh(): Promise<void>
+  /**
+   * Watch one deep-linked task; the next read resolves its availability through
+   * the read-only task route. `null` stops watching.
+   * @param taskId - the task the URL names, or null.
+   */
+  watchTask(taskId: string | null): void
   /** Start the stream and the first read. Idempotent. */
   start(): void
   /** Close the stream and stop the clock. Idempotent. */
@@ -174,6 +196,17 @@ export function frameOf(data: string): BoardEventFrame | undefined {
   }
 }
 
+/** Parse the task-availability envelope; `undefined` for anything else. */
+export function deepLinkOf(body: unknown): BoardDeepLink | undefined {
+  if (body === null || typeof body !== 'object') return undefined
+  const envelope = body as { ok?: unknown; value?: unknown }
+  if (envelope.ok !== true || envelope.value === null || typeof envelope.value !== 'object') return undefined
+  const value = envelope.value as Partial<BoardDeepLink>
+  if (typeof value.taskId !== 'string' || value.taskId === '') return undefined
+  if (value.state !== 'present' && value.state !== 'archived' && value.state !== 'absent' && value.state !== 'unknown') return undefined
+  return value as BoardDeepLink
+}
+
 /**
  * Create the feed. Nothing happens until {@link BoardFeed.start}.
  * @param env - browser facilities.
@@ -193,6 +226,29 @@ export function createBoardFeed(env: FeedEnvironment): BoardFeed {
   /** Pending reopen of a closed stream, or re-read of a failed snapshot. */
   let retry: unknown
   let backoff = RETRY_BASE_MS
+  /** The deep-linked task this page watches, if any. */
+  let requestedTaskId: string | null = null
+
+  /** Read the graph's answer for one deep-linked task; never throws. */
+  const readDeepLink = async (taskId: string, snapshot: BoardSnapshot): Promise<BoardDeepLink> => {
+    if (snapshot.zones.some(zone => zone.cards.some(card => card.taskId === taskId))) {
+      return Object.freeze({ taskId, state: 'present' as const })
+    }
+    const abort = new AbortController()
+    const timer = env.setTimeout(() => abort.abort(), SNAPSHOT_TIMEOUT_MS)
+    try {
+      const response = await env.fetch(`${TASK_AVAILABILITY_URL}?taskId=${encodeURIComponent(taskId)}`, {
+        cache: 'no-store',
+        signal: abort.signal,
+      })
+      const answer = response.ok ? deepLinkOf(await response.json()) : undefined
+      return answer ?? Object.freeze({ taskId, state: 'unknown' as const, reason: `http-${response.status}` })
+    } catch {
+      return Object.freeze({ taskId, state: 'unknown' as const, reason: 'offline' })
+    } finally {
+      env.clearTimeout(timer)
+    }
+  }
 
   /** The link a successful read leaves, judged by the stream rather than by the read. */
   const linkAfterRead = (): FeedLink => (streamOpen ? 'live' : state.snapshot === undefined ? 'connecting' : 'reconnecting')
@@ -252,8 +308,15 @@ export function createBoardFeed(env: FeedEnvironment): BoardFeed {
         return
       }
       backoff = RETRY_BASE_MS
+      const watchedTaskId = requestedTaskId
+      const deepLink = watchedTaskId === null ? undefined : await readDeepLink(watchedTaskId, snapshot)
+      // If the URL selection changed while the read was in flight, publish the
+      // snapshot without claiming an answer for the old card (or restore the
+      // clear when the selection became null).
+      const publishedDeepLink = requestedTaskId === watchedTaskId ? deepLink : undefined
       publish({
         snapshot,
+        deepLink: publishedDeepLink,
         link: linkAfterRead(),
         failureStatus: undefined,
         reconnectAttempts: 0,
@@ -275,8 +338,16 @@ export function createBoardFeed(env: FeedEnvironment): BoardFeed {
 
   const refresh = (): Promise<void> => {
     if (inflight !== undefined) {
+      // `again` can be set after the current loop has already passed its
+      // condition (the caller saw a resolved read but the promise's finally has
+      // not cleared `inflight` yet). Chain one explicit follow-up so a
+      // watchTask(null)/new-task request is never lost in that window.
       again = true
-      return inflight
+      return inflight.then(() => {
+        if (!running || !again) return
+        again = false
+        return refresh()
+      })
     }
     inflight = (async () => {
       do {
@@ -330,6 +401,13 @@ export function createBoardFeed(env: FeedEnvironment): BoardFeed {
       }
     },
     refresh,
+    watchTask(taskId) {
+      const next = taskId === null || taskId.trim() === '' ? null : taskId
+      if (next === requestedTaskId) return
+      requestedTaskId = next
+      if (next === null) publish({ deepLink: undefined })
+      if (running) void refresh()
+    },
     start() {
       if (running) return
       running = true

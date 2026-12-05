@@ -68,8 +68,9 @@ import {
   type TaskId,
   type WorkspaceId,
 } from '@dsh-mywork/contracts'
-import { defineOperationMeta, fail, MyWorkError, systemClock } from '@dsh-mywork/core'
+import { defineOperationMeta, fail, MyWorkError, requiresWorktree, systemClock } from '@dsh-mywork/core'
 import {
+  readAttempt,
   readAttemptWorktree,
   type ReviewActor,
   type ReviewClaim,
@@ -860,6 +861,8 @@ export interface ReviewRunnerDeps {
    * the diff it is shown.
    */
   readonly readHead?: (path: string) => Promise<string>
+  /** Declared workspace directory resolver, used when reviewing `no-worktree` attempts without a checkout. */
+  readonly workspaceRoot?: (workspaceId: WorkspaceId) => string | undefined | Promise<string | undefined>
   /** Epoch of this leadership, for the attempt a rejection opens. */
   readonly controllerEpoch: () => ControllerEpoch | undefined
   /** Lease window of the attempt a rejection opens. */
@@ -1010,12 +1013,35 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
     }
   }
 
-  /** The checkout of the reviewed attempt. */
-  function checkoutOf(attemptId: AttemptId): { readonly path: string; readonly branch: string; readonly baseSha: string } | undefined {
+  /** Resolved filesystem target of the reviewed attempt (`git` worktree vs `no-worktree` workspace). */
+  type ReviewTarget =
+    | { readonly kind: 'git'; readonly path: string; readonly branch: string; readonly baseSha: string }
+    | { readonly kind: 'no-worktree'; readonly workspacePath?: string }
+    | { readonly kind: 'missing-worktree' }
+    | { readonly kind: 'unexpected-worktree'; readonly path: string }
+
+  async function resolveReviewTarget(attemptId: AttemptId, workspaceId: WorkspaceId): Promise<ReviewTarget> {
     const store = deps.store()
-    if (store === undefined) return undefined
-    const worktree = store.transaction(tx => readAttemptWorktree(tx, attemptId))
-    return worktree === undefined ? undefined : { path: worktree.path, branch: worktree.branch, baseSha: worktree.baseSha }
+    if (store === undefined) return { kind: 'missing-worktree' }
+    const row = store.transaction(tx => ({
+      attempt: readAttempt(tx, attemptId),
+      worktree: readAttemptWorktree(tx, attemptId),
+    }))
+    if (requiresWorktree(row.attempt?.workType)) {
+      if (row.worktree === undefined) return { kind: 'missing-worktree' }
+      return { kind: 'git', path: row.worktree.path, branch: row.worktree.branch, baseSha: row.worktree.baseSha }
+    }
+    if (row.worktree !== undefined) return { kind: 'unexpected-worktree', path: row.worktree.path }
+    let root: string | undefined
+    try {
+      root = await deps.workspaceRoot?.(workspaceId)
+    } catch {
+      root = undefined
+    }
+    return {
+      kind: 'no-worktree',
+      ...(typeof root === 'string' && root.trim() !== '' ? { workspacePath: root } : {}),
+    }
   }
 
   /**
@@ -1222,15 +1248,27 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
     }
     const claim = queue.reviewOf(row.reviewId)
     if (claim === undefined) return failed(row, 'TASK_CONFLICT', `review "${row.reviewId}" no longer exists`)
-    const checkout = checkoutOf(row.attemptId)
-    if (checkout === undefined) return failed(row, 'NO_WORKTREE', `attempt "${row.attemptId}" holds no worktree row`)
-    const worktree = { worktreeId: row.attemptId, cwd: checkout.path, baseSha: checkout.baseSha }
+    const target = await resolveReviewTarget(row.attemptId, claim.workspaceId)
+    if (target.kind === 'missing-worktree') return failed(row, 'NO_WORKTREE', `attempt "${row.attemptId}" holds no worktree row`)
+    if (target.kind === 'unexpected-worktree') {
+      return failed(row, 'CONTRACT_MISMATCH', `no-worktree attempt "${row.attemptId}" unexpectedly holds worktree "${target.path}"`)
+    }
+    const worktree = target.kind === 'git'
+      ? { worktreeId: row.attemptId, cwd: target.path, baseSha: target.baseSha }
+      : undefined
     const meta = metaOf(row.reviewId, `rule:${verdict.verdict}`)
     const findings = verdict.findings.length === 0 ? verdict.summary : `${verdict.summary}\n- ${verdict.findings.join('\n- ')}`
     let answer: Result<ReviewLaunchRecord>
     try {
       if (verdict.verdict === 'approve') {
-        answer = await launch.rule({ reviewId: row.reviewId, expectedRevision: claim.revision, verdict: 'approve', actor, worktree, meta })
+        answer = await launch.rule({
+          reviewId: row.reviewId,
+          expectedRevision: claim.revision,
+          verdict: 'approve',
+          actor,
+          ...(worktree === undefined ? {} : { worktree }),
+          meta,
+        })
       } else {
         const controllerEpoch = deps.controllerEpoch()
         if (controllerEpoch === undefined) {
@@ -1247,7 +1285,7 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
           expectedRevision: claim.revision,
           verdict: 'reject',
           actor,
-          worktree,
+          ...(worktree === undefined ? {} : { worktree }),
           findings: { summary: findings.slice(0, REVIEW_VERDICT_SUMMARY_MAX) },
           reason: verdict.summary.slice(0, 200),
           controllerEpoch,
@@ -1359,23 +1397,39 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
       return failed(row, 'SECURITY_DENIED', `the review scope asks for "${scope.permission}", not the read-only policy a reviewer runs under`)
     }
     const attemptId = start.claim.attemptId
-    const checkout = checkoutOf(attemptId)
-    if (checkout === undefined) return failed(row, 'NO_WORKTREE', `attempt "${attemptId}" holds no worktree row`)
+    const target = await resolveReviewTarget(attemptId, start.claim.workspaceId)
+    if (target.kind === 'missing-worktree') return failed(row, 'NO_WORKTREE', `attempt "${attemptId}" holds no worktree row`)
+    if (target.kind === 'unexpected-worktree') {
+      return failed(row, 'CONTRACT_MISMATCH', `no-worktree attempt "${attemptId}" unexpectedly holds worktree "${target.path}"`)
+    }
     const evidence = scope.evidence
-    if (deps.readHead !== undefined) {
-      let head: string
-      try {
-        head = await deps.readHead(checkout.path)
-      } catch (error) {
-        return failed(row, 'ADAPTER_UNAVAILABLE', `the head of the checkout cannot be read: ${describe(error)}`)
+    let runTarget:
+      | { readonly worktree: { readonly path: string; readonly branch: string; readonly baseSha: string; readonly headSha: string } }
+      | { readonly workspacePath: string }
+    if (target.kind === 'git') {
+      if (deps.readHead !== undefined) {
+        let head: string
+        try {
+          head = await deps.readHead(target.path)
+        } catch (error) {
+          return failed(row, 'ADAPTER_UNAVAILABLE', `the head of the checkout cannot be read: ${describe(error)}`)
+        }
+        if (head !== evidence.reviewed.headSha) {
+          return failed(
+            row,
+            'TASK_CONFLICT',
+            `the checkout stands on ${head}, not on the reviewed head ${evidence.reviewed.headSha}; the reviewer would read another change than its diff`,
+          )
+        }
       }
-      if (head !== evidence.reviewed.headSha) {
-        return failed(
-          row,
-          'TASK_CONFLICT',
-          `the checkout stands on ${head}, not on the reviewed head ${evidence.reviewed.headSha}; the reviewer would read another change than its diff`,
-        )
+      runTarget = {
+        worktree: { path: target.path, branch: target.branch, baseSha: target.baseSha, headSha: evidence.reviewed.headSha },
       }
+    } else {
+      if (target.workspacePath === undefined) {
+        return failed(row, 'CONTRACT_MISMATCH', `workspace "${start.claim.workspaceId}" declares no directory for no-worktree review "${reviewId}"`)
+      }
+      runTarget = { workspacePath: target.workspacePath }
     }
     let task: { readonly title?: string; readonly description?: string } | undefined
     try {
@@ -1390,7 +1444,7 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
       headSha: evidence.reviewed.headSha,
       ...(task === undefined ? {} : { task }),
       evidence: [
-        { title: 'Diff', ref: evidence.diff },
+        ...(evidence.diff === undefined ? [] : [{ title: 'Diff', ref: evidence.diff }]),
         { title: 'Worker report', ref: evidence.workerReport },
         ...evidence.gates.map((ref, index) => ({ title: `Gate result ${index + 1}`, ref })),
       ],
@@ -1403,7 +1457,7 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
         {
           runId: reviewRunId(reviewId),
           attemptId,
-          worktree: { path: checkout.path, branch: checkout.branch, baseSha: checkout.baseSha, headSha: evidence.reviewed.headSha },
+          ...runTarget,
           frozen: Object.freeze({}),
           scope: Object.freeze({ agentPreset: start.preset, permission: REVIEW_PERMISSION }),
           prompt: prompt.prompt,
@@ -1522,8 +1576,13 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
           if (!deps.book.reopen(row.reviewId)) continue
           records.push(await startRun({ reviewId: row.reviewId, claim, reviewerId: row.reviewerId, preset: row.preset, actor }))
         } else {
-          if (checkoutOf(row.attemptId) === undefined) {
+          const target = await resolveReviewTarget(row.attemptId, row.workspaceId)
+          if (target.kind === 'missing-worktree') {
             records.push(failed(row, 'NO_WORKTREE', 'the interrupted reviewer session cannot be adopted: its checkout is gone'))
+            continue
+          }
+          if (target.kind === 'unexpected-worktree') {
+            records.push(failed(row, 'CONTRACT_MISMATCH', `no-worktree attempt "${row.attemptId}" unexpectedly holds worktree "${target.path}"`))
             continue
           }
           const answer = await deps.runs(sessionsOf(row.reviewId)).resume(
@@ -1645,18 +1704,21 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
   async function approveCatchUp(row: ReviewRunRow, claim: ReviewClaim): Promise<SweepStep> {
     const launch = deps.launch()
     const declared = deps.reviewer(row.reviewerId, row.blueprintId)
-    const checkout = checkoutOf(row.attemptId)
+    const target = await resolveReviewTarget(row.attemptId, claim.workspaceId)
     const missing: string[] = []
     if (launch === undefined) missing.push('the review path')
     if (declared === undefined) missing.push(`the declaration of reviewer "${row.reviewerId}"`)
-    if (checkout === undefined) missing.push(`the checkout of attempt "${row.attemptId}"`)
-    if (launch === undefined || declared === undefined || checkout === undefined) {
+    if (target.kind === 'missing-worktree') missing.push(`the checkout of attempt "${row.attemptId}"`)
+    if (target.kind === 'unexpected-worktree') missing.push(`unexpected worktree "${target.path}" on no-worktree attempt "${row.attemptId}"`)
+    if (launch === undefined || declared === undefined || target.kind === 'missing-worktree' || target.kind === 'unexpected-worktree') {
       return sweepDeferred(row, {
-        code: 'ADAPTER_UNAVAILABLE',
+        code: target.kind === 'unexpected-worktree' ? 'CONTRACT_MISMATCH' : 'ADAPTER_UNAVAILABLE',
         reason: `review "${row.reviewId}" is approved and its failed run's task is not caught up (missing: ${missing.join(', ')})`,
       })
     }
-    const worktree = { worktreeId: row.attemptId, cwd: checkout.path, baseSha: checkout.baseSha }
+    const worktree = target.kind === 'git'
+      ? { worktreeId: row.attemptId, cwd: target.path, baseSha: target.baseSha }
+      : undefined
     let answer: Result<ReviewLaunchRecord>
     try {
       answer = await launch.rule({
@@ -1664,7 +1726,7 @@ export function createReviewRunner(deps: ReviewRunnerDeps): ReviewRunner {
         expectedRevision: claim.revision,
         verdict: 'approve',
         actor: actorOf(row.reviewerId, declared.permissions),
-        worktree,
+        ...(worktree === undefined ? {} : { worktree }),
         meta: metaOf(row.reviewId, 'approved-catch-up'),
       })
     } catch (error) {

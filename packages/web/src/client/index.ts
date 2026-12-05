@@ -62,22 +62,42 @@ export interface ClientContext {
   effect(callback: () => (() => void) | void, label?: string): () => void
 }
 
+/** Extract a deep-linked task id from `?task=` or `#task=` / `#?task=`, or `null` when absent. */
+export function parseDeepLinkTaskId(search: string, hash: string): string | null {
+  const read = (value: string | null): string | null => {
+    const trimmed = value?.trim() ?? ''
+    return trimmed === '' || trimmed.length > 128 ? null : trimmed
+  }
+  const fromQuery = read(new URLSearchParams(search.startsWith('?') ? search.slice(1) : search).get('task'))
+  if (fromQuery !== null) return fromQuery
+  const rawHash = hash.startsWith('#') ? hash.slice(1) : hash
+  const hashQuery = rawHash.startsWith('?') ? rawHash.slice(1) : rawHash
+  return read(new URLSearchParams(hashQuery).get('task'))
+}
+
 /**
  * The view-state handle. Created per `apply`, never at module level: a
  * module-level handle would be a singleton disguised as module-cache identity
  * across plugin reloads.
+ * @param initialCardId - card expanded on initial mount (from a URL deep link).
  * @returns the store handle the page is seated with.
  */
-export function createBoardViewStore() {
+export function createBoardViewStore(initialCardId: string | null = null) {
   return defineStore({
-    init: (): BoardViewState => ({ focusLane: null, expandedCardId: null }),
-    persist: VIEW_STORE_KEY,
+    init: (): BoardViewState => ({ focusLane: null, expandedCardId: initialCardId }),
+    // A URL deep link owns the initial selection. A deep-link-specific key keeps
+    // a previous board focus (or a previous deep link) from replacing the card the
+    // operator asked for, while lane/card choices in this session still persist.
+    persist: initialCardId === null ? VIEW_STORE_KEY : `${VIEW_STORE_KEY}:deeplink:${initialCardId}`,
     actions: {
       focusLane: (draft: { focusLane: BoardLane | null }, lane: BoardLane | null) => {
         draft.focusLane = lane
       },
       toggleCard: (draft: { expandedCardId: string | null }, cardId: string) => {
         draft.expandedCardId = draft.expandedCardId === cardId ? null : cardId
+      },
+      selectCard: (draft: { expandedCardId: string | null }, cardId: string | null) => {
+        draft.expandedCardId = cardId
       },
     },
   })
@@ -309,7 +329,14 @@ export function mountBoard(
   evidenceBodies: EvidenceBodies = createEvidenceBodies(browserEnvironment()),
   bootSelfCheck?: BoardBootSelfCheck,
 ): void {
-  const viewStore = createBoardViewStore()
+  const initialCardId = typeof window === 'undefined' || window.location === undefined
+    ? null
+    : parseDeepLinkTaskId(window.location.search ?? '', window.location.hash ?? '')
+  // D-31-4: the feed asks the graph where a deep-linked task stands when the
+  // snapshot does not carry it; the notice then says "archived" only on a graph
+  // answer, never on a missing card. A test feed without the watcher stays valid.
+  if (typeof feed.watchTask === 'function') feed.watchTask(initialCardId)
+  const viewStore = createBoardViewStore(initialCardId)
 
   ctx.effect(mountStyles, 'mywork: stylesheet')
   if (ctx.locale !== undefined) {

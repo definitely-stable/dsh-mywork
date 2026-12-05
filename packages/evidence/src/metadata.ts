@@ -54,7 +54,15 @@ const HASH_PATTERN = /^[0-9a-f]{64}$/
  * references (§31) are for, and MW-007 owns that check.
  */
 const SECRET_PATTERNS: readonly { readonly name: string; readonly pattern: RegExp }[] = Object.freeze([
-  { name: 'pem-block', pattern: /-----BEGIN [A-Z ]*(PRIVATE KEY|CERTIFICATE|RSA|OPENSSH|EC)/ },
+  // The whole PEM block, so redaction cannot leave the base64 body behind.
+  {
+    name: 'pem-block',
+    pattern: /-----BEGIN [A-Z ]*(?:PRIVATE KEY|CERTIFICATE|RSA|OPENSSH|EC)[\s\S]*?-----END [A-Z ]*(?:PRIVATE KEY|CERTIFICATE|RSA|OPENSSH|EC)-----/,
+  },
+  // A truncated or malformed block has no END line; redact from its BEGIN to the
+  // end of the text rather than leaving the body behind. This is deliberately
+  // conservative: text after a broken PEM header is treated as part of it.
+  { name: 'pem-block', pattern: /-----BEGIN [A-Z ]*(?:PRIVATE KEY|CERTIFICATE|RSA|OPENSSH|EC)[\s\S]*/ },
   { name: 'aws-access-key-id', pattern: /\bAKIA[0-9A-Z]{16}\b/ },
   { name: 'github-token', pattern: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/ },
   // Two spellings rather than one loose pattern: an optional provider group in
@@ -186,6 +194,39 @@ export function readVocabulary<T extends string>(
     })
   }
   return value as T
+}
+
+/** Result of scanning and redacting secret patterns in text (T17 / Q-39). */
+export interface RedactionResult {
+  /** Text with recognized secret matches replaced by `[REDACTED:<shape>]`. */
+  readonly text: string
+  /** True when at least one secret pattern matched and modified the text. */
+  readonly redacted: boolean
+  /** Distinct pattern names that were redacted, in detection order. */
+  readonly matchedShapes: readonly string[]
+}
+
+/**
+ * Redact recognizable secret shapes from UTF-8 text using {@link SECRET_PATTERNS}.
+ * @param value - text to inspect and redact.
+ */
+export function redactSecretText(value: string): RedactionResult {
+  let current = value
+  const shapes: string[] = []
+  for (const { name, pattern } of SECRET_PATTERNS) {
+    const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`
+    const globalPattern = new RegExp(pattern.source, flags)
+    const next = current.replace(globalPattern, () => {
+      if (!shapes.includes(name)) shapes.push(name)
+      return `[REDACTED:${name}]`
+    })
+    current = next
+  }
+  return Object.freeze({
+    text: current,
+    redacted: current !== value,
+    matchedShapes: Object.freeze(shapes),
+  })
 }
 
 /**

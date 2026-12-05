@@ -2,10 +2,13 @@
  * The append-only Audit (§34).
  *
  * Audit is not a log. Rows are appended and never rewritten: the database
- * refuses `UPDATE` and `DELETE` on the table, and this layer additionally
- * refuses to append the same audit id twice with different content, so a retry
- * is a no-op while a contradiction is reported. Because audit is a durable
- * table and not a file, ordinary log rotation has nothing to truncate.
+ * refuses `UPDATE` and ordinary `DELETE` on the table, and this layer
+ * additionally refuses to append the same audit id twice with different content,
+ * so a retry is a no-op while a contradiction is reported. One explicit
+ * retention path exists (`audit-retention`): a row marked by the operator's
+ * legal-hold-filtered retention plan may be deleted, and only then. Because
+ * audit is a durable table and not a file, ordinary log rotation has nothing to
+ * truncate.
  *
  * A row carries structure, not prose: what happened, for which workspace, under
  * which correlation, and which artifact holds the detail (§8 keeps the summary

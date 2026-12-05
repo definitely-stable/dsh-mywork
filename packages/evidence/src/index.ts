@@ -4,8 +4,9 @@
  * The Artifact Store (§32) holds bytes under a caller-owned id and the SHA-256
  * of those bytes; a second write under the same id with other content is
  * refused, and every read re-hashes what it read. The Audit (§34) is
- * append-only, stored in the same durable database rather than in a log file,
- * so log rotation cannot truncate it.
+ * append-only by default, stored in the same durable database rather than in a
+ * log file, so log rotation cannot truncate it; only the explicit
+ * `audit-retention` tombstone path can delete a held-back-checked row.
  *
  * Both tables are created by {@link EVIDENCE_MIGRATIONS}, which a caller
  * composes with the storage kernel's list when opening the database:
@@ -56,8 +57,49 @@ export {
   type MarkArtifactForDeletionInput,
 } from './artifacts.ts'
 export { appendAuditEntry, readAttemptActivity, readAuditLog, type AttemptActivity, type AuditAppendResult, type AuditQuery } from './audit.ts'
+export {
+  AUDIT_RETENTION_MIGRATION_NAME,
+  AUDIT_TOMBSTONE_DDL,
+  createAuditRetentionMigration,
+  listAuditDeletionCandidates,
+  markAuditEntryForDeletion,
+  pruneAuditEntries,
+  type AuditRetentionDryRun,
+  type AuditRetentionResult,
+  type AuditRetentionWindow,
+  type MarkAuditEntryForDeletionInput,
+} from './audit-retention.ts'
 export { evidenceIdentifier } from './identifier.ts'
-export { EVIDENCE_ID_SHAPE, isAuditableReference } from './metadata.ts'
+export { EVIDENCE_ID_SHAPE, isAuditableReference, redactSecretText, type RedactionResult } from './metadata.ts'
+export {
+  EVIDENCE_EXPORT_DOMAIN_ID_MAX_LENGTH,
+  EVIDENCE_EXPORT_SCHEMA,
+  evidenceBundleDigest,
+  exportEvidenceBundle,
+  readEvidenceExportBundle,
+  verifyEvidenceExport,
+  type EvidenceExportBundle,
+  type EvidenceExportManifest,
+  type EvidenceExportResult,
+  type EvidenceExportVerification,
+  type ExportedArtifactEntry,
+} from './export.ts'
+export {
+  ARTIFACT_IMPORT_ALLOCATION_KEY,
+  ARTIFACT_IMPORT_SCHEMA_NAME,
+  ARTIFACT_IMPORT_TABLE,
+  createArtifactImportMigration,
+} from './import-schema.ts'
+export {
+  importEvidenceBundle,
+  importedArtifactId,
+  importedCorrelationId,
+  planEvidenceImport,
+  type EvidenceImportOptions,
+  type EvidenceImportPlan,
+  type EvidenceImportResult,
+  type ImportArtifactPlan,
+} from './import.ts'
 export {
   createArtifactStore,
   createAuditLog,

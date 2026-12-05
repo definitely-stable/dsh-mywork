@@ -292,20 +292,27 @@ export const FINISH_ACCEPTANCE_STATES: readonly FinishAcceptanceState[] = Object
 /**
  * What the completion path can prove about one task's finish criteria.
  *
- * The shape is deliberately two facts wide: which artifact kinds are present for
- * the task/attempt, and where the human acceptance stands. The completion layer
- * owns neither store, so a composition supplies this through
- * {@link FinishCriteriaPort} and the evaluation itself stays pure.
+ * The shape states which artifact kinds are present for the task/attempt, where
+ * the human acceptance stands, and — when the deployment evaluates them — which
+ * verification names are proven. The completion layer owns neither store, so a
+ * composition supplies this through {@link FinishCriteriaPort} and the
+ * evaluation itself stays pure.
  */
 export interface FinishCriteriaFacts {
   /** Artifact kinds the stores hold for the task/attempt, in any order. */
   readonly present: readonly ArtifactKind[]
   /** Where the human acceptance stands. */
   readonly acceptance: FinishAcceptanceState
+  /**
+   * Verification names proven for the task/attempt, when evaluated by the
+   * deployment. Absent skips verification-name enforcement for callers that
+   * only supply the legacy two-field shape.
+   */
+  readonly verified?: readonly VerificationName[]
 }
 
 /** Fields of {@link FinishCriteriaFacts}; the shape is closed. */
-export const FINISH_CRITERIA_FACTS_FIELDS: readonly string[] = Object.freeze(['present', 'acceptance'])
+export const FINISH_CRITERIA_FACTS_FIELDS: readonly string[] = Object.freeze(['present', 'acceptance', 'verified'])
 
 /**
  * Where the integrator reads the finish-criteria facts of one finalized task.
@@ -334,7 +341,7 @@ export interface FinishCriteriaPort {
 }
 
 /**
- * The execution plan one work type runs under (full T09; plan 28 §A1).
+ * The execution plan one work type runs under (ADR028; full T09).
  *
  * ADR028 fixes *what* each work type must show to finish; it does not say how
  * the deployment executes the work. Separating the two is what lets the plan be
@@ -342,28 +349,24 @@ export interface FinishCriteriaPort {
  * is prepared, and then stay fixed once it is recorded, instead of being
  * re-derived from mutable task metadata at every launch and resume.
  *
- * The vocabulary is closed and, in this build, has exactly one member: an
- * isolated worktree session. A deployment that can run work without a session
- * appends its own plan here — it never reinterprets this one.
+ * Two closed execution modes exist:
  *
- * **Stated deployment deviation (ADR028 `:403`).** ADR028's test expectation
- * says `non-git-ops` does not create a worktree; this deployment still assigns
- * it `isolated-session`, because the run and review contracts of this build are
- * worktree/diff-bound (`AttemptRunRequest.worktree` and
- * `ReviewEvidenceInput.diff` are required, and `review_claim.head_sha`/
- * `diff_hash` are NOT NULL) while `worker-report` — a `non-git-ops` required
- * evidence kind — is written only by a run. Real no-worktree execution, and the
- * non-diff review path it needs, is a named T09 remainder (plan 28 §"Решение о
- * границах" 2/9). The deviation is recorded here and on
- * {@link WORK_TYPE_PLANS} so a reader of the contract cannot mistake it for
- * ADR028 compliance.
+ * - `'isolated-session'` — cuts an isolated git worktree per attempt and pins
+ *   a base commit SHA (`code`, `research`, `analysis`, `document`, `manual`).
+ * - `'no-worktree'` — runs directly in the declared workspace root without
+ *   creating a git worktree or requiring a git commit (`non-git-ops`, ADR028 `:403`).
  */
 export type WorkTypeExecution =
-  /** Run one isolated worktree session: the execution plan this build runs for all six types. */
+  /** Run one isolated worktree session bound to a git checkout. */
   | 'isolated-session'
+  /** Run against the declared workspace directory without creating a worktree (ADR028 `:403`). */
+  | 'no-worktree'
 
 /** Every execution plan the contract names, in the order they were added. */
-export const WORK_TYPE_EXECUTIONS: readonly WorkTypeExecution[] = Object.freeze(['isolated-session'])
+export const WORK_TYPE_EXECUTIONS: readonly WorkTypeExecution[] = Object.freeze([
+  'isolated-session',
+  'no-worktree',
+])
 
 /**
  * Whether a value is a declared execution plan.
@@ -406,22 +409,10 @@ export const WORK_TYPE_PLAN_FIELDS: readonly string[] = Object.freeze([
 /**
  * The plan of each of the six work types, derived from {@link FINISH_CRITERIA}.
  *
- * Every type runs the one execution plan this build declares; what differs
- * between them is the integration strategy, the acceptance, and the evidence.
- * The single execution plan is the plan-level statement of plan 28's boundary:
- * no-worktree/no-session execution remains an explicit remainder, and no type
- * is silently executed as `code`.
- *
- * **ADR028 deviation for `non-git-ops`, stated rather than silent.** ADR028's
- * test expectation says `non-git-ops` does not create a worktree; this table
- * assigns it `isolated-session` like every other type. The reason is the
- * execution contract of this build, not a preference: a run is bound to a
- * worktree (`AttemptRunRequest.worktree`), the review evidence is bound to a
- * diff, and `worker-report` — a required kind for `non-git-ops` — is written
- * only by a run. Full no-worktree execution is the named T09 remainder (plan 28
- * §"Решение о границах" 2/9); keeping the value here makes the deviation a
- * recorded fact of the contract instead of an omission a later consumer would
- * silently widen.
+ * Five types (`code`, `research`, `analysis`, `document`, `manual`) run under
+ * `'isolated-session'` (ADR028 allows repository usage for non-code types),
+ * while `'non-git-ops'` runs under `'no-worktree'` (ADR028 `:403`) without
+ * creating a git worktree or branch. No type is silently executed as `code`.
  */
 export const WORK_TYPE_PLANS: Readonly<Record<WorkType, WorkTypePlan>> = Object.freeze({
   code: Object.freeze({
@@ -461,7 +452,7 @@ export const WORK_TYPE_PLANS: Readonly<Record<WorkType, WorkTypePlan>> = Object.
   }),
   'non-git-ops': Object.freeze({
     workType: 'non-git-ops',
-    execution: 'isolated-session',
+    execution: 'no-worktree',
     integration: FINISH_CRITERIA['non-git-ops'].integrationStrategy,
     acceptance: FINISH_CRITERIA['non-git-ops'].humanAcceptance,
     requiredEvidence: FINISH_CRITERIA['non-git-ops'].requiredEvidence,
@@ -540,4 +531,18 @@ export interface WorkAcceptancePort {
    * @param meta - operation identity carried by the answer.
    */
   read(taskId: TaskId, attemptId: AttemptId, meta: OperationMeta): Promise<Result<WorkAcceptanceState>>
+  /**
+   * Re-open a fresh acceptance question after the newest prior `work-acceptance`
+   * decision expired (`state === 'expired'`), idempotently per expired decision.
+   * @param taskId - task whose acceptance expired.
+   * @param attemptId - attempt whose work is being accepted.
+   * @param workType - work type whose plan requires human acceptance.
+   * @param meta - operation identity carried by the re-request.
+   */
+  rerequest?(
+    taskId: TaskId,
+    attemptId: AttemptId,
+    workType: WorkType,
+    meta: OperationMeta,
+  ): Promise<Result<WorkAcceptanceState>>
 }

@@ -27,8 +27,9 @@
  *   the integration approval's). A pending decision whose deadline has passed is
  *   projected `expired` from the clock even before the expiry sweep revises the
  *   row, so the completion path never depends on the sweep's position in a tick.
- *   Re-asking after expiry is deliberately outside this slice: the port reports
- *   `expired` and the operator decides what happens next.
+ *   Re-asking after expiry is the explicit `rerequest` path: the port reports
+ *   `expired`, and an operator may open one deterministic replacement question
+ *   bound to the same task/attempt and durable work type.
  * - **No live-session delivery is owed, and the port enforces it.** The answer's
  *   delivery path writes a row and queues a `gate.delivery.requested` event only
  *   for a **live** attempt (`decision-delivery-store.ts`), and a live attempt's
@@ -72,7 +73,7 @@ import type {
   WorkAcceptanceState,
   WorkType,
 } from '@dsh-mywork/contracts'
-import { ATTEMPT_TERMINAL_STATES, MYWORK_ERROR_CODES, resolveWorkTypePlan } from '@dsh-mywork/contracts'
+import { ATTEMPT_TERMINAL_STATES, MYWORK_ERROR_CODES, isWorkType, resolveWorkTypePlan } from '@dsh-mywork/contracts'
 import { MyWorkError, acceptanceFromDecision, fail, ok } from '@dsh-mywork/core'
 import type { MyWorkStore } from '@dsh-mywork/storage'
 
@@ -102,12 +103,33 @@ export const WORK_ACCEPTANCE_DECISION_PREFIX = 'accept-'
 /** Characters of the attempt-id digest kept in the decision id (64-char budget, R-84). */
 const DECISION_FINGERPRINT_CHARS = 32
 
+/** Prefix of every deterministic acceptance re-request operation id. */
+export const WORK_ACCEPTANCE_REREQUEST_OPERATION_PREFIX = 'reaccept:'
+
+/** Prefix of every deterministic acceptance re-request decision id. */
+export const WORK_ACCEPTANCE_REREQUEST_DECISION_PREFIX = 'accept-r-'
+
 /** Salt that keeps the acceptance ids apart from every other producer's. */
 const ACCEPTANCE_ID_SALT = 'work-acceptance'
 
 /** The digest one attempt's acceptance identity is derived from. */
 function acceptanceDigest(attemptId: string): string {
   return createHash('sha256').update(`${ACCEPTANCE_ID_SALT}:${attemptId}`).digest('hex')
+}
+
+/** Digest identifying one deterministic re-request after a specific expired decision. */
+function acceptanceRerequestDigest(expiredDecisionId: string): string {
+  return createHash('sha256').update(`${ACCEPTANCE_ID_SALT}:rerequest:${expiredDecisionId}`).digest('hex')
+}
+
+/** Deterministic replacement decision id derived from the expired acceptance decision id. */
+export function workAcceptanceRerequestDecisionId(expiredDecisionId: string): string {
+  return `${WORK_ACCEPTANCE_REREQUEST_DECISION_PREFIX}${acceptanceRerequestDigest(expiredDecisionId).slice(0, DECISION_FINGERPRINT_CHARS)}`
+}
+
+/** Deterministic operation id derived from the expired acceptance decision id. */
+export function workAcceptanceRerequestOperationId(expiredDecisionId: string): string {
+  return `${WORK_ACCEPTANCE_REREQUEST_OPERATION_PREFIX}${acceptanceRerequestDigest(expiredDecisionId)}`
 }
 
 /**
@@ -154,6 +176,8 @@ export interface WorkAcceptanceDecisionStore {
   getDecision(decisionId: string): HumanDecision | undefined
   /** The newest decision of one gate for a task, when one exists. */
   latestDecisionOfGate(taskId: string, gate: HumanGate): HumanDecision | undefined
+  /** Expire any due pending decisions whose deadline has passed. */
+  expireDueDecisions?(correlationId: string): readonly HumanDecision[]
 }
 
 /** Everything the acceptance carrier reads and writes through. */
@@ -411,6 +435,7 @@ export function createWorkAcceptance(deps: WorkAcceptanceDeps): WorkAcceptancePo
     readonly taskId: string
     readonly workspaceId: string
     readonly state: string
+    readonly workType?: WorkType
   }
 
   /**
@@ -426,7 +451,7 @@ export function createWorkAcceptance(deps: WorkAcceptanceDeps): WorkAcceptancePo
   function attemptFactsOf(store: MyWorkStore, attemptId: AttemptId, meta: OperationMeta): Result<AttemptFacts | undefined> {
     try {
       const row = store.read(reader => reader.get(
-        'SELECT attempt_id, task_id, workspace_id, state FROM attempt WHERE attempt_id = ?',
+        'SELECT attempt_id, task_id, workspace_id, state, work_type FROM attempt WHERE attempt_id = ?',
         attemptId,
       ))
       if (row === undefined) return ok(undefined, meta)
@@ -435,6 +460,7 @@ export function createWorkAcceptance(deps: WorkAcceptanceDeps): WorkAcceptancePo
         taskId: String(row['task_id']),
         workspaceId: String(row['workspace_id']),
         state: String(row['state']),
+        ...(typeof row['work_type'] === 'string' && isWorkType(row['work_type']) ? { workType: row['work_type'] } : {}),
       }), meta)
     } catch (error) {
       return refusal('ADAPTER_UNAVAILABLE', `attempt "${attemptId}" could not be read: ${messageOf(error)}`, {
@@ -501,6 +527,20 @@ export function createWorkAcceptance(deps: WorkAcceptanceDeps): WorkAcceptancePo
             attemptId,
             reason: 'foreign-workspace',
           }, meta)
+        }
+        if (attempt.value.workType !== undefined && attempt.value.workType !== plan.workType) {
+          return refusal(
+            'CONTRACT_MISMATCH',
+            `attempt "${attemptId}" was run as a "${attempt.value.workType}" work item, not "${plan.workType}"`,
+            {
+              taskId,
+              attemptId,
+              durableWorkType: attempt.value.workType,
+              offeredWorkType: plan.workType,
+              reason: 'work-type-mismatch',
+            },
+            meta,
+          )
         }
         if (!(ATTEMPT_TERMINAL_STATES as readonly string[]).includes(attempt.value.state)) {
           return refusal('TASK_CONFLICT', `attempt "${attemptId}" is "${attempt.value.state}", not settled; the acceptance question is asked at finalize`, {
@@ -574,6 +614,170 @@ export function createWorkAcceptance(deps: WorkAcceptanceDeps): WorkAcceptancePo
       // finished work, and the decision records the attempt that asked. The
       // attempt id is part of the request identity, not of this read.
       return ok(stateOf(latest.value, clock.now()), meta)
+    },
+
+    async rerequest(
+      taskId: TaskId,
+      attemptId: AttemptId,
+      workType: WorkType,
+      meta: OperationMeta,
+    ): Promise<Result<WorkAcceptanceState>> {
+      if (!isIdentifier(taskId) || !isIdentifier(attemptId)) {
+        return refusal('CONTRACT_MISMATCH', 'a work acceptance re-request needs task and attempt identifiers of at most 128 characters', {
+          reason: 'bad-identity',
+        }, meta)
+      }
+      const plan = resolveWorkTypePlan(workType)
+      if (plan.acceptance !== 'always') {
+        return refusal('CONTRACT_MISMATCH', `work type "${plan.workType}" is accepted on integration and needs no separate acceptance question`, {
+          workType: plan.workType,
+          reason: 'acceptance-not-required',
+        }, meta)
+      }
+      const opened = openStore(meta)
+      if (!opened.ok) return opened
+      const lease = leaseRefusal(meta)
+      if (lease !== undefined) return lease
+      const decisions = decisionsOf(opened.value)
+      const now = clock.now()
+
+      const existing = readLatest(decisions, taskId, meta)
+      if (!existing.ok) return existing
+      if (existing.value === undefined) {
+        return refusal('TASK_CONFLICT', `task "${taskId}" has no expired work acceptance to re-request`, {
+          taskId,
+          reason: 'acceptance-not-requested',
+        }, meta)
+      }
+      const currentState = projectedState(existing.value, now)
+      if (currentState === 'answered') {
+        return refusal('GATE_ALREADY_ANSWERED', `work acceptance "${existing.value.decisionId}" of task "${taskId}" is already answered`, {
+          taskId,
+          decisionId: existing.value.decisionId,
+          reason: 'acceptance-already-answered',
+        }, meta)
+      }
+      if (currentState !== 'expired') {
+        return refusal(
+          'TASK_CONFLICT',
+          `work acceptance "${existing.value.decisionId}" of task "${taskId}" is "${currentState}", not expired`,
+          {
+            taskId,
+            decisionId: existing.value.decisionId,
+            state: currentState,
+            reason: currentState === 'pending' ? 'acceptance-still-pending' : 'acceptance-not-expired',
+          },
+          meta,
+        )
+      }
+
+      const boundAttemptId = existing.value.bindings.attemptId
+      if (boundAttemptId !== attemptId) {
+        return refusal(
+          'TASK_CONFLICT',
+          `work acceptance "${existing.value.decisionId}" of task "${taskId}" is bound to attempt "${boundAttemptId ?? 'none'}", not "${attemptId}"`,
+          {
+            taskId,
+            decisionId: existing.value.decisionId,
+            boundAttemptId: boundAttemptId ?? null,
+            attemptId,
+            reason: 'acceptance-attempt-mismatch',
+          },
+          meta,
+        )
+      }
+
+      const task = await readTask(taskId, meta)
+      if (!task.ok) return task
+
+      const attempt = attemptFactsOf(opened.value, attemptId, meta)
+      if (!attempt.ok) return attempt
+      if (attempt.value !== undefined) {
+        if (attempt.value.taskId !== taskId) {
+          return refusal('SECURITY_DENIED', `attempt "${attemptId}" belongs to task "${attempt.value.taskId}", not "${taskId}"`, {
+            attemptId,
+            reason: 'foreign-attempt',
+          }, meta)
+        }
+        if (attempt.value.workspaceId !== task.value.workspaceId) {
+          return refusal('SECURITY_DENIED', `attempt "${attemptId}" belongs to workspace "${attempt.value.workspaceId}", not "${task.value.workspaceId}"`, {
+            attemptId,
+            reason: 'foreign-workspace',
+          }, meta)
+        }
+        if (attempt.value.workType !== undefined && attempt.value.workType !== plan.workType) {
+          return refusal(
+            'CONTRACT_MISMATCH',
+            `attempt "${attemptId}" was run as a "${attempt.value.workType}" work item, not "${plan.workType}"`,
+            {
+              taskId,
+              attemptId,
+              durableWorkType: attempt.value.workType,
+              offeredWorkType: plan.workType,
+              reason: 'work-type-mismatch',
+            },
+            meta,
+          )
+        }
+        if (!(ATTEMPT_TERMINAL_STATES as readonly string[]).includes(attempt.value.state)) {
+          return refusal('TASK_CONFLICT', `attempt "${attemptId}" is "${attempt.value.state}", not settled; the acceptance question is asked at finalize`, {
+            taskId,
+            attemptId,
+            state: attempt.value.state,
+            reason: 'attempt-not-settled',
+          }, meta)
+        }
+      }
+
+      if (existing.value.state === 'pending' && typeof decisions.expireDueDecisions === 'function') {
+        try {
+          decisions.expireDueDecisions(meta.correlationId)
+        } catch {
+          return refusal('ADAPTER_UNAVAILABLE', `the expired work acceptance "${existing.value.decisionId}" could not be swept before re-request`, {
+            taskId,
+            decisionId: existing.value.decisionId,
+            reason: 'decision-expiry-failed',
+          }, meta)
+        }
+      }
+
+      const expiredId = existing.value.decisionId
+      const request: HumanDecisionRequest = Object.freeze({
+        decisionId: workAcceptanceRerequestDecisionId(expiredId),
+        workspaceId: task.value.workspaceId,
+        gate: WORK_ACCEPTANCE_GATE,
+        question: questionOf(plan.workType, taskId, attemptId),
+        choices: WORK_ACCEPTANCE_CHOICES,
+        reasonRequired: Object.freeze([]),
+        deadlineAt: now + deadlineMs,
+        bindings: Object.freeze({
+          taskId,
+          attemptId,
+          ...(requestedBy === undefined ? {} : { requestedBy }),
+        }),
+      })
+      const operation = Object.freeze({
+        operationId: workAcceptanceRerequestOperationId(expiredId),
+        correlationId: meta.correlationId,
+      })
+      let filed: Result<HumanDecision>
+      try {
+        filed = decisions.requestDecision(request, operation)
+      } catch (error) {
+        return refusal('ADAPTER_UNAVAILABLE', `the work acceptance re-request of task "${taskId}" could not be filed: ${messageOf(error)}`, {
+          taskId,
+          reason: 'decision-unwritable',
+        }, meta)
+      }
+      if (!filed.ok) {
+        if (filed.error.code === 'TASK_CONFLICT' || filed.error.code === 'OPERATION_ID_REUSED') {
+          const raced = readLatest(decisions, taskId, meta)
+          if (!raced.ok) return raced
+          if (raced.value !== undefined) return ok(stateOf(raced.value, now), meta)
+        }
+        return filed
+      }
+      return ok(Object.freeze({ decisionId: filed.value.decisionId, state: projectedState(filed.value, now) }), meta)
     },
   })
 }

@@ -208,13 +208,16 @@ export function textOf(node) {
  * @param state - the `FeedState` to serve.
  */
 export function fakeFeed(state) {
-  const calls = { retain: 0, release: 0, stop: 0, refresh: 0 }
+  const calls = { retain: 0, release: 0, stop: 0, refresh: 0, watchTask: null }
   return {
     calls,
     getState: () => state,
     subscribe: () => () => {},
     refresh: async () => {
       calls.refresh += 1
+    },
+    watchTask(taskId) {
+      calls.watchTask = taskId
     },
     start() {},
     stop() {

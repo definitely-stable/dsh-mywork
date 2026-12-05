@@ -310,12 +310,13 @@ test('every work type evaluates its own criteria through the same pure function'
 })
 
 test('all six declared work types are runnable; malformed values are refused by plan revalidation', () => {
-  // Full T09 (plan 28 §A5/B3): every ADR028 type runs the one `isolated-session`
-  // execution plan this deployment declares. What remains refused is a *plan* this
-  // deployment cannot execute (a later contract append) and an unreadable value —
-  // neither is a declared type, and neither may silently run as `code`.
+  // Full T09 (plan 28 §A5/B3, ADR028:403): five types run under the isolated
+  // worktree session, and `non-git-ops` runs without a worktree. What remains
+  // refused is a *plan* this deployment cannot execute (a later contract append)
+  // and an unreadable value — neither is a declared type, and neither may
+  // silently run as `code`.
   assert.deepEqual([...core.RUNNABLE_WORK_TYPES], [...contracts.WORK_TYPES], 'all six ADR028 types, in ADR order')
-  assert.deepEqual([...core.RUNNABLE_WORK_TYPE_EXECUTIONS], ['isolated-session'])
+  assert.deepEqual([...core.RUNNABLE_WORK_TYPE_EXECUTIONS], ['isolated-session', 'no-worktree'])
   assert.equal(core.isRunnableWorkType(undefined), true, 'absent means code')
   for (const workType of contracts.WORK_TYPES) {
     assert.equal(core.isRunnableWorkType(workType), true, `${workType} is runnable`)
@@ -333,7 +334,7 @@ test('all six declared work types are runnable; malformed values are refused by 
   for (const workType of contracts.WORK_TYPES) {
     const plan = contracts.resolveWorkTypePlan(workType)
     assert.equal(plan.workType, workType)
-    assert.equal(plan.execution, 'isolated-session')
+    assert.equal(plan.execution, workType === 'non-git-ops' ? 'no-worktree' : 'isolated-session')
     assert.deepEqual([...plan.requiredEvidence], [...contracts.FINISH_CRITERIA[workType].requiredEvidence])
   }
 })
@@ -501,13 +502,14 @@ function admission(overrides = {}) {
 }
 
 /**
- * Full T09 (plan 28 §B3): a non-`code` type runs the same `isolated-session`
- * execution plan as `code` — it is *runnable*, and what differs is the plan's
- * integration/acceptance/evidence, which the completion path consumes. The plan is
- * fixed on the attempt by the claim (durably) and carried by the worker report.
+ * Full T09 (plan 28 §B3): a non-`code` type that uses repository isolation runs
+ * the same `isolated-session` execution plan as `code` — it is *runnable*, and
+ * what differs is the plan's integration/acceptance/evidence, which the
+ * completion path consumes. `non-git-ops` is the ADR028:403 exception and is
+ * covered by the no-worktree path in `worker-flow.test.mjs`.
  */
 test('a non-code work type runs the isolated-session plan, and the plan is recorded on the attempt and the report', async () => {
-  for (const workType of ['research', 'analysis', 'document', 'manual', 'non-git-ops']) {
+  for (const workType of ['research', 'analysis', 'document', 'manual']) {
     const fixture = await workerFixture()
     try {
       const report = await fixture.worker.runAttempt(admission({ workType }))

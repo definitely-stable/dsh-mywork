@@ -222,10 +222,11 @@ test('the capability manifest declares every ADR023 flag, http included as false
   )
 })
 
-test('CLI-only: http is false and guarded-batch is false, the rest are true', () => {
+test('CLI-only: http, guarded-batch and metadata-cas are false; the rest are true', () => {
   const capabilities = beads.BEADS_CLI_CAPABILITIES
   assert.equal(capabilities.http, false, 'bd serve is not started, so http must be false')
   assert.equal(capabilities['guarded-batch'], false, 'bd batch takes no precondition')
+  assert.equal(capabilities['metadata-cas'], false, '--if-status is not a metadata revision guard')
   assert.equal(capabilities['graph-apply'], true)
   assert.equal(capabilities.batch, true)
   assert.equal(capabilities['batch-dep-remove'], true)
@@ -260,6 +261,12 @@ test('the manifest registers as taskgraph/v1 and is discovered by capability', (
   assert.equal(refused.ok, false)
   assert.equal(refused.refusal.code, 'CAPABILITY_UNSUPPORTED')
   assert.deepEqual(refused.refusal.details.missing, ['http'])
+
+  // A strong metadata-CAS caller is refused too: the CLI offers a key write,
+  // not a revision precondition, and this slice does not invent one.
+  const noCas = registry.resolve('taskgraph', { capabilities: ['metadata-cas'] })
+  assert.equal(noCas.ok, false)
+  assert.deepEqual(noCas.refusal.details.missing, ['metadata-cas'])
 })
 
 // ---------------------------------------------------------------------------
@@ -632,6 +639,36 @@ test('a missing workspace is refused fail-closed with the exact init command', a
     false,
     'the adapter must never run bd init',
   )
+})
+
+test('lookup reports present, archived, absent and unknown without inventing an archive', async () => {
+  const context = 'Repository:\n  beads dir:    /w/.beads\n  repo root:    /w\n'
+  const runner = scriptedRunner({
+    context: { code: 0, stdout: context, stderr: '' },
+    show: command => {
+      const id = command.args[1]
+      if (id === 'live') {
+        return { code: 0, stdout: JSON.stringify([{ id: 'live', title: 'Live', status: 'open', revision: 2 }]), stderr: '' }
+      }
+      if (id === 'archived') {
+        return { code: 0, stdout: JSON.stringify([{ id: 'archived', title: 'Old', status: 'tombstone' }]), stderr: '' }
+      }
+      if (id === 'broken') return { code: 1, stdout: '', stderr: 'dolt is unavailable' }
+      if (id === 'db-broken') return { code: 1, stdout: '', stderr: 'Error: Dolt database not found at /w/.beads/db' }
+      return { code: 1, stdout: 'Issue missing not found', stderr: '' }
+    },
+  })
+  const adapter = new beads.BeadsTaskGraphAdapter({ runner, cwd: '/w' })
+  const live = await adapter.lookup('live')
+  assert.equal(live.state, 'present')
+  assert.equal(live.task.id, 'live')
+  assert.equal((await adapter.lookup('archived')).state, 'archived')
+  assert.equal((await adapter.lookup('missing')).state, 'absent')
+  const broken = await adapter.lookup('broken')
+  assert.equal(broken.state, 'unknown')
+  assert.equal(broken.reason, 'graph-command-failed')
+  const database = await adapter.lookup('db-broken')
+  assert.equal(database.state, 'unknown', 'a database error containing "not found" is not an absent task')
 })
 
 test('a panicking bd is recognised by exit code and stderr as unavailable', () => {
@@ -1062,6 +1099,7 @@ test('every capability flag has a matching refusal path in the adapter', () => {
     'batch-dep-remove': 'mutatePlan staged removal',
     'guarded-batch': 'transition with expectedRevision',
     'metadata-set': 'mutatePlan metadata',
+    'metadata-cas': 'registry capability negotiation (no strong CAS operation)',
     'events-journal': 'events',
     'claim-lease': 'claim',
     heartbeat: 'heartbeat',
@@ -1580,6 +1618,44 @@ test('the events journal is read by cursor and advances (real bd)', { skip: !HAS
   assert.ok(second.cursor.seq > head)
 })
 
+test('T11: concurrent bindings for one task serialise; the loser sees STALE_REVISION', async () => {
+  // The CLI has no metadata CAS. Without the adapter's per-task queue both
+  // calls read revision 5 and both write, so the second silently overwrites the
+  // first. With the queue the second re-reads revision 6 and refuses.
+  let revision = 5
+  let boundAttempt
+  const runner = scriptedRunner({
+    context: { code: 0, stdout: 'Repository:\n  beads dir:    /w/.beads\n  repo root:    /w\n', stderr: '' },
+    show: () => ({
+      code: 0,
+      stdout: JSON.stringify([{
+        id: 'mw-1', status: 'in_progress', assignee: 'worker-a', revision,
+        ...(boundAttempt === undefined ? {} : { metadata: { [BINDING_KEY]: boundAttempt } }),
+      }]),
+      stderr: '',
+    }),
+    dep: { code: 0, stdout: '[]', stderr: '' },
+    update: command => {
+      const metadata = command.args.find(argument => String(argument).startsWith(`${BINDING_KEY}=`))
+      if (metadata !== undefined) {
+        boundAttempt = String(metadata).slice(BINDING_KEY.length + 1)
+        revision += 1
+      }
+      return { code: 0, stdout: '[]', stderr: '' }
+    },
+  })
+  const adapter = new beads.BeadsTaskGraphAdapter({ runner, cwd: '/w' })
+  const results = await Promise.allSettled([
+    adapter.bindAttempt({ id: 'mw-1', attemptId: 'A-1', expectedRevision: 5, meta: meta() }),
+    adapter.bindAttempt({ id: 'mw-1', attemptId: 'A-2', expectedRevision: 5, meta: meta() }),
+  ])
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1, 'exactly one binding wins')
+  const refused = results.find(result => result.status === 'rejected')
+  assert.equal(refused.reason.code, 'STALE_REVISION')
+  assert.equal(runner.calls.filter(call => call.args[0] === 'update').length, 1, 'the loser writes nothing')
+  assert.equal(boundAttempt, 'A-1', 'the first binding is the one recorded')
+})
+
 // ---------------------------------------------------------------------------
 // §12 The attempt binding, against the real backend (`R-76`, ADR-035)
 // ---------------------------------------------------------------------------
@@ -1626,6 +1702,11 @@ test('the attempt binding round-trips through real metadata and survives a state
     meta: meta(),
   })
   assert.equal(bound.activeAttemptId, 'attempt-op-1')
+  assert.notEqual(
+    bound.revision,
+    assigned.revision,
+    'the real CLI bumps the revision on a metadata write: the per-task queue relies on this',
+  )
   assert.deepEqual(metadataOf(dir, id), { [BINDING_KEY]: 'attempt-op-1' })
   assert.equal((await adapter.get(id)).activeAttemptId, 'attempt-op-1', 'and the read agrees')
 

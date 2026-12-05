@@ -137,23 +137,8 @@ function isLlmRegistry(value: unknown): value is DshLlmRegistry {
     && typeof candidate.resolveModelInfo === 'function'
 }
 
-/**
- * Register the DSH catalog adapter in `myworkAdapters`.
- *
- * The registration belongs to the calling plugin's fiber, so unloading the
- * controller removes the adapter with it (§44).
- * @param ctx - the controller's plugin context.
- * @param adapters - the registry the controller published.
- * @returns whether an adapter was registered; `false` means the profile has no `llm` service.
- */
-export function mountModelCatalog(ctx: Context, adapters: MyWorkAdapters<undefined>): boolean {
-  const llm: unknown = ctx.get(DSH_LLM_SERVICE)
-  if (llm === undefined) {
-    ctx.logger?.warn?.(
-      `dsh-mywork: the DSH service "${DSH_LLM_SERVICE}" is not mounted, so no ${DSH_MODEL_CATALOG_KIND} adapter was registered`,
-    )
-    return false
-  }
+/** Bind an already-resolved DSH `llm` service as the `model-catalog` adapter. */
+function bindModelCatalog(ctx: Context, adapters: MyWorkAdapters<undefined>, llm: unknown): boolean {
   if (!isLlmRegistry(llm)) {
     ctx.logger?.warn?.(
       `dsh-mywork: the DSH service "${DSH_LLM_SERVICE}" does not answer listProviders/listModels/resolveModelInfo, so no ${DSH_MODEL_CATALOG_KIND} adapter was registered`,
@@ -172,4 +157,47 @@ export function mountModelCatalog(ctx: Context, adapters: MyWorkAdapters<undefin
     handle.unregister()
   })
   return true
+}
+
+/**
+ * Register the DSH catalog adapter in `myworkAdapters`.
+ *
+ * The registration belongs to the calling plugin's fiber, so unloading the
+ * controller removes the adapter with it (§44).
+ * @param ctx - the controller's plugin context.
+ * @param adapters - the registry the controller published.
+ * @returns whether an adapter was registered; `false` means the `llm` service is not present yet.
+ */
+export function mountModelCatalog(ctx: Context, adapters: MyWorkAdapters<undefined>): boolean {
+  const llm: unknown = ctx.get(DSH_LLM_SERVICE)
+  if (llm === undefined) {
+    const inject = (ctx as unknown as { inject?: unknown }).inject
+    if (typeof inject !== 'function') {
+      ctx.logger?.warn?.(
+        `dsh-mywork: the DSH service "${DSH_LLM_SERVICE}" is not mounted, so no ${DSH_MODEL_CATALOG_KIND} adapter was registered`,
+      )
+    }
+    return false
+  }
+  return bindModelCatalog(ctx, adapters, llm)
+}
+
+/**
+ * Subscribe for DSH's `llm` service when Cordis starts sibling rows out of order,
+ * binding the adapter onto the injected fiber lifetime once `llm` mounts.
+ */
+export function mountModelCatalogWhenLlmReady(
+  ctx: Context,
+  adapters: MyWorkAdapters<undefined>,
+  onMount?: () => void,
+): void {
+  const inject = (ctx as unknown as {
+    inject?: (deps: readonly string[], callback: (scoped: Context) => void) => unknown
+  }).inject
+  if (typeof inject !== 'function') return
+  inject.call(ctx, [DSH_LLM_SERVICE], (scoped: Context) => {
+    if (adapters.list(DSH_MODEL_CATALOG_KIND).length > 0) return
+    const llm: unknown = scoped.get(DSH_LLM_SERVICE)
+    if (llm !== undefined && bindModelCatalog(scoped, adapters, llm)) onMount?.()
+  })
 }

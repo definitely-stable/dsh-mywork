@@ -53,11 +53,27 @@ import {
 /**
  * The execution plans this deployment can run.
  *
- * Exactly the one member the contract declares in this build. A deployment that
- * grows a second execution path appends it here; nothing else may widen it
- * silently, because this list is what the plan refusal compares against.
+ * Includes both `'isolated-session'` (worktree-bound) and `'no-worktree'`
+ * (`non-git-ops` workspace execution, ADR028 `:403`).
  */
-export const RUNNABLE_WORK_TYPE_EXECUTIONS: readonly WorkTypeExecution[] = Object.freeze(['isolated-session'])
+export const RUNNABLE_WORK_TYPE_EXECUTIONS: readonly WorkTypeExecution[] = Object.freeze([
+  'isolated-session',
+  'no-worktree',
+])
+
+/**
+ * Whether a work type or plan requires creating and binding an isolated git worktree.
+ *
+ * Single source of truth across claim, worker, launch, review, and continuation:
+ * returns `true` for `'isolated-session'` and `false` for `'no-worktree'`.
+ * @param input - a resolved {@link WorkTypePlan} or raw/optional {@link WorkType}.
+ */
+export function requiresWorktree(input: WorkTypePlan | WorkType | '' | null | undefined): boolean {
+  const plan = typeof input === 'object' && input !== null && 'execution' in input
+    ? input
+    : planOf(input)
+  return plan.execution === 'isolated-session'
+}
 
 /**
  * The work types this deployment can execute.

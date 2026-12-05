@@ -1,0 +1,15 @@
+check-plan-citations: scope=full plan=H:\Repo\DSH-MyWork\.work\plan-v0.3 version=0.2.2-rc.5 commit=9c2670d3b target=repository
+check-plan-citations: target=repository — version and commit come from scripts/dsh-target.mjs, not from a source checkout; the positive controls are repository-scoped, not runtime-verified (pass --dsh-checkout for a runtime-anchored run)
+check-plan-citations: PASS (scope=full)
+check-plan-citations: advisory — 25 line references to other plan documents (canon §15.6 prefers step/card IDs; not enforced here)
+  advisory: 01-MASTER-PLAN.md:500
+  advisory: 01-MASTER-PLAN.md:531
+  advisory: 01-MASTER-PLAN.md:567
+  advisory: 01-MASTER-PLAN.md:580
+  advisory: 10-DECISIONS.md:143
+  advisory: 10-DECISIONS.md:278
+  advisory: 10-DECISIONS.md:292
+  advisory: 10-DECISIONS.md:298
+  advisory: 10-DECISIONS.md:300
+  advisory: 10-DECISIONS.md:343
+  advisory: … 15 more

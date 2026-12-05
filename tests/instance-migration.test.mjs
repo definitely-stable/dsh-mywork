@@ -340,7 +340,7 @@ test('an already-deployed database gains the table by migration instead of being
     )
 
     // The database as it exists before this slice: everything the deployment runs
-    // today, minus the migrations this build adds. Twenty-five have been added since
+    // today, minus the migrations this build adds. Twenty-eight have been added since
     // the instance binding — the binding itself, the attempt-worktree schema that
     // step 6 allocated, the integration-operation schema step 7 allocated, the
     // board-projection schema of stage 5 (B-12), the human-decision schema (T07),
@@ -350,10 +350,11 @@ test('an already-deployed database gains the table by migration instead of being
     // the review-run book (T05-D1), its escalation acknowledgement (T05-D2b review
     // fix), the durable wait record (T08-C), the stop intent (T08-B), the
     // integration-cancelled rebuild (T08-B) the decision-delivery table (T08-D),
-    // cache accounting/call lifecycle (T05-C), and the full-T09 quartet: the
+    // cache accounting/call lifecycle (T05-C), the full-T09 quartet: the
     // durable `attempt.work_type` column, the `work-acceptance` gate rebuild, the
-    // `artifact_publish` ledger, and the `integration-work-types` ledger rebuild.
-    // All twenty-five are withheld from the deployed set and all twenty-five are
+    // `artifact_publish` ledger, and the `integration-work-types` ledger rebuild,
+    // and the campaign-32 trio: `artifact-import`, `audit-retention`, `legal-hold`.
+    // All twenty-eight are withheld from the deployed set and all twenty-eight are
     // expected to appear, by migration, in the upgrade below.
     const without = new Set([
       controller.INSTANCE_BINDING_SCHEMA_NAME,
@@ -381,11 +382,14 @@ test('an already-deployed database gains the table by migration instead of being
       controller.WORK_ACCEPTANCE_GATE_SCHEMA_NAME,
       controller.ARTIFACT_PUBLISH_SCHEMA_NAME,
       controller.INTEGRATION_WORK_TYPES_SCHEMA_NAME,
+      controller.ARTIFACT_IMPORT_SCHEMA_NAME,
+      controller.LEGAL_HOLD_SCHEMA_NAME,
+      'audit-retention',
     ])
     const deployed = storage.canonicalMigrations([
       full.filter(migration => !without.has(migration.name)),
     ])
-    assert.equal(deployed.length, full.length - 25)
+    assert.equal(deployed.length, full.length - 28)
     assert.deepEqual(
       deployed.slice(controller.MYWORK_DATABASE_MIGRATIONS.length).map(migration => migration.name),
       ['background-job', 'artifact-retention', 'review-claim', 'team-state'],

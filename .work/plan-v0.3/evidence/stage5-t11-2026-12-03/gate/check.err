@@ -1,0 +1,119 @@
+check-runtime: PASS
+$ tsc --noEmit -p tsconfig.json
+$ tsc --noEmit -p tsconfig.json
+$ tsc --noEmit -p tsconfig.json
+$ tsc --noEmit -p tsconfig.json
+$ tsc --noEmit -p tsconfig.json
+$ tsc --noEmit -p tsconfig.json
+$ tsc --noEmit -p tsconfig.json
+$ tsc --noEmit -p tsconfig.json
+$ tsc --noEmit -p tsconfig.json
+$ tsc --noEmit -p tsconfig.json
+$ tsc --noEmit -p tsconfig.json
+$ tsc --noEmit -p tsconfig.json
+$ tsc --noEmit -p tsconfig.json
+$ tsc --noEmit -p tsconfig.json
+$ tsc --noEmit -p tsconfig.json
+$ tsdown
+$ node --max-old-space-size=8192 ../../node_modules/tsdown/dist/run.mjs && node scripts/build-client.mjs
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (52%)
+  - rolldown-plugin-dts:fake-js (47%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (54%)
+  - rolldown-plugin-dts:fake-js (45%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (51%)
+  - rolldown-plugin-dts:fake-js (48%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (51%)
+  - rolldown-plugin-dts:fake-js (48%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ node --max-old-space-size=8192 ../../node_modules/tsdown/dist/run.mjs
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (49%)
+  - rolldown-plugin-dts:fake-js (49%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (51%)
+  - rolldown-plugin-dts:fake-js (48%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (51%)
+  - rolldown-plugin-dts:fake-js (48%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (50%)
+  - rolldown-plugin-dts:fake-js (46%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (50%)
+  - rolldown-plugin-dts:fake-js (47%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (51%)
+  - rolldown-plugin-dts:fake-js (46%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ node --max-old-space-size=24576 ../../node_modules/tsdown/dist/run.mjs
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:fake-js (47%)
+  - rolldown-plugin-dts:generate (47%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ node --max-old-space-size=24576 ../../node_modules/tsdown/dist/run.mjs
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (50%)
+  - rolldown-plugin-dts:fake-js (47%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown
+dsh-mywork: controller mounted service=myworkController version=0.2.0 contexts=control sqlite=3.53.4 sqliteWalResetSafe=true
+dsh-mywork: review path not composed (missing-seams): evidence, isolation
+dsh-mywork: reconciled H:\Repo\DSH-MyWork\.tmp\smoke-home\dsh-mywork\state\controller.sqlite: 0 staged operation(s), 0 open claim(s), 0 stale lease(s)
+dsh-mywork: scheduler not armed (incomplete-observation): missing sources: instances
+dsh-mywork: controller stopped service=myworkController version=0.2.0 uptimeMs=190
+dsh-mywork: scheduler disarmed (stopped) at 1796326704778
+dsh-mywork: controller mounted service=myworkController version=0.2.0 contexts=control sqlite=3.53.4 sqliteWalResetSafe=true
+dsh-mywork: review path not composed (missing-seams): evidence, isolation
+dsh-mywork: reconciled H:\Repo\DSH-MyWork\.tmp\adapter-rows-order-dsh-home\dsh-mywork\state\controller.sqlite: 0 staged operation(s), 0 open claim(s), 0 stale lease(s)
+dsh-mywork: scheduler armed at 1000 but its startup tick failed: dsh-mywork: no taskgraph adapter is registered
+dsh-mywork: controller stopped service=myworkController version=0.2.0 uptimeMs=0
+dsh-mywork: scheduler disarmed (stopped) at 1000
+dsh-mywork: controller mounted service=myworkController version=0.2.0 contexts=control sqlite=3.53.4 sqliteWalResetSafe=true
+dsh-mywork: review path not composed (missing-seams): evidence, isolation
+dsh-mywork: reconciled H:\Repo\DSH-MyWork\.tmp\adapter-rows-order-dsh-home\dsh-mywork\state\controller.sqlite: 0 staged operation(s), 0 open claim(s), 0 stale lease(s)
+dsh-mywork: scheduler not armed (missing-seams): isolation
+dsh-mywork: controller stopped service=myworkController version=0.2.0 uptimeMs=0
+dsh-mywork: scheduler disarmed (stopped) at 1000
+dsh-mywork: controller mounted service=myworkController version=0.2.0 contexts=control sqlite=3.53.4 sqliteWalResetSafe=true
+dsh-mywork: review path composed
+dsh-mywork: reconciled H:\Repo\DSH-MyWork\.tmp\adapter-rows-order-dsh-home\dsh-mywork\state\controller.sqlite: 0 staged operation(s), 0 open claim(s), 0 stale lease(s)
+dsh-mywork: scheduler armed at 1000 but its startup tick failed: dsh-mywork: no taskgraph adapter is registered
+dsh-mywork: controller stopped service=myworkController version=0.2.0 uptimeMs=0
+dsh-mywork: scheduler disarmed (stopped) at 1000
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'later.txt', LF will be replaced by CRLF the next time Git touches it

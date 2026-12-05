@@ -26,10 +26,20 @@
 
 import { createHash } from 'node:crypto'
 
-import type { Artifact, ArtifactKind, ArtifactRef, OperationMeta, Result, ReviewedArtifact } from '@dsh-mywork/contracts'
+import {
+  resolveWorkTypePlan,
+  type Artifact,
+  type ArtifactKind,
+  type ArtifactRef,
+  type AttemptId,
+  type OperationMeta,
+  type Result,
+  type ReviewedArtifact,
+  type WorkType,
+} from '@dsh-mywork/contracts'
 import { MyWorkError, fail, ok } from '@dsh-mywork/core'
 import { evidenceIdentifier, isEvidenceError, type ArtifactStore } from '@dsh-mywork/evidence'
-import type { ReviewEvidenceInput } from '@dsh-mywork/execution'
+import { nonDiffReviewedArtifact, type ReviewEvidenceInput } from '@dsh-mywork/execution'
 import type { HeadReader } from '@dsh-mywork/gate-runner'
 import { runGit } from '@dsh-mywork/worktree-adapter'
 
@@ -57,12 +67,14 @@ export function reviewDiffArtifactId(attemptId: string, diffHash: string): strin
 
 /** What {@link createProductionReviewEvidence} needs. */
 export interface ProductionReviewEvidenceDeps {
-  /** The deployment's isolation: the attempt's registration and the git port. */
-  readonly isolation: AttemptIsolation
-  /** Reader of a checkout's head, the one the gates and the worker's pin use. */
-  readonly readHead: HeadReader
+  /** The deployment's isolation: the attempt's registration and the git port (required for `git-merge`). */
+  readonly isolation?: AttemptIsolation
+  /** Reader of a checkout's head, the one the gates and the worker's pin use (required for `git-merge`). */
+  readonly readHead?: HeadReader
   /** The artifact store, resolved per call: it exists only while this controller leads. */
   readonly artifacts: () => ArtifactStore | undefined
+  /** Durable work type lookup for the attempt being assembled, when available. */
+  readonly workTypeOf?: (attemptId: AttemptId) => WorkType | undefined
 }
 
 /** Answer with one typed refusal. */
@@ -91,7 +103,6 @@ const DIFF_ARGS = (base: string, head: string): readonly string[] =>
  * @returns the seam the review path assembles its packages through.
  */
 export function createProductionReviewEvidence(deps: ProductionReviewEvidenceDeps): ReviewEvidencePort {
-  const { isolation, readHead } = deps
 
   /** The run's references grouped by kind, each checked against the store. */
   function classify(
@@ -158,6 +169,8 @@ export function createProductionReviewEvidence(deps: ProductionReviewEvidenceDep
    */
   async function diffOf(
     store: ArtifactStore,
+    isolation: AttemptIsolation,
+    readHead: HeadReader,
     request: ReviewEvidenceRequest,
   ): Promise<Result<{ readonly reviewed: ReviewedArtifact; readonly ref: ArtifactRef }>> {
     const { attemptId, meta } = request
@@ -249,12 +262,36 @@ export function createProductionReviewEvidence(deps: ProductionReviewEvidenceDep
       const checkpoint = single(classified.value, 'checkpoint', request, false)
       if (!checkpoint.ok) return fail(checkpoint.error, meta)
 
-      const diff = await diffOf(store, request)
+      const workType = request.workType ?? deps.workTypeOf?.(attemptId)
+      const plan = resolveWorkTypePlan(workType)
+      const gates = Object.freeze([...(classified.value.get('gate-result') ?? [])])
+      if (plan.integration !== 'git-merge') {
+        const reviewed = nonDiffReviewedArtifact({
+          attemptId,
+          workerReport: workerReport.value as ArtifactRef,
+          contextSnapshot: contextSnapshot.value as ArtifactRef,
+          ...(checkpoint.value === undefined ? {} : { checkpoint: checkpoint.value }),
+        })
+        return ok(Object.freeze({
+          reviewed,
+          gates,
+          workerReport: workerReport.value as ArtifactRef,
+          contextSnapshot: contextSnapshot.value as ArtifactRef,
+          ...(checkpoint.value === undefined ? {} : { checkpoint: checkpoint.value }),
+        }), meta)
+      }
+      if (deps.isolation === undefined || deps.readHead === undefined) {
+        return refusal('ADAPTER_UNAVAILABLE', `attempt "${attemptId}" requires worktree isolation and a head reader to assemble a code diff`, {
+          attemptId,
+          reason: 'isolation-unavailable',
+        }, meta)
+      }
+      const diff = await diffOf(store, deps.isolation, deps.readHead, request)
       if (!diff.ok) return fail(diff.error, meta)
       return ok(Object.freeze({
         reviewed: diff.value.reviewed,
         diff: diff.value.ref,
-        gates: Object.freeze([...(classified.value.get('gate-result') ?? [])]),
+        gates,
         workerReport: workerReport.value as ArtifactRef,
         contextSnapshot: contextSnapshot.value as ArtifactRef,
         ...(checkpoint.value === undefined ? {} : { checkpoint: checkpoint.value }),

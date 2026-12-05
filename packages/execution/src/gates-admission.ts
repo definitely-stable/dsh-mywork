@@ -184,14 +184,16 @@ function parseGateResult(bytes: Uint8Array): GateResult | undefined {
 export function readGateResults(store: MyWorkStore, attemptId: AttemptId): Result<readonly GateResult[]> {
   const id = requireText(attemptId, 'attemptId')
   const meta = admissionMeta(id, '')
-  const rows = store.transaction(tx =>
-    tx.all(
+  const rows = store.transaction(tx => {
+    const hasImports = tx.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'artifact_import'") !== undefined
+    return tx.all(
       `SELECT artifact_id, hash FROM artifacts
         WHERE kind = 'gate-result' AND attempt_id = ?
+        ${hasImports ? 'AND NOT EXISTS (SELECT 1 FROM artifact_import i WHERE i.artifact_id = artifacts.artifact_id)' : ''}
         ORDER BY created_at, artifact_id`,
       id,
-    ),
-  )
+    )
+  })
   const results: GateResult[] = []
   for (const raw of rows) {
     const row = raw as unknown as GateResultRow

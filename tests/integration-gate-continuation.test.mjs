@@ -1021,6 +1021,11 @@ function application(home, pieces, options = {}) {
     }),
     attemptContext: pieces.context,
     reviewEvidence: pieces.evidence,
+    // These fixtures name gates `unit`/`lint`, not the ADR028 verification
+    // vocabulary; D-31-5's global default is proven by the work-types E2E and
+    // the production provider tests. This pipeline suite keeps its own scope
+    // with the explicit historical opt-out.
+    enforceVerification: false,
     // T05-D2a: the escalation carrier and the human approval gate are one pair, and
     // the application composes the production pair from its own store and the
     // durable decision records when neither half is injected. That is deliberate:

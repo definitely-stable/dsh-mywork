@@ -61,6 +61,10 @@ const EXPECTED_ATTRIBUTES = [
   'data-mw-connection',
   'data-mw-decision',
   'data-mw-decision-answer',
+  // T10/D-31-4: a deep link to a card absent from this snapshot is named honestly,
+  // and the graph's answer (archived/absent/unknown) is machine-readable.
+  'data-mw-deeplink-missing',
+  'data-mw-deeplink-state',
   // Moves (B-34/B-35): the dragged card, a target's verdict, the sheet, the
   // card in flight, the refusal shown, and one target of the sheet.
   'data-mw-dragging',
@@ -69,6 +73,8 @@ const EXPECTED_ATTRIBUTES = [
   // T10: the on-demand evidence list in the single inspector: one anchor per
   // body, its load control, the loaded text, and the server's refusal.
   'data-mw-evidence',
+  // T10: the evidence row's published timestamp.
+  'data-mw-evidence-at',
   'data-mw-evidence-body',
   'data-mw-evidence-class',
   'data-mw-evidence-item',

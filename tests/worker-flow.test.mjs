@@ -870,12 +870,23 @@ test('a non-Git plan never runs the workspace gates, and its report carries the 
   // code gates over it would either fail it for a repository it did not change or
   // fabricate gate evidence nothing asked for (plan 28 §B3).
   for (const workType of ['research', 'analysis', 'document', 'manual', 'non-git-ops']) {
-    const { worker, journal, gates, artifacts, store } = await workerFixture({ gates: {} })
+    const { worker, journal, gates, artifacts, store, worktrees } = await workerFixture({ gates: {} })
     try {
-      const report = unwrap(await worker.runAttempt(admission({ workType })))
+      const needsWorktree = core.requiresWorktree(workType)
+      const baseAdmission = admission({ workType })
+      const runAdmission = needsWorktree
+        ? baseAdmission
+        : (() => {
+            const { baseSha: _omit, ...rest } = baseAdmission
+            return { ...rest, workspaceRoot: tempDir() }
+          })()
+      const report = unwrap(await worker.runAttempt(runAdmission))
       assert.equal(report.outcome, 'completed', `${workType}: the run completed`)
       assert.equal(gates.requests.length, 0, `${workType}: no workspace gate ran`)
       assert.equal(journal.includes('gates'), false, `${workType}: the gate port was never called`)
+      if (!needsWorktree) {
+        assert.deepEqual(worktrees.calls, [], `${workType}: no-worktree plan allocates no worktree`)
+      }
       const attempt = store.transaction(tx => execution.readAttempt(tx, report.attemptId))
       assert.equal(attempt.workType, workType, `${workType}: the claim recorded the plan`)
       // The report names the plan the attempt ran under, read from the durable row.
@@ -883,7 +894,7 @@ test('a non-Git plan never runs the workspace gates, and its report carries the 
       assert.ok(artifact !== undefined, `${workType}: the report exists`)
       const body = JSON.parse(new TextDecoder().decode(artifact.bytes))
       assert.equal(body.workType, workType)
-      assert.equal(body.plan.execution, 'isolated-session')
+      assert.equal(body.plan.execution, needsWorktree ? 'isolated-session' : 'no-worktree')
       assert.equal(body.plan.integration, contracts.FINISH_CRITERIA[workType].integrationStrategy)
     } finally {
       store.close()

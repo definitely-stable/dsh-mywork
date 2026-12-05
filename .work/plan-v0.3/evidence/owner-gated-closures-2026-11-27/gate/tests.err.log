@@ -1,0 +1,22 @@
+dsh-mywork: controller mounted service=myworkController version=0.2.0 contexts=control sqlite=3.53.4 sqliteWalResetSafe=true
+dsh-mywork: review path not composed (missing-seams): evidence, isolation
+dsh-mywork: reconciled H:\Repo\DSH-MyWork\.tmp\adapter-rows-order-dsh-home\dsh-mywork\state\controller.sqlite: 0 staged operation(s), 0 open claim(s), 0 stale lease(s)
+dsh-mywork: scheduler armed at 1000 but its startup tick failed: dsh-mywork: no taskgraph adapter is registered
+dsh-mywork: controller stopped service=myworkController version=0.2.0 uptimeMs=0
+dsh-mywork: scheduler disarmed (stopped) at 1000
+dsh-mywork: controller mounted service=myworkController version=0.2.0 contexts=control sqlite=3.53.4 sqliteWalResetSafe=true
+dsh-mywork: review path not composed (missing-seams): evidence, isolation
+dsh-mywork: reconciled H:\Repo\DSH-MyWork\.tmp\adapter-rows-order-dsh-home\dsh-mywork\state\controller.sqlite: 0 staged operation(s), 0 open claim(s), 0 stale lease(s)
+dsh-mywork: scheduler not armed (missing-seams): isolation
+dsh-mywork: controller stopped service=myworkController version=0.2.0 uptimeMs=0
+dsh-mywork: scheduler disarmed (stopped) at 1000
+dsh-mywork: controller mounted service=myworkController version=0.2.0 contexts=control sqlite=3.53.4 sqliteWalResetSafe=true
+dsh-mywork: review path composed
+dsh-mywork: reconciled H:\Repo\DSH-MyWork\.tmp\adapter-rows-order-dsh-home\dsh-mywork\state\controller.sqlite: 0 staged operation(s), 0 open claim(s), 0 stale lease(s)
+dsh-mywork: scheduler armed at 1000 but its startup tick failed: dsh-mywork: no taskgraph adapter is registered
+dsh-mywork: controller stopped service=myworkController version=0.2.0 uptimeMs=0
+dsh-mywork: scheduler disarmed (stopped) at 1000
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'later.txt', LF will be replaced by CRLF the next time Git touches it

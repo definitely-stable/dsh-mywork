@@ -666,6 +666,38 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
     }
   }
 
+  /** Resolve the single non-conflicting working directory for one run request. */
+  function resolveRunWorkspacePath(request: AttemptRunRequest, meta: OperationMeta): Result<string> {
+    const wtPath = typeof request.worktree?.path === 'string' && request.worktree.path.trim() !== ''
+      ? request.worktree.path
+      : undefined
+    const wsPath = typeof request.workspacePath === 'string' && request.workspacePath.trim() !== ''
+      ? request.workspacePath
+      : undefined
+    if (wtPath !== undefined && wsPath !== undefined && wtPath !== wsPath) {
+      return fail(
+        new MyWorkError(
+          'CONTRACT_MISMATCH',
+          `dsh-mywork: run "${request.runId}" carries conflicting worktree.path ("${wtPath}") and workspacePath ("${wsPath}")`,
+          { details: { runId: request.runId, worktreePath: wtPath, workspacePath: wsPath, reason: 'conflicting-run-paths' } },
+        ),
+        meta,
+      )
+    }
+    const target = wtPath ?? wsPath
+    if (target === undefined) {
+      return fail(
+        new MyWorkError(
+          'CONTRACT_MISMATCH',
+          `dsh-mywork: run "${request.runId}" needs worktree.path or workspacePath`,
+          { details: { runId: request.runId, reason: 'run-workspace-missing' } },
+        ),
+        meta,
+      )
+    }
+    return ok(target, meta)
+  }
+
   return Object.freeze({
     async run(
       request: AttemptRunRequest,
@@ -676,6 +708,9 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
       if (aborted(signal)) {
         return ok(cancelledOf({ runId: request.runId, attemptId: request.attemptId }), meta)
       }
+      const targetPath = resolveRunWorkspacePath(request, meta)
+      if (!targetPath.ok) return targetPath
+      const workspacePath = targetPath.value
       if (starting.has(request.runId)) {
         return fail(new MyWorkError('TASK_CONFLICT', `dsh-mywork: run "${request.runId}" is already starting`), meta)
       }
@@ -690,7 +725,7 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
           handle = await owner.start(
             {
               runId: request.runId,
-              workspacePath: request.worktree.path,
+              workspacePath,
               prompt: request.prompt,
               scope: request.scope,
             },
@@ -700,7 +735,7 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
                 await options.sessions?.register(session.sessionId, request.attemptId)
                 const checkpoint = structuredClone({
                   handle: { runId: request.runId, ...session },
-                  workspacePath: request.worktree.path, attemptId: request.attemptId, scope: request.scope,
+                  workspacePath, attemptId: request.attemptId, scope: request.scope,
                 })
                 known.set(request.runId, checkpoint)
                 options.checkpoints?.save(request.runId, checkpoint, meta)
@@ -715,7 +750,7 @@ export function createAttemptRunPort(options: AttemptRunPortOptions): AttemptRun
           }
           return ok(faultOf({ runId: request.runId, attemptId: request.attemptId, error, signal }), meta)
         }
-        const checkpoint = structuredClone({ handle, workspacePath: request.worktree.path, attemptId: request.attemptId, scope: request.scope })
+        const checkpoint = structuredClone({ handle, workspacePath, attemptId: request.attemptId, scope: request.scope })
         // Retain the started identity even when persistence or cancellation fails; it must never start twice.
         known.set(request.runId, checkpoint)
         try {

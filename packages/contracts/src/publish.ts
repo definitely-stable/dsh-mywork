@@ -412,9 +412,9 @@ export function isPublishContentHash(value: unknown): value is string {
  *   published document is readable on the card it is evidence for. A command
  *   bound above the reader bound would let a producer publish evidence the board
  *   can never show.
- * - **There is no HTTP publish route in this build** (transport is T17), so this
- *   is not an HTTP limit; the API envelope's 64 KiB (`API_BODY_MAX_BYTES`) applies
- *   only to the routes that exist today.
+ * - **The HTTP publish route** (`POST /api/mywork/v1/evidence/publish`, T17)
+ *   accepts an envelope sized for worst-case JSON escaping of this payload; the
+ *   API envelope's 64 KiB (`API_BODY_MAX_BYTES`) applies only to the other routes.
  *
  * The per-field bounds below are **UTF-16 code-unit** caps; the byte bound is the
  * composition envelope over them. The worst case of a schema-valid payload is

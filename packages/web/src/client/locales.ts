@@ -226,6 +226,10 @@ export interface Dictionary {
   readonly 'evidence.loading': string
   readonly 'evidence.refused': string
   readonly 'evidence.unavailable': string
+  readonly 'evidence.at': string
+  readonly 'deepLink.notFound': string
+  readonly 'deepLink.archived': string
+  readonly 'deepLink.absent': string
 }
 
 /** Refusal codes the panel words (see `KNOWN_REFUSALS`), plus the catch-all. */
@@ -566,6 +570,10 @@ const en: Words = {
   'evidence.loading': 'Loading…',
   'evidence.refused': 'The server refused this body.',
   'evidence.unavailable': 'Not retrievable',
+  'evidence.at': '{{t}}',
+  'deepLink.notFound': 'That task is not on this board snapshot. It may be archived or outside the visible zones.',
+  'deepLink.archived': 'That task is archived in the task graph, so it has no card on this board snapshot.',
+  'deepLink.absent': 'That task does not exist in the task graph. Check the link or the workspace.',
   'attemptState.created': 'created',
   'attemptState.leased': 'leased',
   'attemptState.starting': 'starting',
@@ -876,6 +884,10 @@ const ru: Words = {
   'evidence.loading': 'Загрузка…',
   'evidence.refused': 'Сервер отказал в этом теле.',
   'evidence.unavailable': 'Недоступно',
+  'evidence.at': '{{t}}',
+  'deepLink.notFound': 'Задача не найдена на этом снимке доски. Возможно, она в архиве или вне видимых зон.',
+  'deepLink.archived': 'Задача в архиве графа, поэтому на этом снимке доски для неё нет карточки.',
+  'deepLink.absent': 'Такой задачи нет в графе. Проверьте ссылку или рабочую область.',
   'attemptState.created': 'создана',
   'attemptState.leased': 'арендована',
   'attemptState.starting': 'запускается',

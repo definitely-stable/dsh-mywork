@@ -108,6 +108,17 @@ test('B-29: motion and contrast preferences are honoured by the stylesheet', () 
   assert.match(styles.BOARD_CSS, /@media \(forced-colors: active\)/)
 })
 
+test('T11: a 2000-card board contains off-screen cards without a new dependency', () => {
+  // The measured cold 2000-card commit was 1.3–1.5 s before containment and
+  // ~150 ms after it. The cards stay mounted for focus/drag; the browser skips
+  // layout and paint for the ones outside the scrollport.
+  assert.match(styles.BOARD_CSS, /\.mw-card \{[\s\S]*?content-visibility: auto;/)
+  assert.match(styles.BOARD_CSS, /\.mw-card \{[\s\S]*?contain-intrinsic-size: auto 120px;/)
+  const shipped = readFileSync(clientBundlePath, 'utf8')
+  assert.match(shipped, /content-visibility:\s*auto/, 'the shipped bundle carries the containment rule')
+  assert.match(shipped, /contain-intrinsic-size:\s*auto 120px/, 'the shipped bundle carries the intrinsic size')
+})
+
 test('B-29: ru and en dictionaries carry the same closed key set, none empty', () => {
   const { en, ru } = locales.DICTIONARIES
   assert.deepEqual(Object.keys(ru).sort(), Object.keys(en).sort())
@@ -245,6 +256,48 @@ test('feed: only a well-formed envelope is a snapshot', () => {
   assert.equal(feedModule.snapshotOf({ ok: true, value: { boardRevision: '1' } }), undefined)
   assert.ok(feedModule.snapshotOf({ ok: true, value: snapshotWith([]) }) !== undefined)
   assert.equal(feedModule.frameOf('{"cursor":"x"}'), undefined)
+  assert.equal(feedModule.deepLinkOf({ ok: false }), undefined)
+  assert.equal(feedModule.deepLinkOf({ ok: true, value: { taskId: 'T-1', state: 'present' } }).state, 'present')
+  assert.equal(feedModule.deepLinkOf({ ok: true, value: { taskId: 'T-1', state: 'archived' } }).state, 'archived')
+  assert.equal(feedModule.deepLinkOf({ ok: true, value: { taskId: 'T-1', state: 'made-up' } }), undefined)
+})
+
+test('feed: a deep-linked task outside the snapshot asks the read-only task route', async () => {
+  const base = scriptedEnvironment([
+    envelope(snapshotWith([['T-1', 'ready']])),
+    { status: 200, body: { ok: true, value: { taskId: 'ARCH-1', state: 'archived', source: 'graph' } } },
+  ])
+  const urls = []
+  const env = {
+    ...base,
+    fetch: async (url, init) => {
+      urls.push(url)
+      return base.fetch(url, init)
+    },
+  }
+  const feed = feedModule.createBoardFeed(env)
+  feed.watchTask('ARCH-1')
+  feed.start()
+  await flush()
+  assert.equal(base.fetches, 2, 'the snapshot and one availability read')
+  assert.match(urls[1], /^api\/mywork\/v1\/board\/task\?taskId=ARCH-1$/)
+  assert.deepEqual(feed.getState().deepLink, { taskId: 'ARCH-1', state: 'archived', source: 'graph' })
+  feed.stop()
+})
+
+test('feed: a task already on the snapshot is present without a second request', async () => {
+  const base = scriptedEnvironment([envelope(snapshotWith([['T-1', 'ready']]))])
+  const env = { ...base, fetch: async (url, init) => base.fetch(url, init) }
+  const feed = feedModule.createBoardFeed(env)
+  feed.watchTask('T-1')
+  feed.start()
+  await flush()
+  assert.equal(base.fetches, 1, 'the snapshot already answers the deep link')
+  assert.deepEqual(feed.getState().deepLink, { taskId: 'T-1', state: 'present' })
+  feed.watchTask(null)
+  await feed.refresh()
+  assert.equal(feed.getState().deepLink, undefined, 'clearing the watched task clears the deep-link state')
+  feed.stop()
 })
 
 // ------------------------------------------------------- the page (B-31/B-33)

@@ -40,6 +40,7 @@ import {
   type AgentRuntimePort,
   type ArtifactPublishPort,
   type AttemptGatePort,
+  type AttemptId,
   type AttemptRunPort,
   type AttemptState,
   type ClockPort,
@@ -60,6 +61,8 @@ import {
   type TaskStopAndCancelRequest,
   type TaskStopAndCancelResult,
   type WorkAcceptancePort,
+  type WorkAcceptanceState,
+  type WorkType,
   type WorkspaceId,
   type WorktreePort,
 } from '@dsh-mywork/contracts'
@@ -72,11 +75,15 @@ import {
 } from '@dsh-mywork/gate-runner'
 import {
   EVIDENCE_MIGRATIONS,
+  createArtifactImportMigration,
   createArtifactRetentionMigration,
   createArtifactStore,
   createAuditLog,
+  createAuditRetentionMigration,
   getArtifact,
   readAttemptActivity,
+  ARTIFACT_IMPORT_SCHEMA_NAME,
+  AUDIT_RETENTION_MIGRATION_NAME,
   type ArtifactStore,
   type AuditLog,
 } from '@dsh-mywork/evidence'
@@ -265,6 +272,11 @@ import {
 import { MODEL_REQUEST_CALL_ALLOCATION_KEY, MODEL_REQUEST_CALL_SCHEMA_NAME, createModelRequestCallMigration } from './model-request-call.ts'
 import { createSchedulerBudgetSource } from './scheduler-budget.ts'
 import {
+  LEGAL_HOLD_ALLOCATION_KEY,
+  LEGAL_HOLD_SCHEMA_NAME,
+  createLegalHoldMigration,
+} from './legal-hold-schema.ts'
+import {
   REVIEW_RUN_ALLOCATION_KEY,
   REVIEW_RUN_ESCALATION_ALLOCATION_KEY,
   REVIEW_RUN_ESCALATION_SCHEMA_NAME,
@@ -308,7 +320,7 @@ import {
   INTEGRATION_WORK_TYPES_SCHEMA_NAME,
   createIntegrationWorkTypesMigration,
 } from './integration-strategies-schema.ts'
-import { createArtifactPublication, createEvidencePublisher, type EvidencePublisher } from './publish.ts'
+import { createArtifactPublication, createEvidencePublisher, readPublishedEvidenceForTasks, type EvidencePublisher } from './publish.ts'
 import { createWorkAcceptance } from './work-acceptance.ts'
 import {
   WORK_ACCEPTANCE_GATE_ALLOCATION_KEY,
@@ -596,6 +608,26 @@ const ALLOCATED_MIGRATIONS: readonly {
     journalName: INTEGRATION_WORK_TYPES_SCHEMA_NAME,
     create: (version: number) => createIntegrationWorkTypesMigration(version),
   }),
+  // D-31-1 = B: provenance of an evidence bundle imported as derived copies.
+  // Appended at the tail after every schema the previous build numbered.
+  Object.freeze({
+    key: 'artifact-import',
+    journalName: ARTIFACT_IMPORT_SCHEMA_NAME,
+    create: (version: number) => createArtifactImportMigration(version),
+  }),
+  // D-31-2: the audit tombstone path first, then the legal-hold table that
+  // strengthens both delete guards (artifact and audit) with the explicit holds.
+  // All are appended after every schema the previous build numbered.
+  Object.freeze({
+    key: AUDIT_RETENTION_MIGRATION_NAME,
+    journalName: AUDIT_RETENTION_MIGRATION_NAME,
+    create: (version: number) => createAuditRetentionMigration(version),
+  }),
+  Object.freeze({
+    key: LEGAL_HOLD_ALLOCATION_KEY,
+    journalName: LEGAL_HOLD_SCHEMA_NAME,
+    create: (version: number) => createLegalHoldMigration(version),
+  }),
 ])
 
 /**
@@ -631,6 +663,16 @@ export function myworkDatabaseMigrations(allocator: MigrationAllocator): readonl
     ALLOCATED_MIGRATIONS.map(request => request.create(allocator.allocate({ key: request.key }))),
   ])
 }
+
+/** Journal names of every allocated schema migration compiled into this controller build. */
+export const KNOWN_ALLOCATED_MIGRATION_NAMES: ReadonlySet<string> = new Set(
+  ALLOCATED_MIGRATIONS.map(request => request.journalName),
+)
+
+/** Journal name → allocator-book key, for verifying that a journal row kept its allocated version. */
+export const ALLOCATED_MIGRATION_JOURNAL_KEYS: ReadonlyMap<string, string> = new Map(
+  ALLOCATED_MIGRATIONS.map(request => [request.journalName, request.key]),
+)
 
 /** Names of the subsystems the application brings up, in dependency order. */
 export type MyWorkSubsystemName = 'evidence' | 'lease' | 'planner' | 'execution' | 'scheduler'
@@ -887,6 +929,15 @@ export interface MyWorkApplicationOptions {
    * deferred (never failed), because a delivery needs a Host to admit it.
    */
   readonly agentRuntime?: () => AgentRuntimePort | undefined
+  /**
+   * Whether stored verification-name enforcement runs inside
+   * `createEvidenceFinishCriteria` (`T09` criteria verification checks).
+   *
+   * Default `true` (D-31-5): a task whose work type names verification must
+   * prove it, or `done` is refused. `false` is the explicit historical opt-out
+   * for a deployment that has not yet produced the structured evidence.
+   */
+  readonly enforceVerification?: boolean
 }
 
 /** What the autonomous reviewer needs from the deployment. */
@@ -1288,6 +1339,18 @@ export interface MyWorkApplication {
     meta: OperationMeta,
   ) => Promise<Result<PublishedEvidence>>
   /**
+   * Re-open a fresh `work-acceptance` question once the newest prior acceptance
+   * decision has expired (`T09` expiry re-request).
+   */
+  readonly rerequestWorkAcceptance: (
+    command: {
+      readonly taskId: TaskId
+      readonly attemptId: AttemptId
+      readonly workType: WorkType
+    },
+    meta: OperationMeta,
+  ) => Promise<Result<WorkAcceptanceState>>
+  /**
    * Step 7: the production review path — a settled attempt becomes a queued
    * review, and a ruling becomes an approval or a rejection.
    */
@@ -1657,6 +1720,9 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
     bindings: () => instanceBindings,
     liveness: () => options.agentLiveness,
     epoch: () => runtime?.lifecycle.holdsLease() === true ? runtime.info().epoch : undefined,
+    publications: () => controller === undefined ? undefined : {
+      publicationsForTasks: taskIds => readPublishedEvidenceForTasks(controller, taskIds),
+    },
   })
   let declarations: TeamDeclarationWriter | undefined
   let configLayers: ConfigLayerWriter | undefined
@@ -2922,6 +2988,12 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
       command: PublishEvidenceCommand,
       meta: OperationMeta,
     ): Promise<Result<PublishedEvidence>> => evidencePublisher.publishEvidence(command, EVIDENCE_PUBLISH_ACTOR, meta),
+    rerequestWorkAcceptance: async (
+      command: { readonly taskId: TaskId; readonly attemptId: AttemptId; readonly workType: WorkType },
+      meta: OperationMeta,
+    ): Promise<Result<WorkAcceptanceState>> => workAcceptance.rerequest !== undefined
+      ? workAcceptance.rerequest(command.taskId, command.attemptId, command.workType, meta)
+      : fail(new MyWorkError('CAPABILITY_UNSUPPORTED', 'dsh-mywork: work acceptance port does not support re-request'), meta),
     reviewPath: Object.freeze({
       get composed() {
         return reviewLaunch !== undefined && reviewPathMissingSeams.length === 0
@@ -3193,6 +3265,18 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                     },
                     // §30: a rejection reopens the task only within its declared review loops.
                     budget: workspaceId => teamState?.workspaces().find(workspace => workspace.workspaceId === workspaceId)?.budget,
+                    workspaceRoot: async workspaceId => {
+                      const source = options.schedulerStateSources?.workspaces
+                      if (source !== undefined) {
+                        try {
+                          const fromSource = (await source.read())?.find(workspace => workspace.workspaceId === workspaceId)?.root
+                          if (fromSource !== undefined) return fromSource
+                        } catch {
+                          // Fall back to teamState below when declared source throws.
+                        }
+                      }
+                      return teamState?.workspaces().find(workspace => workspace.workspaceId === workspaceId)?.root
+                    },
                     ...(options.gateHeadReader === undefined ? {} : { readHead: options.gateHeadReader }),
                     controllerEpoch: () => (runtime?.lifecycle.isWriter() === true ? runtime.info().epoch : undefined),
                     leaseMs: options.attemptLeaseMs ?? DEFAULT_ATTEMPT_LEASE_MS,
@@ -3235,6 +3319,10 @@ export function createMyWorkApplication(options: MyWorkApplicationOptions = {}):
                         currentEpoch: integrationGateEpoch,
                       }),
                       clock,
+                      // D-31-5: verification-name enforcement is global and on by
+                      // default; a deployment that needs the historical two-field
+                      // path opts out explicitly with `enforceVerification: false`.
+                      enforceVerification: options.enforceVerification !== false,
                     }),
                     // Full T09 (plan 28 §D1/D2): the non-Git completion path's two
                     // ports, composed unconditionally and asserted where they are

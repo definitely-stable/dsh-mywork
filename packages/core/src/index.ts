@@ -222,6 +222,7 @@ export {
   type AttemptTransitionCommand,
 } from './attempt.ts'
 export {
+  NON_DIFF_REVIEW_HEAD_PREFIX,
   REVIEW_STATES_REQUIRING_FINDINGS,
   REVIEW_TRANSITIONS,
   allowedReviewTransitions,
@@ -229,6 +230,7 @@ export {
   assertReviewerIndependence,
   assertReviewerReadOnly,
   canTransitionReview,
+  isNonDiffReviewedArtifact,
   isReviewApprovalCurrent,
   isReviewTerminal,
   transitionReview,
@@ -548,6 +550,7 @@ export {
   evaluateFinishCriteria,
   missingFinishAcceptance,
   missingFinishEvidence,
+  missingFinishVerifications,
 } from './finish-criteria.ts'
 
 /** Work-type plans, the runnable executions, and their pure resolvers (ADR028, full T09). */
@@ -558,6 +561,7 @@ export {
   deliverableKindFor,
   isRunnableWorkType,
   isRunnableWorkTypeExecution,
+  requiresWorktree,
   runnableWorkTypeRefusal,
   workTypePlanMismatch,
   workTypePlanRefusal,

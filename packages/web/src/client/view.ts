@@ -487,7 +487,7 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
         h(Lanes, { groups, view, actions, t, now: state.now, context }),
         selected === undefined ? null : h(Inspector, {
           card: selected, laneCards: groups.find(group => group.lane === laneOfState(selected.exactState))?.cards ?? [], t, context,
-          attention, attentionState, snapshot, sessions, evidenceBodies,
+          attention, attentionState, snapshot, sessions, evidenceBodies, now: state.now,
           onClose: () => actions.toggleCard(selected.taskId),
         })))
       if (sheet !== undefined && sheetCard !== undefined) {
@@ -499,6 +499,35 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
           key: 'attention-sheet', card: attentionSheetCard, sheet: attentionSheet, attention, t,
         }))
       }
+    }
+    // T10/D-31-4: a deep link to a card absent from the snapshot is not an error.
+    // The graph's own answer distinguishes an archived task from an absent one;
+    // when no graph can answer, the honest statement is "not on this snapshot",
+    // with the focus lane untouched. This sits outside the `empty` branch so an
+    // empty board does not silently ignore the URL, and it uses all zones rather
+    // than only the visible cards.
+    if (view.expandedCardId !== null && !allCards.some(card => card.taskId === view.expandedCardId)) {
+      const deepLink = state.deepLink?.taskId === view.expandedCardId ? state.deepLink : undefined
+      const deepLinkState = deepLink?.state ?? 'unknown'
+      const notice = deepLinkState === 'archived'
+        ? t('deepLink.archived')
+        : deepLinkState === 'absent'
+          ? t('deepLink.absent')
+          : t('deepLink.notFound')
+      children.push(h('div', {
+        key: 'deeplink-missing',
+        className: 'mw-banner',
+        role: 'status',
+        'data-mw-deeplink-missing': view.expandedCardId,
+        'data-mw-deeplink-state': deepLinkState,
+      },
+      h('span', { className: 'mw-banner-mark', 'aria-hidden': 'true' }, glyph('alert', 14)),
+      h('span', null, notice),
+      h('button', {
+        type: 'button',
+        className: 'mw-button',
+        onClick: () => actions.toggleCard(view.expandedCardId as string),
+      }, t('notice.dismiss'))))
     }
   }
 
@@ -1038,9 +1067,10 @@ function Inspector(props: {
   readonly snapshot: BoardSnapshot
   readonly sessions: SessionNavigation
   readonly evidenceBodies: EvidenceBodies
+  readonly now: number
   readonly onClose: () => void
 }): ReactElement {
-  const { card, t, context, onClose, attention, attentionState, snapshot, sessions, evidenceBodies } = props
+  const { card, t, context, onClose, attention, attentionState, snapshot, sessions, evidenceBodies, now } = props
   const seat = useRef<HTMLDivElement | null>(null)
   const dialog = useRef<HTMLDialogElement | null>(null)
   const [overlay, setOverlay] = useState(false)
@@ -1167,7 +1197,7 @@ function Inspector(props: {
       attentionBody,
       card.moveReason === undefined ? null : h('p', { className: 'mw-inspector-reason' }, h('strong', null, t('card.reason')), card.moveReason),
       h(CardDetails, { card, id: `${id}-facts`, t }),
-      h(EvidenceList, { key: 'evidence', card, evidenceBodies, t }),
+      h(EvidenceList, { key: 'evidence', card, evidenceBodies, t, now }),
       card.exactState === 'needs-attention' && (inbox !== undefined || capability?.decisionId !== undefined)
         ? h(DecisionInbox, { key: 'inbox', inbox, attention, t })
         : null),
@@ -1332,8 +1362,9 @@ function EvidenceList(props: {
   readonly card: BoardCard
   readonly evidenceBodies: EvidenceBodies
   readonly t: Translate
+  readonly now: number
 }): ReactElement | null {
-  const { card, evidenceBodies, t } = props
+  const { card, evidenceBodies, t, now } = props
   const evidence: readonly EvidenceSummary[] | undefined = card.evidence
   if (evidence === undefined || evidence.length === 0) return null
   const workspaceId = card.workspaceId
@@ -1355,6 +1386,11 @@ function EvidenceList(props: {
         // raw package role beside it (review fix N4).
         h('span', { className: 'mw-evidence-class', 'data-mw-evidence-class': item.kind }, t(`evidence.kind.${item.kind}` as WordKey)),
         h('span', { className: 'mw-evidence-label' }, item.label),
+        h('time', {
+          className: 'mw-evidence-at',
+          dateTime: new Date(item.at).toISOString(),
+          'data-mw-evidence-at': String(item.at),
+        }, t('evidence.at', { t: relativeAge(item.at, now, t) })),
         loadable
           ? h('button', {
             type: 'button',

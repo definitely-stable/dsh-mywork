@@ -70,6 +70,7 @@ import {
   PUBLICATION_KINDS,
   PUBLISH_ACTOR_ID_MAX_LENGTH,
   PUBLISH_EVIDENCE_BODY_MAX_BYTES,
+  evidenceDisplayKindOf,
   isDeliverableKind,
   isPublicationKind,
   isPublishEvidenceKind,
@@ -83,6 +84,7 @@ import {
   type ControllerEpoch,
   type DecisionActor,
   type DeliverablePublishRequest,
+  type EvidenceSummary,
   type MyWorkErrorShape,
   type OperationId,
   type OperationMeta,
@@ -1232,5 +1234,51 @@ export function createArtifactPublication(deps: ArtifactPublicationDeps): Artifa
         }, meta)
       }
     },
+  })
+}
+
+/**
+ * Batch-read published evidence summaries per task from `artifact_publish` (T10).
+ * One SQL query (`task_id IN (...)`); safely returns empty if the store is closed
+ * or the publication table has not yet been initialized.
+ * @param store - the open controller store.
+ * @param taskIds - bounded task identifiers to read.
+ */
+export function readPublishedEvidenceForTasks(
+  store: MyWorkStore | undefined,
+  taskIds: readonly TaskId[],
+): ReadonlyMap<TaskId, readonly EvidenceSummary[]> {
+  if (store === undefined || taskIds.length === 0) return new Map()
+  return store.read(reader => {
+    const hasTable = reader.get(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+      ARTIFACT_PUBLISH_TABLE,
+    )
+    if (hasTable === undefined) return new Map()
+    const placeholders = taskIds.map(() => '?').join(', ')
+    const rows = reader.all(
+      `SELECT task_id, artifact_id, kind, published_at
+       FROM ${ARTIFACT_PUBLISH_TABLE}
+       WHERE task_id IN (${placeholders})
+       ORDER BY published_at DESC, artifact_id DESC`,
+      ...taskIds,
+    )
+    const grouped = new Map<TaskId, EvidenceSummary[]>()
+    for (const row of rows) {
+      const taskId = String(row['task_id'])
+      const kindLabel = String(row['kind'])
+      const list = grouped.get(taskId) ?? []
+      list.push(Object.freeze({
+        artifactId: String(row['artifact_id']),
+        kind: evidenceDisplayKindOf(kindLabel),
+        label: kindLabel,
+        at: Number(row['published_at']),
+        available: true,
+      }))
+      grouped.set(taskId, list)
+    }
+    const frozen = new Map<TaskId, readonly EvidenceSummary[]>()
+    for (const [taskId, items] of grouped) frozen.set(taskId, Object.freeze(items))
+    return frozen
   })
 }

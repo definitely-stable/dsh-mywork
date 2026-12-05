@@ -57,7 +57,7 @@
 import {
   HUMAN_GATES,
   MYWORK_ERROR_CODES,
-  NEEDS_ATTENTION_REASONS,
+  NEEDS_ATTENTION_REASONS, resolveWorkTypePlan,
   type ArtifactRef,
   type AttemptId,
   type AttemptRecord,
@@ -79,12 +79,12 @@ import {
   type Task,
   type TaskGraphPort,
   type TaskId,
-  type TaskState,
+  type TaskState, type WorkType,
   type WorkspaceId,
 } from '@dsh-mywork/contracts'
-import { MyWorkError, fail, isCounter, ok, transitionTask } from '@dsh-mywork/core'
+import { MyWorkError, fail, isCounter, ok, requiresWorktree, transitionTask } from '@dsh-mywork/core'
 import {
-  readAttempt, type ApproveReviewCommand,
+  readAttempt, type ApproveReviewCommand, type RejectReviewCommand,
   type ReviewActor,
   type ReviewApprovalOutcome,
   type ReviewEscalationOutcome,
@@ -230,6 +230,8 @@ export interface ReviewEvidenceRequest {
    * deployment's statement, made by the seam or refused by it, never invented here.
    */
   readonly artifactRefs: readonly ArtifactRef[]
+  /** Durable work type of the attempt, when resolved (used to select Git vs non-diff review assembly). */
+  readonly workType?: WorkType
 }
 
 /**
@@ -600,6 +602,16 @@ export function createReviewLaunch(deps: ReviewLaunchDeps): ReviewLaunch {
     return resolved !== undefined && typeof resolved.reviewOf === 'function' ? resolved : undefined
   }
 
+  /** Read the durable work type recorded on an attempt row, when the store is open. */
+  function attemptWorkTypeOf(attemptId: AttemptId): WorkType | undefined {
+    try {
+      const opened = store()
+      return opened?.transaction(tx => readAttempt(tx, attemptId)?.workType)
+    } catch {
+      return undefined
+    }
+  }
+
   return {
     async afterSettle(request: ReviewSettleRequest): Promise<Result<ReviewLaunchRecord>> {
       const at = clock.now()
@@ -716,8 +728,16 @@ export function createReviewLaunch(deps: ReviewLaunchDeps): ReviewLaunch {
       }
 
       let assembled: Result<ReviewEvidenceInput>
+      const workType = attemptWorkTypeOf(attemptId)
       try {
-        assembled = await seam.assemble({ taskId, attemptId, workspaceId, meta, artifactRefs: refs })
+        assembled = await seam.assemble({
+          taskId,
+          attemptId,
+          workspaceId,
+          meta,
+          artifactRefs: refs,
+          ...(workType === undefined ? {} : { workType }),
+        })
       } catch (error) {
         return refuse(
           base,
@@ -1006,7 +1026,8 @@ export function createReviewLaunch(deps: ReviewLaunchDeps): ReviewLaunch {
       // deployment cannot execute in full must leave the review, the task, and the
       // claim exactly as it found them, or a refusal would be a half-applied step
       // wearing a code (the same rule `AttemptLaunch.precheck` follows for a lease).
-      const answer = readRuleInputs(request)
+      const attemptPlan = resolveWorkTypePlan(attemptWorkTypeOf(claim.attemptId))
+      const answer = readRuleInputs(request, { allowNonDiffApprove: attemptPlan.integration !== 'git-merge', allowNoWorktreeReject: !requiresWorktree(attemptPlan) })
       if (!answer.ok) return refuse(base, 'refused', answer.code, answer.reason, meta, answer.details)
       const inputs = answer.inputs
 
@@ -1101,7 +1122,7 @@ export function createReviewLaunch(deps: ReviewLaunchDeps): ReviewLaunch {
             reviewId,
             expectedRevision: revision,
             actor: request.actor,
-            worktree: inputs.worktree,
+            ...(inputs.worktree === undefined ? {} : { worktree: inputs.worktree }),
             meta,
           })
         } catch (error) {
@@ -1148,7 +1169,7 @@ export function createReviewLaunch(deps: ReviewLaunchDeps): ReviewLaunch {
             expectedRevision: revision,
             actor: request.actor,
             findings: inputs.findings,
-            worktree: inputs.worktree,
+            ...(inputs.worktree === undefined ? {} : { worktree: inputs.worktree }),
             controllerEpoch: inputs.controllerEpoch,
             leaseMs: inputs.leaseMs,
             ...(inputs.attentionReason === undefined ? {} : { attentionReason: inputs.attentionReason }),
@@ -1274,11 +1295,11 @@ const REVIEW_LINE_AFTER_APPROVAL: readonly TaskState[] = Object.freeze(['approve
  * member instead of re-checking the request.
  */
 type RuleInputs =
-  | { readonly verdict: 'approve'; readonly worktree: ApproveReviewCommand['worktree'] }
+  | { readonly verdict: 'approve'; readonly worktree: ApproveReviewCommand['worktree'] | undefined }
   | {
       readonly verdict: 'reject'
       readonly findings: ReviewFindings
-      readonly worktree: ApproveReviewCommand['worktree']
+      readonly worktree: RejectReviewCommand['worktree'] | undefined
       readonly controllerEpoch: ControllerEpoch
       readonly leaseMs: number
       readonly attentionReason?: NeedsAttentionReason
@@ -1315,12 +1336,18 @@ type RuleInputAnswer =
  * @param request - the deployment's verdict.
  * @returns the inputs, or the refusal the request earns.
  */
-function readRuleInputs(request: ReviewRuleRequest): RuleInputAnswer {
+function readRuleInputs(
+  request: ReviewRuleRequest,
+  policy: { readonly allowNonDiffApprove?: boolean; readonly allowNoWorktreeReject?: boolean } = {},
+): RuleInputAnswer {
   const reviewId = request.reviewId
   const verdict = request.verdict
 
   if (verdict === 'approve') {
     if (!isWorktree(request.worktree)) {
+      if (policy.allowNonDiffApprove === true) {
+        return { ok: true, inputs: { verdict: 'approve', worktree: undefined } }
+      }
       return {
         ok: false,
         code: 'CONTRACT_MISMATCH',
@@ -1344,10 +1371,10 @@ function readRuleInputs(request: ReviewRuleRequest): RuleInputAnswer {
         details: { reviewId },
       }
     }
-    const worktree = request.worktree
+    const worktree = isWorktree(request.worktree) ? request.worktree : undefined
     const controllerEpoch = isCounter(request.controllerEpoch) ? request.controllerEpoch : undefined
     const leaseMs = isCounter(request.leaseMs) ? request.leaseMs : undefined
-    if (!isWorktree(worktree) || controllerEpoch === undefined || leaseMs === undefined) {
+    if ((policy.allowNoWorktreeReject !== true && worktree === undefined) || controllerEpoch === undefined || leaseMs === undefined) {
       return {
         ok: false,
         code: 'CONTRACT_MISMATCH',
@@ -1356,7 +1383,7 @@ function readRuleInputs(request: ReviewRuleRequest): RuleInputAnswer {
           + 'reuses, the controller epoch it belongs to, and its lease window — none of them is guessed here (§17)',
         details: {
           reviewId,
-          worktree: isWorktree(worktree) ? worktree.worktreeId : null,
+          worktree: worktree !== undefined ? worktree.worktreeId : null,
           controllerEpoch: controllerEpoch ?? null,
           leaseMs: leaseMs ?? null,
         },
@@ -1440,7 +1467,7 @@ function isFindings(value: unknown): value is ReviewFindings {
 }
 
 /** Whether a value carries the fields of the queue's own `ReviewWorktree` (E-04, §17). */
-function isWorktree(value: unknown): value is ApproveReviewCommand['worktree'] {
+function isWorktree(value: unknown): value is RejectReviewCommand['worktree'] {
   const candidate = value as { readonly worktreeId?: unknown; readonly cwd?: unknown; readonly baseSha?: unknown } | null | undefined
   return (
     candidate !== null

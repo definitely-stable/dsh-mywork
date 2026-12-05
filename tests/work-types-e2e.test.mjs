@@ -63,12 +63,11 @@
  * ## What this suite does not prove
  *
  * No live session/model is composed anywhere (`attemptRuntime` stays off); the
- * run is the committing fake, the gates are real short-lived Node processes. The
- * fake session commits for every type deliberately: all six run the one
- * `isolated-session` execution plan this deployment declares (plan 28 §2), and
- * what differs between types is the **integration**, not the attempt runtime. The
- * real `bd` CLI, the HTTP surface, the GUI and live-profile cutover are outside
- * this file, exactly as plan 24/28 state.
+ * run is the fake session, the gates are real short-lived Node processes. Five
+ * types run `isolated-session` with fake-session commits, while `non-git-ops`
+ * runs `no-worktree` without Git or worktree allocation. The real `bd` CLI, the
+ * HTTP surface, the GUI and live-profile cutover are outside this file, exactly
+ * as plan 24/28 state.
  */
 
 import assert from 'node:assert/strict'
@@ -92,9 +91,10 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 /** The built controller: the production composition root under test. */
 const controller = await import(pathToFileURL(join(repoRoot, 'packages/controller/lib/index.js')).href)
 
-/** The domain: `contracts` for the closed vocabularies, `core` for the error/operation shapes. */
+/** The domain & execution helpers: `contracts`, `core`, and `execution`. */
 const contracts = await import(pathToFileURL(join(repoRoot, 'packages/contracts/lib/index.js')).href)
 const core = await import(pathToFileURL(join(repoRoot, 'packages/core/lib/index.js')).href)
+const execution = await import(pathToFileURL(join(repoRoot, 'packages/execution/lib/index.js')).href)
 
 /** The adapter registry and its deterministic fakes. */
 const adapterSdk = await import(pathToFileURL(join(repoRoot, 'packages/adapter-sdk/lib/index.js')).href)
@@ -671,7 +671,9 @@ function runFixture(git) {
     calls,
     port: {
       async run(request, meta) {
-        const entry = { attemptId: request.attemptId, runId: request.runId, cwd: request.worktree.path }
+        const cwd = request.worktree?.path ?? request.workspacePath
+        assert.equal(typeof cwd, 'string', `run "${request.runId}" received neither worktree nor workspacePath`)
+        const entry = { attemptId: request.attemptId, runId: request.runId, cwd }
         calls.push(entry)
         if (sessions.has(request.runId)) {
           return core.fail(
@@ -683,12 +685,14 @@ function runFixture(git) {
         }
         const sessionId = `session-${request.attemptId}`
         sessions.set(request.runId, sessionId)
-        const committed = await git.port.commit(
-          { cwd: request.worktree.path, message: 'work-types-e2e: the fake session commits its work' },
-          meta,
-        )
-        if (!committed.ok) return core.fail(committed.error, meta)
-        entry.commitSha = committed.value
+        if (request.worktree !== undefined) {
+          const committed = await git.port.commit(
+            { cwd: request.worktree.path, message: 'work-types-e2e: the fake session commits its work' },
+            meta,
+          )
+          if (!committed.ok) return core.fail(committed.error, meta)
+          entry.commitSha = committed.value
+        }
         return core.ok(
           Object.freeze({
             runId: request.runId,
@@ -753,8 +757,9 @@ function policyOf() {
   return Object.freeze({
     workspaceId: WORKSPACE_ID,
     gates: Object.freeze([
-      nodeGate('unit', "process.stdout.write('unit ok\\n')"),
-      nodeGate('lint', "process.stdout.write('lint ok\\n')"),
+      nodeGate('build', "process.stdout.write('build ok\\n')"),
+      nodeGate('test', "process.stdout.write('test ok\\n')"),
+      nodeGate('boundary', "process.stdout.write('boundary ok\\n')"),
     ]),
   })
 }
@@ -923,6 +928,45 @@ function fixture(workType, taskOverrides = {}) {
             request.meta,
           )
         }
+        const attemptScope = { taskId: request.taskId, attemptId: request.attemptId, workspaceId: request.workspaceId }
+        const checkpoint = artifacts.put({
+          artifactId: `checkpoint-${request.attemptId}`,
+          kind: 'checkpoint',
+          workspaceId: request.workspaceId,
+          correlationId: 'work-types-e2e-review',
+          contentType: 'application/json',
+          bytes: new TextEncoder().encode(JSON.stringify({ attemptId: request.attemptId, note: 'the reviewer checkpoint' })),
+          ...attemptScope,
+        }).ref
+        const [attemptRow] = rawRows(
+          app,
+          'SELECT work_type FROM attempt WHERE attempt_id = ?',
+          request.attemptId,
+        )
+        if (!core.requiresWorktree(attemptRow?.work_type)) {
+          const [binding] = rawRows(
+            app,
+            'SELECT path FROM attempt_worktree WHERE attempt_id = ?',
+            request.attemptId,
+          )
+          assert.equal(binding, undefined, `no-worktree attempt "${request.attemptId}" must hold no attempt_worktree row`)
+          const reviewed = execution.nonDiffReviewedArtifact({
+            attemptId: request.attemptId,
+            workerReport: report.ref,
+            contextSnapshot: snapshot.ref,
+            checkpoint,
+          })
+          return core.ok(
+            Object.freeze({
+              reviewed,
+              gates: Object.freeze(gates.map(row => row.ref)),
+              workerReport: report.ref,
+              contextSnapshot: snapshot.ref,
+              checkpoint,
+            }),
+            request.meta,
+          )
+        }
         // The checkout is read from the **durable binding**, not from the fixture's
         // in-memory registry: that is the row the composition wrote when the attempt
         // was claimed, and it is what a deployment with a restarted registry reads.
@@ -937,7 +981,6 @@ function fixture(workType, taskOverrides = {}) {
           : binding.head_sha ?? pieces.git.heads.get(binding.path) ?? BASE_SHA
         assert.equal(typeof headSha, 'string', 'the reviewed head must be a string')
         const diffHash = unwrap(await pieces.git.port.diffHash(binding.path, binding.base_sha, headSha, request.meta))
-        const attemptScope = { taskId: request.taskId, attemptId: request.attemptId, workspaceId: request.workspaceId }
         const diff = artifacts.put({
           artifactId: `diff-${request.attemptId}`,
           kind: 'diff',
@@ -945,15 +988,6 @@ function fixture(workType, taskOverrides = {}) {
           correlationId: 'work-types-e2e-review',
           contentType: 'text/x-diff',
           bytes: new TextEncoder().encode('--- a/work.txt\n+++ b/work.txt\n'),
-          ...attemptScope,
-        }).ref
-        const checkpoint = artifacts.put({
-          artifactId: `checkpoint-${request.attemptId}`,
-          kind: 'checkpoint',
-          workspaceId: request.workspaceId,
-          correlationId: 'work-types-e2e-review',
-          contentType: 'application/json',
-          bytes: new TextEncoder().encode(JSON.stringify({ attemptId: request.attemptId, note: 'the reviewer checkpoint' })),
           ...attemptScope,
         }).ref
         return core.ok(
@@ -1060,17 +1094,22 @@ function worktreeOf(pieces, attemptId) {
 async function approveReview(app, pieces) {
   const [claim] = reviewRows(app)
   assert.notEqual(claim, undefined, 'the review path queued a review for the attempt')
-  const registration = worktreeOf(pieces, claim.attempt_id)
+  const [attemptRow] = rawRows(app, 'SELECT work_type FROM attempt WHERE attempt_id = ?', claim.attempt_id)
+  const registration = core.requiresWorktree(attemptRow?.work_type) ? worktreeOf(pieces, claim.attempt_id) : undefined
   const ruled = unwrap(await app.reviewPath.rule({
     reviewId: claim.review_id,
     expectedRevision: claim.revision,
     verdict: 'approve',
     actor: REVIEWER,
-    worktree: Object.freeze({
-      worktreeId: `wt-${claim.attempt_id}`,
-      cwd: registration.path,
-      baseSha: registration.baseSha,
-    }),
+    ...(registration === undefined
+      ? {}
+      : {
+          worktree: Object.freeze({
+            worktreeId: `wt-${claim.attempt_id}`,
+            cwd: registration.path,
+            baseSha: registration.baseSha,
+          }),
+        }),
     reason: 'the deployment approves the artifact it re-read from the checkout',
     meta: metaOf(`review-rule:${claim.review_id}`),
   }))
@@ -1383,6 +1422,53 @@ async function runAcceptanceScenario(name, workType) {
   const answeredDocument = JSON.parse(decisionRows(app, 'work-acceptance')[0].document)
   assert.deepEqual(answeredDocument.answeredBy, OWNER, 'and the durable decision document carries the same actor')
 
+  // ---- D-31-5: the verification names the work type declares are proven by
+  // real stored evidence, not by a flag. The worker report alone has no
+  // citation, and a non-Git operation has no gate, so the operator evidence the
+  // work type names is written here before the completion gate reads it.
+  if (workType === 'research') {
+    app.evidence.artifacts.put({
+      artifactId: `web-citation-${claim.attempt_id}`,
+      kind: 'web-citation',
+      workspaceId: WORKSPACE_ID,
+      correlationId: 'work-types-e2e-research',
+      contentType: 'application/json',
+      bytes: contracts.serializePublishEvidenceBody({
+        schema: contracts.WEB_CITATION_SCHEMA,
+        taskId: TASK_ID,
+        attemptId: claim.attempt_id,
+        operationId: `citation-${claim.attempt_id}`,
+        actor: OWNER,
+        url: 'https://example.org/source',
+        content: 'The cited source supports the report claim.',
+        at: pieces.clock.now(),
+      }),
+      taskId: TASK_ID,
+      attemptId: claim.attempt_id,
+    })
+  }
+  if (workType === 'non-git-ops') {
+    app.evidence.artifacts.put({
+      artifactId: `command-receipt-${claim.attempt_id}`,
+      kind: 'command-receipt',
+      workspaceId: WORKSPACE_ID,
+      correlationId: 'work-types-e2e-non-git-ops',
+      contentType: 'application/json',
+      bytes: contracts.serializePublishEvidenceBody({
+        schema: contracts.COMMAND_RECEIPT_SCHEMA,
+        taskId: TASK_ID,
+        attemptId: claim.attempt_id,
+        operationId: `receipt-${claim.attempt_id}`,
+        actor: OWNER,
+        command: 'systemctl status mywork.service',
+        result: 'active (running)',
+        at: pieces.clock.now(),
+      }),
+      taskId: TASK_ID,
+      attemptId: claim.attempt_id,
+    })
+  }
+
   // ---- Finalize: the criteria, the acceptance and the transition, in that order. ----
   const finalized = unwrap(await finalize(app, pieces, claim.attempt_id))
   assert.equal(finalized.state, 'done')
@@ -1443,7 +1529,7 @@ test('code: the unchanged Git-merge path runs worker → approved review → int
   // integration runs the policy again against the landed head, so only the
   // attempt-scoped rows are this attempt's worker verdicts.
   const gates = artifactRows(app, 'gate-result').filter(gate => gate.attempt_id === attempt.attempt_id)
-  assert.equal(gates.length, 2, 'both configured gates stored a verdict for the attempt')
+  assert.equal(gates.length, 3, 'all three configured gates stored a verdict for the attempt')
   for (const gate of gates) {
     const body = artifactJson(app, gate)
     assert.equal(body.verdict, 'pass')
@@ -1451,13 +1537,13 @@ test('code: the unchanged Git-merge path runs worker → approved review → int
   }
   // The review admission for the code plan is strict: it admitted this head with
   // the passing set (the non-Git relaxation did not leak here). The claim's own
-  // evidence package names exactly the two attempt-scoped verdicts the admission
+  // evidence package names exactly the three attempt-scoped verdicts the admission
   // consumed, so "admitted with the passing set" is read from durable state rather
   // than inferred from the review having been queued at all.
   assert.equal(reviewRows(app).length, 1)
   const [claimRow] = reviewRows(app)
   const admittedPackage = JSON.parse(claimRow.evidence)
-  assert.equal(admittedPackage.gates.length, 2, 'the review package carries both gate verdicts')
+  assert.equal(admittedPackage.gates.length, 3, 'the review package carries all three gate verdicts')
   assert.deepEqual(
     admittedPackage.gates.map(ref => ref.artifactId).sort(),
     gates.map(gate => gate.artifact_id).sort(),
@@ -1547,6 +1633,9 @@ test('non-git-ops (none): the integration publishes nothing and the acceptance a
   const result = await runAcceptanceScenario('e2e-non-git-ops', 'non-git-ops')
   assert.deepEqual(result.publications, [], 'the `none` strategy records no publication')
   assert.deepEqual(result.kinds.filter(kind => kind === 'design-doc' || kind === 'manual-receipt'), [])
+  assert.deepEqual(worktreeRows(result.app), [], 'no-worktree plan allocates no attempt_worktree row')
+  assert.deepEqual(result.pieces.worktrees.calls, [], 'no-worktree plan calls neither worktrees.prepare nor worktrees.resolve')
+  assert.deepEqual(result.pieces.git.calls, [], 'no-worktree plan performs zero Git operations across the lifecycle')
   assert.equal(result.finalized.state, 'done', 'the evidence + acceptance criteria close the task')
 })
 

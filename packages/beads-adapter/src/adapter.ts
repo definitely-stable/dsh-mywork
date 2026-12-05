@@ -52,6 +52,7 @@ import {
   type TaskGraphEvent,
   type TaskGraphPort,
   type TaskId,
+  type TaskLookup,
   type TaskRef,
   type TaskTransitionCommand,
   type WorkType,
@@ -95,6 +96,9 @@ export const BEADS_CLI_CAPABILITIES: TaskGraphCapabilities = Object.freeze({
   'batch-dep-remove': true,
   'guarded-batch': false,
   'metadata-set': true,
+  // `--if-status` is a status guard, not a metadata revision precondition.
+  // A strong metadata-CAS caller is refused by capability negotiation.
+  'metadata-cas': false,
   'events-journal': true,
   'claim-lease': true,
   heartbeat: true,
@@ -221,6 +225,16 @@ export class BeadsTaskGraphAdapter implements TaskGraphPort {
   private readonly runner: BeadsRunner
   private readonly cwd: string
   private workspace: BeadsWorkspace | undefined
+  /**
+   * Tails of in-process binding writes per task (T11). The CLI has no metadata
+   * CAS (`bd update --set-metadata` accepts no revision precondition), so two
+   * concurrent `bindAttempt` calls in one controller could both read the same
+   * revision and overwrite each other. Serialising the same task's binding makes
+   * the second call re-read the revision the first write produced; its
+   * `expectedRevision` then refuses it as `STALE_REVISION`. Cross-process writers
+   * still rely on the documented `--if-status` guard, not on this queue.
+   */
+  private readonly bindingTails = new Map<TaskId, Promise<void>>()
 
   /**
    * @param options - process seam and working directory.
@@ -441,6 +455,45 @@ export class BeadsTaskGraphAdapter implements TaskGraphPort {
     // refuses the read — a status MyWork cannot place is a divergence the board
     // must report, not a card it may quietly drop.
     return Object.freeze(rows.filter(row => row.status !== 'tombstone').map(row => this.toTask(row)))
+  }
+
+  /**
+   * Read one task, if it exists (D-31-4).
+   *
+   * `bd show` answers a tombstoned issue as a row whose status is `tombstone`;
+   * that status is the graph's own archive marker, so it is reported as
+   * `archived` instead of being mapped to a MyWork state. A failed command is
+   * `absent` only when Beads itself says "not found"; any other failure is
+   * `unknown`, because a broken backend must not make a task look deleted.
+   * @param id - task to look up.
+   */
+  async lookup(id: TaskId): Promise<TaskLookup> {
+    let result
+    try {
+      await this.requireWorkspace()
+      result = await this.run(['show', id, '--json'])
+    } catch {
+      return Object.freeze({ taskId: id, state: 'unknown', reason: 'graph-unavailable' })
+    }
+    if (result.code !== 0) {
+      const text = `${result.stdout}\n${result.stderr}`
+      // Beads' precise absence answer. A generic failure that merely contains
+      // the words "not found" (for example a Dolt database path) is NOT proof
+      // that the task is absent; keep it unknown.
+      const absent = /^Issue\s+\S+\s+not found\s*$/im.test(text)
+        || /no issues found matching the provided IDs/i.test(text)
+      if (absent) return Object.freeze({ taskId: id, state: 'absent' })
+      const kind = classifyBeadsFailure(result.code, text)
+      return Object.freeze({ taskId: id, state: 'unknown', reason: `graph-${kind}` })
+    }
+    try {
+      const row = this.parseJson<BeadsIssueRow[]>('show', result.stdout)[0]
+      if (row === undefined) return Object.freeze({ taskId: id, state: 'absent' })
+      if (row.status === 'tombstone') return Object.freeze({ taskId: id, state: 'archived' })
+      return Object.freeze({ taskId: id, state: 'present', task: this.toTask(row) })
+    } catch {
+      return Object.freeze({ taskId: id, state: 'unknown', reason: 'graph-row-unreadable' })
+    }
   }
 
   /**
@@ -724,13 +777,32 @@ export class BeadsTaskGraphAdapter implements TaskGraphPort {
    * **writes nothing** when the task moved between the read and the write. That
    * second half is what the CLI offers — there is no precondition on a metadata
    * revision — so this is a guarded single-issue write, never a batch (ADR024),
-   * exactly like the state move.
+   * exactly like the state move. Same-process calls for one task are serialised
+   * by {@link bindAttempt} (T11): the second re-reads the revision the first
+   * write produced and refuses as stale. A cross-process writer still relies on
+   * the same `--if-status` guard; no metadata CAS is claimed.
    * @param command - task, the attempt that owns it, the revision observed, and
    * operation identity.
    * @throws {MyWorkError} `STALE_REVISION` when the task moved on, `TASK_CONFLICT`
    * when its state holds no attempt, `ADAPTER_UNAVAILABLE` when the write failed.
    */
   async bindAttempt(command: TaskAttemptBindingCommand): Promise<Task> {
+    // One task's bindings are serialised in this process (T11): the CLI offers no
+    // metadata CAS, so a second concurrent call must re-read the revision the
+    // first one produced and refuse as stale instead of overwriting it.
+    const previous = this.bindingTails.get(command.id) ?? Promise.resolve()
+    const current = previous.then(() => this.bindAttemptOnce(command))
+    const tail = current.then(() => undefined, () => undefined)
+    this.bindingTails.set(command.id, tail)
+    try {
+      return await current
+    } finally {
+      if (this.bindingTails.get(command.id) === tail) this.bindingTails.delete(command.id)
+    }
+  }
+
+  /** One binding attempt; {@link bindAttempt} serialises these per task. */
+  private async bindAttemptOnce(command: TaskAttemptBindingCommand): Promise<Task> {
     await this.requireWorkspace()
     this.requireCapability('metadata-set', 'bindAttempt')
     const current = await this.get(command.id)

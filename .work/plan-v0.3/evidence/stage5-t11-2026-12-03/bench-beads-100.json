@@ -1,0 +1,684 @@
+{
+  "schema": "mywork.bench-board/v1",
+  "generatedAt": "2026-12-03T19:55:56.783Z",
+  "mode": "beads",
+  "quick": false,
+  "seed": 7,
+  "counts": [
+    100
+  ],
+  "cold": 5,
+  "warm": 50,
+  "environment": {
+    "node": "24.22.1",
+    "sqlite": "3.53.4",
+    "platform": "win32",
+    "arch": "x64",
+    "cpus": 8,
+    "repoHead": "b619b263baaa97a90d96c81ffc23fc96d1e4dcf5",
+    "sourceDirty": true,
+    "client": {
+      "bytes": 230092,
+      "mtimeMs": 1796326481599.395,
+      "sha256": "f24ee2f73440237a7c5f16b1c2587c6fe28d26e925c7e3ccf7cd776d6181d2b6"
+    },
+    "built": {
+      "contracts": {
+        "bytes": 129597,
+        "mtimeMs": 1796326480057.8606,
+        "sha256": "51d8d7cdd0f1faf52202edc448a02a6908e57691a0c41bb0ef5ef046ed1aacd8"
+      },
+      "core": {
+        "bytes": 590743,
+        "mtimeMs": 1796326510022.8975,
+        "sha256": "dc18a3c9a3701524d70f306f1977368ae7b0e1395d66394a060355aa3dca85a5"
+      },
+      "controller": {
+        "bytes": 2403781,
+        "mtimeMs": 1796326702438.1145,
+        "sha256": "dd22172e5667c32e57e6b8fb630edda9cb0696ab237e8b9e144b02d9c93c0464"
+      },
+      "storage": {
+        "bytes": 122179,
+        "mtimeMs": 1796326535774.7324,
+        "sha256": "926ef3bd45162d3dfc46d6717fca75795ecb11649597bfe4768e762c4f2d7f4a"
+      },
+      "execution": {
+        "bytes": 565599,
+        "mtimeMs": 1796326682916.327,
+        "sha256": "fe1c7731a61fd9253304603870fa06801d43fc488378e0e27f5df9f6e63a2588"
+      },
+      "beads": {
+        "bytes": 6468,
+        "mtimeMs": 1796326563956.1665,
+        "sha256": "ebb7ddd74fddafa3ee8c46277fcb098d72500b1e0b9c4cfe4a8643aac1a98a6b"
+      }
+    },
+    "beads": "bd version 1.3.4 (7ef2fd05e)"
+  },
+  "results": {
+    "beads": [
+      {
+        "count": 100,
+        "samples": {
+          "cold": [
+            {
+              "index": 0,
+              "kind": "cold",
+              "totalMs": 2019.721,
+              "spans": {
+                "bd.startup": 318.719,
+                "bd.list": 626.725,
+                "bd.get": 1074.277
+              },
+              "cards": 100
+            },
+            {
+              "index": 1,
+              "kind": "cold",
+              "totalMs": 2081.831,
+              "spans": {
+                "bd.startup": 313.185,
+                "bd.list": 643.725,
+                "bd.get": 1124.922
+              },
+              "cards": 100
+            },
+            {
+              "index": 2,
+              "kind": "cold",
+              "totalMs": 2756.79,
+              "spans": {
+                "bd.startup": 944.548,
+                "bd.list": 748.096,
+                "bd.get": 1064.146
+              },
+              "cards": 100
+            },
+            {
+              "index": 3,
+              "kind": "cold",
+              "totalMs": 2081.517,
+              "spans": {
+                "bd.startup": 305.921,
+                "bd.list": 629.906,
+                "bd.get": 1145.69
+              },
+              "cards": 100
+            },
+            {
+              "index": 4,
+              "kind": "cold",
+              "totalMs": 2859.914,
+              "spans": {
+                "bd.startup": 341.121,
+                "bd.list": 1430.19,
+                "bd.get": 1088.603
+              },
+              "cards": 100
+            }
+          ],
+          "warm": [
+            {
+              "index": 0,
+              "kind": "warm",
+              "totalMs": 1769.004,
+              "spans": {
+                "bd.list": 674,
+                "bd.get": 1095.004
+              },
+              "cards": 100
+            },
+            {
+              "index": 1,
+              "kind": "warm",
+              "totalMs": 2762.626,
+              "spans": {
+                "bd.list": 633.612,
+                "bd.get": 2129.014
+              },
+              "cards": 100
+            },
+            {
+              "index": 2,
+              "kind": "warm",
+              "totalMs": 1658.799,
+              "spans": {
+                "bd.list": 623.899,
+                "bd.get": 1034.9
+              },
+              "cards": 100
+            },
+            {
+              "index": 3,
+              "kind": "warm",
+              "totalMs": 1709.208,
+              "spans": {
+                "bd.list": 642.156,
+                "bd.get": 1067.052
+              },
+              "cards": 100
+            },
+            {
+              "index": 4,
+              "kind": "warm",
+              "totalMs": 2786.921,
+              "spans": {
+                "bd.list": 655.215,
+                "bd.get": 2131.705
+              },
+              "cards": 100
+            },
+            {
+              "index": 5,
+              "kind": "warm",
+              "totalMs": 1680.359,
+              "spans": {
+                "bd.list": 618.904,
+                "bd.get": 1061.455
+              },
+              "cards": 100
+            },
+            {
+              "index": 6,
+              "kind": "warm",
+              "totalMs": 1710.003,
+              "spans": {
+                "bd.list": 622.465,
+                "bd.get": 1087.538
+              },
+              "cards": 100
+            },
+            {
+              "index": 7,
+              "kind": "warm",
+              "totalMs": 2852.963,
+              "spans": {
+                "bd.list": 1448.782,
+                "bd.get": 1404.181
+              },
+              "cards": 100
+            },
+            {
+              "index": 8,
+              "kind": "warm",
+              "totalMs": 2691.549,
+              "spans": {
+                "bd.list": 964.785,
+                "bd.get": 1726.765
+              },
+              "cards": 100
+            },
+            {
+              "index": 9,
+              "kind": "warm",
+              "totalMs": 2965.181,
+              "spans": {
+                "bd.list": 1182.275,
+                "bd.get": 1782.906
+              },
+              "cards": 100
+            },
+            {
+              "index": 10,
+              "kind": "warm",
+              "totalMs": 3244.959,
+              "spans": {
+                "bd.list": 983.727,
+                "bd.get": 2261.232
+              },
+              "cards": 100
+            },
+            {
+              "index": 11,
+              "kind": "warm",
+              "totalMs": 2721.465,
+              "spans": {
+                "bd.list": 973.817,
+                "bd.get": 1747.648
+              },
+              "cards": 100
+            },
+            {
+              "index": 12,
+              "kind": "warm",
+              "totalMs": 3750.161,
+              "spans": {
+                "bd.list": 1032.407,
+                "bd.get": 2717.754
+              },
+              "cards": 100
+            },
+            {
+              "index": 13,
+              "kind": "warm",
+              "totalMs": 2720.038,
+              "spans": {
+                "bd.list": 966.902,
+                "bd.get": 1753.136
+              },
+              "cards": 100
+            },
+            {
+              "index": 14,
+              "kind": "warm",
+              "totalMs": 2767.281,
+              "spans": {
+                "bd.list": 992.605,
+                "bd.get": 1774.677
+              },
+              "cards": 100
+            },
+            {
+              "index": 15,
+              "kind": "warm",
+              "totalMs": 2725.057,
+              "spans": {
+                "bd.list": 966.848,
+                "bd.get": 1758.209
+              },
+              "cards": 100
+            },
+            {
+              "index": 16,
+              "kind": "warm",
+              "totalMs": 2826.075,
+              "spans": {
+                "bd.list": 1085.543,
+                "bd.get": 1740.532
+              },
+              "cards": 100
+            },
+            {
+              "index": 17,
+              "kind": "warm",
+              "totalMs": 3896.152,
+              "spans": {
+                "bd.list": 959.872,
+                "bd.get": 2936.281
+              },
+              "cards": 100
+            },
+            {
+              "index": 18,
+              "kind": "warm",
+              "totalMs": 2696.422,
+              "spans": {
+                "bd.list": 967.443,
+                "bd.get": 1728.979
+              },
+              "cards": 100
+            },
+            {
+              "index": 19,
+              "kind": "warm",
+              "totalMs": 3031.632,
+              "spans": {
+                "bd.list": 971.274,
+                "bd.get": 2060.359
+              },
+              "cards": 100
+            },
+            {
+              "index": 20,
+              "kind": "warm",
+              "totalMs": 2734.421,
+              "spans": {
+                "bd.list": 971.089,
+                "bd.get": 1763.332
+              },
+              "cards": 100
+            },
+            {
+              "index": 21,
+              "kind": "warm",
+              "totalMs": 3306.977,
+              "spans": {
+                "bd.list": 1556.95,
+                "bd.get": 1750.028
+              },
+              "cards": 100
+            },
+            {
+              "index": 22,
+              "kind": "warm",
+              "totalMs": 2704.445,
+              "spans": {
+                "bd.list": 975.064,
+                "bd.get": 1729.381
+              },
+              "cards": 100
+            },
+            {
+              "index": 23,
+              "kind": "warm",
+              "totalMs": 2732.659,
+              "spans": {
+                "bd.list": 981.999,
+                "bd.get": 1750.66
+              },
+              "cards": 100
+            },
+            {
+              "index": 24,
+              "kind": "warm",
+              "totalMs": 3170.307,
+              "spans": {
+                "bd.list": 969.746,
+                "bd.get": 2200.561
+              },
+              "cards": 100
+            },
+            {
+              "index": 25,
+              "kind": "warm",
+              "totalMs": 2731.861,
+              "spans": {
+                "bd.list": 979.324,
+                "bd.get": 1752.537
+              },
+              "cards": 100
+            },
+            {
+              "index": 26,
+              "kind": "warm",
+              "totalMs": 3211.911,
+              "spans": {
+                "bd.list": 959.716,
+                "bd.get": 2252.195
+              },
+              "cards": 100
+            },
+            {
+              "index": 27,
+              "kind": "warm",
+              "totalMs": 2698.604,
+              "spans": {
+                "bd.list": 962.164,
+                "bd.get": 1736.44
+              },
+              "cards": 100
+            },
+            {
+              "index": 28,
+              "kind": "warm",
+              "totalMs": 2856.869,
+              "spans": {
+                "bd.list": 984.622,
+                "bd.get": 1872.247
+              },
+              "cards": 100
+            },
+            {
+              "index": 29,
+              "kind": "warm",
+              "totalMs": 2748.462,
+              "spans": {
+                "bd.list": 969.921,
+                "bd.get": 1778.542
+              },
+              "cards": 100
+            },
+            {
+              "index": 30,
+              "kind": "warm",
+              "totalMs": 3082.318,
+              "spans": {
+                "bd.list": 969.147,
+                "bd.get": 2113.171
+              },
+              "cards": 100
+            },
+            {
+              "index": 31,
+              "kind": "warm",
+              "totalMs": 2708.831,
+              "spans": {
+                "bd.list": 969.768,
+                "bd.get": 1739.063
+              },
+              "cards": 100
+            },
+            {
+              "index": 32,
+              "kind": "warm",
+              "totalMs": 3330.779,
+              "spans": {
+                "bd.list": 1508.04,
+                "bd.get": 1822.739
+              },
+              "cards": 100
+            },
+            {
+              "index": 33,
+              "kind": "warm",
+              "totalMs": 3060.869,
+              "spans": {
+                "bd.list": 973.501,
+                "bd.get": 2087.368
+              },
+              "cards": 100
+            },
+            {
+              "index": 34,
+              "kind": "warm",
+              "totalMs": 2700.424,
+              "spans": {
+                "bd.list": 969.226,
+                "bd.get": 1731.198
+              },
+              "cards": 100
+            },
+            {
+              "index": 35,
+              "kind": "warm",
+              "totalMs": 3210.964,
+              "spans": {
+                "bd.list": 976.358,
+                "bd.get": 2234.606
+              },
+              "cards": 100
+            },
+            {
+              "index": 36,
+              "kind": "warm",
+              "totalMs": 2728.1,
+              "spans": {
+                "bd.list": 959.136,
+                "bd.get": 1768.963
+              },
+              "cards": 100
+            },
+            {
+              "index": 37,
+              "kind": "warm",
+              "totalMs": 3223.888,
+              "spans": {
+                "bd.list": 1486.811,
+                "bd.get": 1737.077
+              },
+              "cards": 100
+            },
+            {
+              "index": 38,
+              "kind": "warm",
+              "totalMs": 3127.474,
+              "spans": {
+                "bd.list": 978.192,
+                "bd.get": 2149.282
+              },
+              "cards": 100
+            },
+            {
+              "index": 39,
+              "kind": "warm",
+              "totalMs": 2686.631,
+              "spans": {
+                "bd.list": 958.121,
+                "bd.get": 1728.51
+              },
+              "cards": 100
+            },
+            {
+              "index": 40,
+              "kind": "warm",
+              "totalMs": 2925.248,
+              "spans": {
+                "bd.list": 984.657,
+                "bd.get": 1940.591
+              },
+              "cards": 100
+            },
+            {
+              "index": 41,
+              "kind": "warm",
+              "totalMs": 2716.242,
+              "spans": {
+                "bd.list": 983.545,
+                "bd.get": 1732.697
+              },
+              "cards": 100
+            },
+            {
+              "index": 42,
+              "kind": "warm",
+              "totalMs": 3234.904,
+              "spans": {
+                "bd.list": 1489.674,
+                "bd.get": 1745.23
+              },
+              "cards": 100
+            },
+            {
+              "index": 43,
+              "kind": "warm",
+              "totalMs": 3245.775,
+              "spans": {
+                "bd.list": 975.389,
+                "bd.get": 2270.386
+              },
+              "cards": 100
+            },
+            {
+              "index": 44,
+              "kind": "warm",
+              "totalMs": 2721.634,
+              "spans": {
+                "bd.list": 985.186,
+                "bd.get": 1736.447
+              },
+              "cards": 100
+            },
+            {
+              "index": 45,
+              "kind": "warm",
+              "totalMs": 3232.719,
+              "spans": {
+                "bd.list": 984.821,
+                "bd.get": 2247.898
+              },
+              "cards": 100
+            },
+            {
+              "index": 46,
+              "kind": "warm",
+              "totalMs": 2722.564,
+              "spans": {
+                "bd.list": 966.224,
+                "bd.get": 1756.34
+              },
+              "cards": 100
+            },
+            {
+              "index": 47,
+              "kind": "warm",
+              "totalMs": 3061.392,
+              "spans": {
+                "bd.list": 966.354,
+                "bd.get": 2095.038
+              },
+              "cards": 100
+            },
+            {
+              "index": 48,
+              "kind": "warm",
+              "totalMs": 2709.561,
+              "spans": {
+                "bd.list": 984.991,
+                "bd.get": 1724.57
+              },
+              "cards": 100
+            },
+            {
+              "index": 49,
+              "kind": "warm",
+              "totalMs": 3349.753,
+              "spans": {
+                "bd.list": 1595.919,
+                "bd.get": 1753.834
+              },
+              "cards": 100
+            }
+          ]
+        },
+        "stats": {
+          "bd.startup": {
+            "cold": {
+              "n": 5,
+              "min": 305.921,
+              "p50": 318.719,
+              "p95": 823.863,
+              "max": 944.548,
+              "mean": 444.699
+            },
+            "warm": {
+              "n": 0
+            }
+          },
+          "bd.list": {
+            "cold": {
+              "n": 5,
+              "min": 626.725,
+              "p50": 643.725,
+              "p95": 1293.771,
+              "max": 1430.19,
+              "mean": 815.728
+            },
+            "warm": {
+              "n": 50,
+              "min": 618.904,
+              "p50": 972.388,
+              "p95": 1499.775,
+              "max": 1595.919,
+              "mean": 998.844
+            }
+          },
+          "bd.get": {
+            "cold": {
+              "n": 5,
+              "min": 1064.146,
+              "p50": 1088.603,
+              "p95": 1141.536,
+              "max": 1145.69,
+              "mean": 1099.528
+            },
+            "warm": {
+              "n": 50,
+              "min": 1034.9,
+              "p50": 1755.087,
+              "p95": 2266.267,
+              "max": 2936.281,
+              "mean": 1834.005
+            }
+          }
+        },
+        "memory": {
+          "rssBefore": 53391360,
+          "rssAfter": 59125760
+        }
+      }
+    ]
+  },
+  "skips": {},
+  "durationMs": 161210
+}

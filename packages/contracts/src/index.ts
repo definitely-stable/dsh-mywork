@@ -8,6 +8,8 @@
  * @module @dsh-mywork/contracts
  */
 
+import type { DiagnosticReport } from './taskgraph.ts'
+
 /** Cordis service name the controller plugin publishes. */
 export const MYWORK_CONTROLLER_SERVICE = 'myworkController'
 
@@ -47,6 +49,8 @@ export interface ControllerInfo {
 export interface MyWorkController {
   /** Snapshot of the controller state; safe to call at any lifecycle point. */
   info(): ControllerInfo
+  /** Read-only operational report for the current composition. */
+  doctor(): readonly DiagnosticReport[]
 }
 
 /**

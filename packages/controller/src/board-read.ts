@@ -34,6 +34,7 @@ import {
   type BoardEventFrame,
   type BoardMoves,
   type BoardSnapshot,
+  type BoardTaskAvailability,
   type BoardZone,
   type CardCommand,
   type ClockPort,
@@ -51,7 +52,7 @@ import {
   type BoardStoredPlacement,
   type BoardTaskFacts,
 } from '@dsh-mywork/core'
-import type { BoardPersistence, BoardStaleRow } from './board-store.ts'
+import type { BoardPersistence, BoardStaleRow, BoardViewRecord } from './board-store.ts'
 
 /**
  * How long a projection is served to a snapshot request without a new backend
@@ -197,6 +198,14 @@ export interface BoardReadOptions {
    */
   readonly persistence?: () => BoardPersistence | undefined
   /**
+   * Whether this service may write the projection memo and tidy placements
+   * (T11). A follower that does not hold the controller lease still reads — it
+   * must show the same board — but it never overwrites the leader's durable
+   * counters. Default: `true` (the single-controller and test path). A throwing
+   * predicate is treated as `false`: a writer must be provable, not assumed.
+   */
+  readonly writer?: () => boolean
+  /**
    * The moves the board accepts right now, or `undefined` for a read-only
    * board. Called on every read; the snapshot carries the answer (B-35).
    */
@@ -232,6 +241,14 @@ export interface BoardReadService {
   subscribe(listener: (frame: BoardEventFrame) => void, onEnd?: () => void): () => void
   /** Read the graph now and notify listeners if the board changed. */
   refresh(): Promise<void>
+  /**
+   * Answer where one deep-linked task stands (T10, D-31-4). The snapshot is the
+   * first source; when the task is not on it, the resolved graph's optional
+   * `lookup` is asked. A graph that cannot answer yields `unknown`, never a
+   * guessed archive.
+   * @param taskId - the task the URL named.
+   */
+  taskAvailability(taskId: TaskId): Promise<BoardTaskAvailability>
   /**
    * A projection that started **after** this call: a read already in flight is
    * awaited and then a new one is made, so a write that just landed is seen.
@@ -402,7 +419,7 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
   /** Epoch `projection` belongs to; a different epoch never continues it. */
   let projectionEpoch = epoch
   /** Epoch and memo of the stored view, read once per persistence. */
-  let opened: { readonly persistence: BoardPersistence; readonly epoch: string; readonly state?: BoardProjectionState } | undefined
+  let opened: { readonly persistence: BoardPersistence; readonly epoch: string; readonly state?: BoardProjectionState; readonly writable: boolean } | undefined
   /** The memo the store is known to hold, so an unchanged one is not rewritten and a failed save is retried. */
   let savedMemo: { readonly persistence: BoardPersistence; readonly epoch: string; readonly json: string } | undefined
   let latest: BoardSnapshot | undefined
@@ -469,6 +486,19 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
   }
 
   /**
+   * Whether this read may write the memo. The lease predicate is asked on every
+   * write, not cached at construction: a controller can acquire or lose the
+   * lease while the board is mounted (T11).
+   */
+  const mayWrite = (): boolean => {
+    try {
+      return options.writer === undefined || options.writer() === true
+    } catch {
+      return false
+    }
+  }
+
+  /**
    * The stored side of this read. The view's epoch and memo are read once per
    * persistence; placements on every read, because the command service writes
    * them. A persistence that throws reads as none: the board keeps showing.
@@ -482,11 +512,33 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
     }
     if (persistence !== undefined) {
       try {
-        if (opened === undefined || opened.persistence !== persistence) {
+        const reopening = opened !== undefined && opened.writable === false && mayWrite()
+        if (opened === undefined || opened.persistence !== persistence || reopening) {
           // A clock reading alone could repeat across restarts (a frozen or
           // reset clock); the random tail makes a minted epoch new for certain.
-          const view = persistence.openView(viewId, () => `${clock.now().toString(36)}${globalThis.crypto.randomUUID().slice(0, 8)}`)
-          opened = { persistence, ...view }
+          const writable = mayWrite()
+          const view: BoardViewRecord = writable
+            ? persistence.openView(viewId, () => `${clock.now().toString(36)}${globalThis.crypto.randomUUID().slice(0, 8)}`)
+            : persistence.readView?.(viewId) ?? { epoch }
+          opened = { persistence, ...view, writable }
+          if (reopening) {
+            // The same service just acquired the lease. Its in-memory
+            // projection may be ahead of the store (a follower can read a graph
+            // change the leader has not saved), in which case keeping it is the
+            // only way to preserve a monotonic cursor; if the store is ahead,
+            // adopt the leader's memo. Equal revisions with different content
+            // keep the local state so the next projection advances above it.
+            const local = projection
+            if (local === undefined || (view.state !== undefined && view.state.boardRevision > local.boardRevision)) {
+              projection = view.state
+              projectionEpoch = view.epoch
+            } else {
+              // Keep the ahead local lineage, but under the store's epoch so the
+              // `previous` selection below actually sees it.
+              projection = local
+              projectionEpoch = view.epoch
+            }
+          }
           if (view.state !== undefined) savedMemo = { persistence, epoch: view.epoch, json: JSON.stringify(view.state) }
         }
         const placements = persistence.placements(viewId)
@@ -517,11 +569,21 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
     projection = state
     projectionEpoch = stored.epoch
     const persistence = stored.persistence
-    if (persistence === undefined) return
+    if (persistence === undefined || !mayWrite()) return
     const json = JSON.stringify(state)
     if (savedMemo?.persistence === persistence && savedMemo.epoch === stored.epoch && savedMemo.json === json) return
     try {
-      persistence.saveProjection(viewId, stored.epoch, state)
+      const saved = persistence.saveProjection(viewId, stored.epoch, state)
+      if (saved === false) {
+        // Another writer holds a higher memo for this epoch. Drop the cached
+        // view and local lineage so the next read re-opens the store and adopts
+        // the winner; otherwise this service would serve its lower revisions
+        // forever while every save is refused (T11 delta review).
+        opened = undefined
+        projection = undefined
+        projectionEpoch = ''
+        return
+      }
       savedMemo = { persistence, epoch: stored.epoch, json }
       if (opened !== undefined && opened.persistence === persistence) opened = { ...opened, state }
     } catch {
@@ -540,7 +602,7 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
    */
   const tidy = (stored: Stored, tasks: readonly Task[], gen: number): void => {
     const persistence = stored.persistence
-    if (gen !== generation || persistence === undefined || stored.placements.size === 0) return
+    if (gen !== generation || persistence === undefined || !mayWrite() || stored.placements.size === 0) return
     const byId = new Map(tasks.map(task => [task.id, task]))
     // The rows are passed as read: the store touches a row only if it is still
     // that row. The placements were read before the graph, and a move can land
@@ -804,6 +866,45 @@ export function createBoardReadService(options: BoardReadOptions): BoardReadServ
     },
     async refresh(): Promise<void> {
       await run()
+    },
+    async taskAvailability(taskId: TaskId): Promise<BoardTaskAvailability> {
+      if (latest !== undefined && latest.zones.some(zone => zone.cards.some(card => card.taskId === taskId))) {
+        return Object.freeze({ taskId, state: 'present', source: 'snapshot' })
+      }
+      let graph: TaskGraphPort | undefined
+      try {
+        graph = options.resolveGraph()
+      } catch {
+        return Object.freeze({ taskId, state: 'unknown', source: 'none', reason: 'resolver-failed' })
+      }
+      if (graph === undefined) {
+        return Object.freeze({ taskId, state: 'unknown', source: 'none', reason: 'no-taskgraph-adapter' })
+      }
+      if (typeof graph.lookup === 'function') {
+        try {
+          const found = await graph.lookup(taskId)
+          if (found.state === 'present' || found.state === 'archived' || found.state === 'absent') {
+            return Object.freeze({ taskId, state: found.state, source: 'graph' })
+          }
+          return Object.freeze({ taskId, state: 'unknown', source: 'graph', reason: found.reason ?? 'graph-unknown' })
+        } catch {
+          return Object.freeze({ taskId, state: 'unknown', source: 'graph', reason: 'graph-error' })
+        }
+      }
+      // A listing backend can prove presence but not archive: absence from a
+      // successful list is not the same claim as "archived", so it stays unknown.
+      if (typeof graph.list === 'function') {
+        try {
+          const tasks = await graph.list()
+          if (tasks.some(task => task.id === taskId)) {
+            return Object.freeze({ taskId, state: 'present', source: 'graph' })
+          }
+          return Object.freeze({ taskId, state: 'unknown', source: 'graph', reason: 'no-archive-source' })
+        } catch {
+          return Object.freeze({ taskId, state: 'unknown', source: 'graph', reason: 'graph-error' })
+        }
+      }
+      return Object.freeze({ taskId, state: 'unknown', source: 'graph', reason: 'lookup-unsupported' })
     },
     async fresh(): Promise<BoardSnapshot> {
       const pending = inflight

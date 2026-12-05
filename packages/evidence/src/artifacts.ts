@@ -392,14 +392,18 @@ export function markArtifactForDeletion(executor: SqlExecutor, input: MarkArtifa
  * List what a retention run would delete, without deleting it.
  * @param executor - connection or open transaction.
  * @param window - explicit boundary on `created_at`.
+ * @param allow - optional legal-hold predicate; returning false holds the row.
  * @throws {EvidenceError} `invalid-input` for a boundary that is not a non-negative integer.
  */
 export function listArtifactDeletionCandidates(
-  executor: SqlExecutor,
+  executor: Pick<SqlExecutor, 'all'>,
   window: ArtifactRetentionWindow,
+  allow: (artifactId: string) => boolean = () => true,
 ): ArtifactRetentionDryRun {
   const cutoff = cutoffOf(window)
-  const candidates = executor.all(CANDIDATE_SQL, cutoff).map(row => String(row.artifact_id))
+  const candidates = executor.all(CANDIDATE_SQL, cutoff)
+    .map(row => String(row.artifact_id))
+    .filter(allow)
   return Object.freeze({ cutoff, candidates: Object.freeze(candidates) })
 }
 
@@ -428,9 +432,14 @@ export function listArtifactDeletionCandidates(
  * @param executor - connection or open transaction; use one transaction so the
  * artifact and its mark commit together.
  * @param window - explicit boundary on `created_at`.
+ * @param allow - optional legal-hold predicate; returning false holds the row.
  */
-export function pruneArtifacts(executor: SqlExecutor, window: ArtifactRetentionWindow): ArtifactRetentionResult {
-  const { cutoff, candidates } = listArtifactDeletionCandidates(executor, window)
+export function pruneArtifacts(
+  executor: SqlExecutor,
+  window: ArtifactRetentionWindow,
+  allow: (artifactId: string) => boolean = () => true,
+): ArtifactRetentionResult {
+  const { cutoff, candidates } = listArtifactDeletionCandidates(executor, window, allow)
   let deleted = 0
   for (const artifactId of candidates) {
     const removed = executor.run('DELETE FROM artifacts WHERE artifact_id = ?', artifactId)

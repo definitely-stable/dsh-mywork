@@ -93,7 +93,7 @@ test('decision HTTP enforces JSON, body/key limits and a closed envelope, and ne
   const foreign = await h.call(ANSWER, { body: { operationId: 'foreign', command: { ...command, workspaceId: 'W-2' } } })
   assert.equal(foreign.status, 403)
   const stale = await h.call(ANSWER, { body: { operationId: 'stale', command: { ...command, controllerEpoch: 2 } } })
-  assert.equal(stale.status, 409)
+  assert.equal(stale.status, 503)
   assert.equal(stale.body.error.code, 'LEASE_LOST')
   assert.equal((await h.call(`${PENDING}?workspaceId=W-1`)).body.value.decisions[0].state, 'pending')
 })

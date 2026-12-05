@@ -4,13 +4,16 @@
  *
  * Immutability is enforced by the DATABASE, not only by this layer's code, and
  * it is enforced against every write form rather than the two obvious ones:
- * `UPDATE` and `DELETE` abort on both tables, and a `BEFORE INSERT` guard
- * aborts a statement that would collide with an existing identity — without it,
- * `INSERT OR REPLACE` (plain DML) would rewrite a row through a path that fires
- * no delete trigger. The connection runs with `recursive_triggers = 0`, so the
- * guards must not rely on one trigger firing another. The layer's own checks
- * exist to report a conflict clearly, not to be the only thing standing between
- * an artifact and its overwrite.
+ * `UPDATE` and ordinary `DELETE` abort on both tables, and a `BEFORE INSERT`
+ * guard aborts a statement that would collide with an existing identity — without
+ * it, `INSERT OR REPLACE` (plain DML) would rewrite a row through a path that
+ * fires no delete trigger. The later `artifact-retention` and `audit-retention`
+ * allocated migrations open exactly one conditional delete path per table, and
+ * only for rows the operator's legal-hold-filtered retention plan marked. The
+ * connection runs with `recursive_triggers = 0`, so the guards must not rely on
+ * one trigger firing another. The layer's own checks exist to report a conflict
+ * clearly, not to be the only thing standing between an artifact and its
+ * overwrite.
  *
  * The replace guards live in their OWN migration (v3) rather than in the table
  * migration (v2): a migration that has been applied is never edited, because a

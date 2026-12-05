@@ -52,8 +52,8 @@
  */
 
 import {
-  MYWORK_ERROR_CODES,
-  REVIEW_TERMINAL_STATES,
+  COMMAND_RECEIPT_SCHEMA, DESIGN_DOC_SCHEMA, MANUAL_RECEIPT_SCHEMA, MYWORK_ERROR_CODES,
+  REVIEW_TERMINAL_STATES, VERIFICATION_NAMES, WEB_CITATION_SCHEMA,
   resolveWorkTypePlan,
   type ArtifactKind,
   type ArtifactPublishPort,
@@ -85,7 +85,7 @@ import {
   type TaskGraphPort,
   type TaskId,
   type TaskState,
-  type WorkAcceptancePort,
+  type VerificationName, type WorkAcceptancePort,
   type WorktreePort,
 } from '@dsh-mywork/contracts'
 import {
@@ -578,6 +578,107 @@ export interface EvidenceFinishCriteriaDeps {
    * `pending` (the sweep's state is then the only expiry signal).
    */
   readonly clock?: Pick<ClockPort, 'now'>
+  /**
+   * Whether stored evidence payloads, recorded gates, and review verdicts are
+   * inspected to populate `FinishCriteriaFacts.verified`, so
+   * `evaluateFinishCriteria` enforces all declared {@link VerificationName}
+   * rules. Default `true` (D-31-5); `false` is the explicit historical opt-out.
+   */
+  readonly enforceVerification?: boolean
+}
+
+/** Durable evidence inputs evaluated to derive satisfied {@link VerificationName}s. */
+export interface StoredVerificationInput {
+  readonly present: ReadonlySet<ArtifactKind>
+  readonly payloadsByKind: ReadonlyMap<ArtifactKind, readonly Record<string, unknown>[]>
+  readonly recordedGates: readonly { readonly id?: unknown; readonly verdict?: unknown }[]
+  readonly hasApprovedReview: boolean
+}
+
+function asNonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
+}
+
+function decodeJsonRecord(bytes: unknown, contentType: unknown): Record<string, unknown> | undefined {
+  const mime = typeof contentType === 'string' ? contentType.toLowerCase().split(';')[0]?.trim() ?? '' : ''
+  if (mime !== '' && !mime.includes('json')) return undefined
+  if (!(bytes instanceof Uint8Array)) return undefined
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function validDesignDocs(input: StoredVerificationInput): readonly Record<string, unknown>[] {
+  return (input.payloadsByKind.get('design-doc') ?? []).filter(doc =>
+    doc['schema'] === DESIGN_DOC_SCHEMA
+    && asNonEmptyString(doc['title']) !== undefined
+    && asNonEmptyString(doc['body']) !== undefined,
+  )
+}
+
+function hasValidMarkdownLinks(body: string): boolean {
+  if (/\[[^\]]+\]\(\s*\)/.test(body)) return false
+  const urls = body.matchAll(/\[[^\]]+\]\(([^)\s]+)\)/g)
+  for (const match of urls) {
+    const target = match[1] ?? ''
+    if (/^[a-z]+:/i.test(target) && !/^https?:\/\/\S+/i.test(target)) return false
+  }
+  return true
+}
+
+/**
+ * Derive every ADR028 {@link VerificationName} honestly proven by stored
+ * artifacts, gate runs, and review approvals.
+ */
+export function evaluateStoredVerifications(input: StoredVerificationInput): readonly VerificationName[] {
+  const passingGate = (name: string): boolean => input.recordedGates.some(gate =>
+    gate.verdict === 'pass'
+    && typeof gate.id === 'string'
+    && (gate.id === name || gate.id.startsWith(`${name}:`) || gate.id.startsWith(`${name}-`)),
+  )
+
+  const citations = (input.payloadsByKind.get('web-citation') ?? []).filter(row =>
+    row['schema'] === WEB_CITATION_SCHEMA
+    && asNonEmptyString(row['url']) !== undefined
+    && asNonEmptyString(row['content']) !== undefined,
+  )
+  const workerReports = input.payloadsByKind.get('worker-report') ?? []
+  const reportHasCitations = workerReports.some(report => Array.isArray(report['citations']) && report['citations'].length > 0)
+  const reviewVerdicts = input.payloadsByKind.get('review-verdict') ?? []
+  const verdictSupportsClaims = reviewVerdicts.some(verdict =>
+    asNonEmptyString(verdict['justification']) !== undefined
+    && (!Array.isArray(verdict['unverified']) || verdict['unverified'].length === 0),
+  )
+  const docs = validDesignDocs(input)
+  const manualReceipts = (input.payloadsByKind.get('manual-receipt') ?? []).filter(row =>
+    row['schema'] === MANUAL_RECEIPT_SCHEMA
+    && Array.isArray(row['checklist'])
+    && row['checklist'].length > 0
+    && row['checklist'].every(item => asNonEmptyString(item) !== undefined),
+  )
+  const commandReceipts = (input.payloadsByKind.get('command-receipt') ?? []).filter(row =>
+    row['schema'] === COMMAND_RECEIPT_SCHEMA && asNonEmptyString(row['command']) !== undefined,
+  )
+
+  const predicates: Readonly<Record<VerificationName, boolean>> = {
+    build: passingGate('build'),
+    test: passingGate('test'),
+    boundary: passingGate('boundary'),
+    'source-citation': citations.length > 0 || reportHasCitations,
+    'claim-support': input.hasApprovedReview || verdictSupportsClaims,
+    'data-provenance': input.present.has('worker-report') && (input.present.has('context-snapshot') || citations.length > 0),
+    structure: docs.some(doc => /^#+\s+\S|\n\n/m.test(String(doc['body']))),
+    terminology: docs.some(doc => !/\b(TODO|TBD|FIXME)\b/i.test(`${String(doc['title'])}\n${String(doc['body'])}`)),
+    'link-check': docs.some(doc => hasValidMarkdownLinks(String(doc['body']))),
+    'operator-attested-checklist': manualReceipts.length > 0,
+    'command-receipt': commandReceipts.length > 0,
+  }
+  return Object.freeze(VERIFICATION_NAMES.filter(name => predicates[name]))
 }
 
 /**
@@ -589,7 +690,15 @@ export interface EvidenceFinishCriteriaDeps {
  * type allows at task level (ADR028's publish path) has no attempt to name.
  */
 const EVIDENCE_KINDS_SQL =
-  'SELECT DISTINCT kind FROM artifacts WHERE attempt_id = ? OR (task_id = ? AND attempt_id IS NULL)'
+  'SELECT DISTINCT kind FROM artifacts WHERE (attempt_id = ? OR (task_id = ? AND attempt_id IS NULL))'
+
+/**
+ * Derived-copy rows are inspection evidence, never live workflow evidence.
+ * A row with an `artifact_import` provenance row is excluded even if an older
+ * build imported it while still copying source task/attempt ids.
+ */
+const IMPORTED_EVIDENCE_FILTER =
+  ' AND NOT EXISTS (SELECT 1 FROM artifact_import i WHERE i.artifact_id = artifacts.artifact_id)'
 
 /**
  * Whether a recorded gate run admits the head it ran against.
@@ -625,16 +734,16 @@ function recordedGatesPass(serialized: string | null | undefined): boolean {
  *   ledger row only when that id names no row, so a resume whose derived identity
  *   is not the ledger row's cannot lose its own test evidence. The finalize's own
  *   `record.gates` check remains the authority; the projection only states it.
- * - **`acceptance`** is `none`: this build has no `work-acceptance` `HumanDecision`
- *   trigger yet (T09-remainder), so no acceptance record exists for any work type.
- *   `code` does not need one — its acceptance is the integration approval the
- *   finalize re-verified — and an `always` work type would be refused
- *   `FINISH_CRITERIA_UNMET` for it.
+ * - **`acceptance`** is projected from the newest `work-acceptance`
+ *   `HumanDecision` when `deps.decisions` is supplied (`deps.clock` anchors the
+ *   pending→expired projection). `code` does not need a separate record — its
+ *   acceptance is the integration approval the finalize re-verified — and an
+ *   `always` work type without an answered decision is refused
+ *   `FINISH_CRITERIA_UNMET`.
  *
- * It deliberately does **not** prove the kinds this runtime never produces
- * (`design-doc`, `manual-receipt`, `command-receipt`, `web-citation`) or any
- * work-acceptance answer: those belong to the non-Git T09 paths that remain open,
- * and this provider reports their absence rather than inventing them.
+ * It deliberately does **not** invent the kinds this runtime never produces
+ * (`design-doc`, `manual-receipt`, `command-receipt`, `web-citation`): the
+ * provider reports their absence through `present` rather than manufacturing it.
  * @param deps - the controller store resolver.
  * @returns the port the integrator's finalize asks for its facts.
  */
@@ -651,8 +760,11 @@ export function createEvidenceFinishCriteria(deps: EvidenceFinishCriteriaDeps): 
         )
       }
       try {
+        const hasImportedEvidence = store.read(reader =>
+          reader.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'artifact_import'") !== undefined)
+        const evidenceFilter = hasImportedEvidence ? IMPORTED_EVIDENCE_FILTER : ''
         const present = new Set<ArtifactKind>()
-        for (const row of store.read(reader => reader.all(EVIDENCE_KINDS_SQL, attemptId, taskId))) {
+        for (const row of store.read(reader => reader.all(`${EVIDENCE_KINDS_SQL}${evidenceFilter}`, attemptId, taskId))) {
           const kind = row['kind']
           if (typeof kind === 'string') present.add(kind as ArtifactKind)
         }
@@ -690,7 +802,50 @@ export function createEvidenceFinishCriteria(deps: EvidenceFinishCriteriaDeps): 
             acceptance = 'expired'
           }
         }
-        return ok(Object.freeze({ present: Object.freeze([...present]), acceptance }), meta)
+        let verified: readonly VerificationName[] | undefined
+        if (deps.enforceVerification !== false) {
+          const payloadsByKind = new Map<ArtifactKind, Record<string, unknown>[]>()
+          const artifactRows = store.read(reader => reader.all(
+            `SELECT kind, content_type, bytes FROM artifacts WHERE (attempt_id = ? OR (task_id = ? AND attempt_id IS NULL))${evidenceFilter}`,
+            attemptId,
+            taskId,
+          ))
+          for (const row of artifactRows) {
+            const kind = row['kind']
+            if (typeof kind !== 'string') continue
+            const decoded = decodeJsonRecord(row['bytes'], row['content_type'])
+            if (decoded === undefined) continue
+            const list = payloadsByKind.get(kind as ArtifactKind) ?? []
+            list.push(decoded)
+            payloadsByKind.set(kind as ArtifactKind, list)
+          }
+          let parsedGates: readonly { readonly id?: unknown; readonly verdict?: unknown }[] = []
+          if (typeof gates === 'string' && gates !== '') {
+            try {
+              const raw: unknown = JSON.parse(gates)
+              if (Array.isArray(raw)) parsedGates = raw as readonly { readonly id?: unknown; readonly verdict?: unknown }[]
+            } catch {
+              parsedGates = []
+            }
+          }
+          const hasApprovedReview = store.read(reader => {
+            if (reader.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'review_claim'") === undefined) {
+              return false
+            }
+            return reader.get("SELECT 1 FROM review_claim WHERE attempt_id = ? AND state = 'approved' LIMIT 1", attemptId) !== undefined
+          })
+          verified = evaluateStoredVerifications({
+            present,
+            payloadsByKind,
+            recordedGates: parsedGates,
+            hasApprovedReview,
+          })
+        }
+        return ok(Object.freeze({
+          present: Object.freeze([...present]),
+          acceptance,
+          ...(verified === undefined ? {} : { verified }),
+        }), meta)
       } catch (error) {
         return fail(
           thrownShape(error, `reading the evidence kinds of attempt "${attemptId}"`, 'ADAPTER_UNAVAILABLE'),

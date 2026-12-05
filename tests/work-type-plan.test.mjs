@@ -10,10 +10,10 @@
  *
  * - **A1 plans.** `WORK_TYPE_PLANS` is a literal transcription of the four
  *   ADR028 columns as the contract resolves them — one frozen row per type
- *   derived from `FINISH_CRITERIA` — plus the one declared execution plan
- *   (`isolated-session`, with its stated `non-git-ops` ADR deviation documented
- *   on the contract), a total `resolveWorkTypePlan` (absent ⇒ `code`), and the
- *   `WorkAcceptancePort` contract a composition supplies.
+ *   derived from `FINISH_CRITERIA` — plus the declared execution plans
+ *   (`isolated-session` and `no-worktree` for `non-git-ops`), a total
+ *   `resolveWorkTypePlan` (absent ⇒ `code`), and the `WorkAcceptancePort`
+ *   contract a composition supplies.
  * - **A2 publish vocabulary (carrier rule).** The closed four
  *   `PublishEvidenceKind`s, the four content-bearing frozen payload schemas, the
  *   **carrier rule** (`command.body` = UTF-8 JSON serialization of the typed
@@ -53,14 +53,15 @@ const OWNER = Object.freeze({ kind: 'owner', id: 'owner-1' })
 // A1. The work-type plan vocabulary and the ADR028 plan table
 // ---------------------------------------------------------------------------
 
-test('WORK_TYPE_EXECUTIONS closes the execution vocabulary at the plan this deployment runs', () => {
-  assert.deepEqual([...contracts.WORK_TYPE_EXECUTIONS], ['isolated-session'])
+test('WORK_TYPE_EXECUTIONS closes the execution vocabulary at the plans this deployment runs', () => {
+  assert.deepEqual([...contracts.WORK_TYPE_EXECUTIONS], ['isolated-session', 'no-worktree'])
   assert.ok(Object.isFrozen(contracts.WORK_TYPE_EXECUTIONS), 'the execution vocabulary is closed')
 
   assert.equal(contracts.isWorkTypeExecution('isolated-session'), true)
-  // No second execution plan is hidden in the vocabulary: not a session-only
-  // variant, not an operator/no-run plan, not a spelling of the same thing.
-  for (const value of ['session-only', 'operator', 'no-run', 'isolated', 'ISOLATED-SESSION', '', null, undefined, 0, {}]) {
+  assert.equal(contracts.isWorkTypeExecution('no-worktree'), true)
+  // No hidden execution plan exists outside the closed vocabulary: not a session-only
+  // variant, not an operator/no-run plan, not a spelling of either plan.
+  for (const value of ['session-only', 'operator', 'no-run', 'isolated', 'ISOLATED-SESSION', 'NO-WORKTREE', '', null, undefined, 0, {}]) {
     assert.equal(contracts.isWorkTypeExecution(value), false, `${String(value)} must not be an execution plan`)
   }
 })
@@ -107,7 +108,7 @@ test('WORK_TYPE_PLANS is the ADR028 table as one frozen plan per work type', () 
     },
     'non-git-ops': {
       workType: 'non-git-ops',
-      execution: 'isolated-session',
+      execution: 'no-worktree',
       integration: 'none',
       acceptance: 'always',
       requiredEvidence: ['worker-report'],
@@ -164,8 +165,8 @@ test('the accepted finish-criteria contract is intact beside the plans', () => {
   }
   assert.deepEqual([...contracts.FINISH_ACCEPTANCE_STATES], ['none', 'pending', 'answered', 'expired'])
   assert.ok(Object.isFrozen(contracts.FINISH_ACCEPTANCE_STATES))
-  // `FinishCriteriaFacts` keeps its two wide facts and their closed field list.
-  assert.deepEqual([...contracts.FINISH_CRITERIA_FACTS_FIELDS], ['present', 'acceptance'])
+  // `FinishCriteriaFacts` keeps its closed field list; `verified` is additive.
+  assert.deepEqual([...contracts.FINISH_CRITERIA_FACTS_FIELDS], ['present', 'acceptance', 'verified'])
 })
 
 test('WorkAcceptanceState carries the decision id and one closed acceptance state', () => {
@@ -733,7 +734,7 @@ test('HUMAN_GATES gains work-acceptance by append only', () => {
 test('all six declared work types are runnable this deployment and malformed values are not', () => {
   assert.deepEqual([...core.RUNNABLE_WORK_TYPES], [...contracts.WORK_TYPES], 'the six ADR028 types, in ADR order')
   assert.ok(Object.isFrozen(core.RUNNABLE_WORK_TYPES))
-  assert.deepEqual([...core.RUNNABLE_WORK_TYPE_EXECUTIONS], ['isolated-session'])
+  assert.deepEqual([...core.RUNNABLE_WORK_TYPE_EXECUTIONS], ['isolated-session', 'no-worktree'])
   assert.ok(Object.isFrozen(core.RUNNABLE_WORK_TYPE_EXECUTIONS))
 
   assert.equal(core.isRunnableWorkType(undefined), true, 'absent means code')
@@ -748,6 +749,7 @@ test('all six declared work types are runnable this deployment and malformed val
     assert.equal(core.isRunnableWorkType(value), false, `${JSON.stringify(value)} is not runnable`)
   }
   assert.equal(core.isRunnableWorkTypeExecution('isolated-session'), true)
+  assert.equal(core.isRunnableWorkTypeExecution('no-worktree'), true)
   for (const value of ['session-only', 'operator', 'no-run', null, undefined]) {
     assert.equal(core.isRunnableWorkTypeExecution(value), false, `${String(value)} is not runnable`)
   }
@@ -783,7 +785,7 @@ test('no readable plan is refused, while a malformed work type is a typed unread
   assert.equal(nonString.details.reason, 'work-type-unreadable')
 
   // The runnable execution set the guard compares against is itself closed.
-  assert.deepEqual([...core.RUNNABLE_WORK_TYPE_EXECUTIONS], ['isolated-session'])
+  assert.deepEqual([...core.RUNNABLE_WORK_TYPE_EXECUTIONS], ['isolated-session', 'no-worktree'])
 })
 
 test('workTypePlanMismatch compares the durable attempt plan with the observed task plan', () => {

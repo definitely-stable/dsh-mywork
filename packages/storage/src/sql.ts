@@ -217,6 +217,37 @@ export function withTransaction<T>(connection: SqlExecutor, body: () => T): T {
   return value
 }
 
+/**
+ * Run `body` inside one read transaction.
+ *
+ * `BEGIN DEFERRED` takes no write lock: the transaction starts as a reader and
+ * sees one consistent snapshot of the database until the body returns. It is the
+ * read-only companion of {@link withTransaction} — a caller that needs several
+ * statements to agree (an export manifest and its payload rows, a diagnostic
+ * pass) uses this instead of separate `read()` calls. A throw rolls back, so the
+ * database is left as it was found.
+ * @param connection - open connection.
+ * @param body - synchronous statements to run inside the read transaction.
+ * @returns whatever `body` returned, after the commit.
+ */
+export function withReadTransaction<T>(connection: SqlExecutor, body: () => T): T {
+  connection.exec('BEGIN DEFERRED')
+  let value: T
+  try {
+    value = body()
+  } catch (error) {
+    rollbackQuietly(connection)
+    throw error
+  }
+  try {
+    connection.exec('COMMIT')
+  } catch (error) {
+    rollbackQuietly(connection)
+    throw error
+  }
+  return value
+}
+
 /** Roll back, tolerating a transaction that is already gone. */
 function rollbackQuietly(connection: SqlExecutor): void {
   try {

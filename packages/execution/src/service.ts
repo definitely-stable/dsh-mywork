@@ -34,6 +34,7 @@ import {
   MYWORK_ERROR_CODES,
   WORKTREE_REFUSAL_CODES,
   isWorkType,
+  resolveWorkTypePlan,
   resolveWorktreeRefusal,
   type AttemptId,
   type AttemptRecord,
@@ -73,6 +74,7 @@ import {
   MyWorkError,
   ok,
   reconcileClaim,
+  requiresWorktree,
   workTypePlanMismatch,
   workTypePlanRefusal,
 } from '@dsh-mywork/core'
@@ -896,13 +898,13 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
       expectedRevision: intent.baseRevision,
       controllerEpoch: intent.controllerEpoch,
     })
-    // §19: the base commit is pinned **before** the attempt exists. Two reasons,
-    // and the order matters for both. A repository with no commit is a
-    // precondition, and refusing it before an attempt is recorded means there is
-    // nothing to revoke afterwards; and the pin has to describe the checkout as it
-    // was before any work, which is only true while the attempt does not exist yet.
+    const plan = resolveWorkTypePlan(workType)
+    const needsWorktree = requiresWorktree(plan)
+    // §19: the base commit is pinned **before** the attempt exists when the
+    // execution plan isolates in a worktree. A `no-worktree` plan (`non-git-ops`,
+    // ADR028 `:403`) skips Git and worktree preparation completely.
     let baseSha: string | undefined
-    if (isolation !== undefined) {
+    if (isolation !== undefined && needsWorktree) {
       const head = await isolation.git.resolveHead(isolation.repository, meta)
       if (!head.ok) {
         const refusal = isolationRefusalOfFailure(head.error)
@@ -1004,7 +1006,7 @@ export function createClaimSaga(deps: ClaimSagaDeps): ClaimSaga {
     // and the saga's discipline is what carries the durable intent across the gap:
     // the attempt and its fence are already committed, so a crash here leaves a
     // statement of what was about to happen rather than a half-written row.
-    if (isolation !== undefined && baseSha !== undefined) {
+    if (isolation !== undefined && needsWorktree && baseSha !== undefined) {
       // §19 with the row already written: the attempt already owns a checkout, so
       // the port is **not** asked for another one. This is the continuation case of
       // R-81 — a review queue copies the binding of the rejected attempt onto its

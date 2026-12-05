@@ -62,8 +62,45 @@ function page(state, env) {
     type: main.component,
     props: { useStore: selector => selector(instance.getSnapshot()), actions: instance.actions, ...main.options.inject() },
   })
-  return { draw, feed, moves }
+  return { draw, feed, moves, instance }
 }
+
+test('T10: the inspector shows published evidence timestamps, and a deep-linked card absent from the snapshot gets an honest notice', () => {
+  const evidenceItem = {
+    artifactId: 'pub-design',
+    kind: 'document',
+    label: 'design-doc',
+    at: 999_000,
+    available: true,
+  }
+  const { draw, instance } = page({
+    link: 'live',
+    now: 1_000_000,
+    snapshot: writable([['T-1', 'ready', { evidence: [evidenceItem] }]]),
+  })
+  instance.actions.toggleCard('T-1')
+  let tree = draw()
+  const stamp = elementsWith(tree, 'data-mw-evidence-at')[0]
+  assert.ok(stamp, 'the evidence row carries a timestamp')
+  assert.equal(stamp.props['data-mw-evidence-at'], '999000')
+  assert.equal(stamp.props.dateTime, new Date(999_000).toISOString())
+  assert.match(textOf(stamp), /just now/, 'the age uses the board clock, not wall time')
+  assert.match(textOf(tree), /design-doc/)
+
+  instance.actions.toggleCard('T-1')
+  instance.actions.toggleCard('T-missing')
+  tree = draw()
+  const notice = elementsWith(tree, 'data-mw-deeplink-missing')[0]
+  assert.ok(notice, 'a missing deep-linked card is named, not silently ignored')
+  assert.equal(notice.props['data-mw-deeplink-missing'], 'T-missing')
+  assert.match(textOf(tree), /not on this board snapshot/)
+  assert.equal(elementsWith(tree, 'data-mw-deeplink-missing').length, 1)
+
+  const empty = page({ link: 'live', now: 1_000_000, snapshot: writable([]) })
+  empty.instance.actions.toggleCard('T-missing')
+  const emptyTree = empty.draw()
+  assert.ok(elementsWith(emptyTree, 'data-mw-deeplink-missing')[0], 'an empty board still names the missing deep link')
+})
 
 test('P-28: a dropped stream is a non-blocking reconnecting state with attempt count', () => {
   const { draw } = page({
@@ -166,4 +203,26 @@ test('P-28: the apply-guard disables the in-flight move and sends it once', asyn
   await settle()
   await settle()
   assert.equal(moves.getState().pending.length, 0, 'the pending state is restored after the answer')
+})
+
+test('T10: parseDeepLinkTaskId extracts ?task= / #task= and view store selects the deep-linked card', () => {
+  const { require } = baselineRequire()
+  const exports = loadClientBundle().factory(require)
+  assert.equal(exports.parseDeepLinkTaskId('?task=MW-12', ''), 'MW-12')
+  assert.equal(exports.parseDeepLinkTaskId('', '#task=MW-34'), 'MW-34')
+  assert.equal(exports.parseDeepLinkTaskId('', '#?task=MW-56'), 'MW-56')
+  assert.equal(exports.parseDeepLinkTaskId('?task=%20%20', ''), null)
+  const store = exports.createBoardViewStore('MW-77')
+  assert.equal(store.spec.persist, 'dsh-mywork.web.board-view:deeplink:MW-77')
+  assert.notEqual(
+    exports.createBoardViewStore('MW-78').spec.persist,
+    store.spec.persist,
+    'different deep links do not share hydrated state',
+  )
+  const instance = store.create()
+  assert.equal(instance.getSnapshot().expandedCardId, 'MW-77')
+  instance.actions.selectCard('MW-88')
+  assert.equal(instance.getSnapshot().expandedCardId, 'MW-88')
+  instance.actions.selectCard(null)
+  assert.equal(instance.getSnapshot().expandedCardId, null)
 })

@@ -284,6 +284,33 @@ test('stream boundary refuses missing reservation and a more expensive actual ro
   } finally { store.close() }
 })
 
+test('a provider quota finish chunk is persisted as a quota failure the doctor can count', async () => {
+  const store = await openBook('quota-finish')
+  try {
+    insertAttempt(store, 'attempt-1')
+    const ledger = pricedLedgerOver(store, {}, { rates: RATES })
+    ledger.register('s-1', 'attempt-1')
+    const host = recordingHost()
+    controller.mountModelRequestGuard(host, ledger, { estimate: () => known(10) })
+    const answer = await host.listeners.get('agent/pre-step')(
+      { agent: { session: { header: { id: 's-1' } }, options: ROUTE }, turn: 1, step: 0 },
+      async () => ({ kind: 'enter' }),
+    )
+    assert.equal(answer.kind, 'enter')
+    const next = async function* () {
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'ACCOUNT_QUOTA' } } }
+    }
+    for await (const _ of host.listeners.get('llm/stream')({ sessionId: 's-1', ...ROUTE }, next)) { /* consume */ }
+    const call = store.read(reader => reader.get('SELECT outcome FROM model_request_call'))
+    assert.equal(call.outcome, 'error:ACCOUNT_QUOTA')
+    const quota = ledger.diagnostics().find(report => report.check === 'model-request.quota')
+    assert.equal(quota.severity, 'warning')
+    assert.match(quota.detail, /quota failures: 1/)
+  } finally {
+    store.close()
+  }
+})
+
 test('dispatch rechecks controller leadership and the attempt lease after waiting', async () => {
   const store = await openBook('dispatch-owner')
   try {
@@ -488,10 +515,11 @@ test('the request book is an allocated migration, and the application lists it b
   assert.equal(migration.name, controller.MODEL_REQUEST_SCHEMA_NAME)
   let next = controller.MYWORK_DATABASE_MIGRATIONS.at(-1).version
   const schema = controller.myworkDatabaseMigrations({ allocate: () => (next += 1) })
-  assert.deepEqual(schema.slice(-15).map(migration => migration.name), [
+  assert.deepEqual(schema.slice(-18).map(migration => migration.name), [
     'model-request', 'model-request-events', 'review-run', 'review-run-escalation',
     'attempt-wait-record', 'task-stop-intent', 'integration-cancelled', 'decision-delivery', 'model-request-pricing', 'model-request-accounting', 'model-request-call',
     'attempt-work-type', 'work-acceptance-gate', 'artifact-publish', 'integration-work-types',
+    'artifact-import', 'audit-retention', 'legal-hold',
   ])
   assert.throws(() => controller.createModelRequestEventsMigration(-1), TypeError)
   assert.throws(() => controller.createModelRequestPricingMigration(-1), TypeError)
@@ -1413,7 +1441,8 @@ test('the doctor reports the book, meter, usage, retries, sessions and rate cove
     const reports = priced.diagnostics()
     assert.deepEqual(reports.map(report => report.check), [
       'model-request.book', 'model-request.meter', 'model-request.usage',
-      'model-request.retries', 'model-request.sessions', 'model-request.rates', 'model-request.wall-time', 'model-request.provider-concurrency',
+      'model-request.retries', 'model-request.sessions', 'model-request.rates', 'model-request.wall-time',
+      'model-request.quota', 'model-request.provider-concurrency',
     ])
     for (const report of reports) {
       assert.equal(typeof report.check, 'string')

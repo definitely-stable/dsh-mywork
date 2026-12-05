@@ -8,8 +8,10 @@
  * Do not weaken an assertion to make a red run pass — fix the surface it points at.
  */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
@@ -30,6 +32,39 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel) => readFileSync(resolve(ROOT, rel), 'utf8')
 const readJson = (rel) => JSON.parse(read(rel))
 const BUNDLES = ['controller', 'web']
+
+test('Windows target launcher returns the exit code of either CLI entry', { skip: process.platform !== 'win32' }, t => {
+  const checkout = mkdtempSync(join(tmpdir(), 'mywork-dsh-launcher-'))
+  t.after(() => rmSync(checkout, { recursive: true, force: true }))
+  for (const directory of ['apps/cli/src', 'apps/cli/lib', 'node_modules/tsx']) {
+    mkdirSync(join(checkout, directory), { recursive: true })
+  }
+  writeFileSync(join(checkout, 'package.json'), '{"type":"module"}')
+  writeFileSync(join(checkout, 'node_modules/.modules.yaml'), '')
+  writeFileSync(join(checkout, 'node_modules/tsx/package.json'), '{"exports":{"./esm":"./esm.mjs"}}')
+  writeFileSync(join(checkout, 'node_modules/tsx/esm.mjs'), '')
+  for (const entry of ['apps/cli/src/bin.ts', 'apps/cli/lib/bin.js']) {
+    writeFileSync(join(checkout, entry), 'process.exitCode = Number(process.argv[2])\n')
+  }
+  const launcher = join(ROOT, '.work/plan-v0.3/evidence/platform-0.2.2-2026-11-19/cutover/start-target.cmd')
+  for (const mode of ['source', 'built']) {
+    const env = {
+      ...process.env,
+      DSH_HOME: join(checkout, 'scratch-home'),
+      DSH_CHECKOUT: checkout,
+      DSH_TARGET_NODE: process.execPath,
+      DSH_TARGET_SKIP_HEAD_CHECK: '1',
+      DSH_TARGET_CLI_MODE: mode,
+    }
+    for (const exitCode of [0, 7]) {
+      const result = spawnSync(process.env.ComSpec, ['/d', '/s', '/c', `""${launcher}" ${exitCode}"`], {
+        env, windowsVerbatimArguments: true, encoding: 'utf8', timeout: 10_000,
+      })
+      assert.ifError(result.error)
+      assert.equal(result.status, exitCode, `${mode} CLI: ${result.stderr}`)
+    }
+  }
+})
 
 test('P-01 target constants are one coherent statement', () => {
   assert.equal(TARGET_VERSION, '0.2.2-rc.5')

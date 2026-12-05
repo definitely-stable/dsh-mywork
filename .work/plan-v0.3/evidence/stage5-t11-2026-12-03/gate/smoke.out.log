@@ -1,0 +1,15 @@
+ok   plugin module exposes the bundle entry shape
+ok   mount publishes myworkController and freezes its snapshot
+ok   the mount opens controller.sqlite in the isolated home
+ok   unload removes the service and settles the controller
+ok   the state database carries the canonical schema
+ok   diagnostics config writes one line each for mount, reconciliation, and stop
+ok   configuration resolution accepts defaults and rejects malformed rows
+ok   a malformed row config fails the plugin load loudly
+ok   FakeClock advances, resolves, and cancels deterministically
+ok   FakeAgentRuntime records runs and fails like the port contract
+ok   adapter manifests validate before registration
+ok   the controller publishes myworkAdapters and accepts a compatible adapter
+ok   an incompatible revision or a required capability is refused explicitly
+ok   unload drops the registrations together with the service
+smoke: all steps passed

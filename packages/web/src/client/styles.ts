@@ -317,6 +317,11 @@ export const BOARD_CSS = `
   border: 0.5px solid var(--mw-line-1);
   box-shadow: var(--mw-shadow);
   cursor: pointer;
+  /* T11: a 2000-card board keeps every card mounted for focus and drag, but
+     off-screen cards need not pay layout/paint. The auto value remembers a real
+     size after the first render; the initial estimate is a placeholder. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
   transition: box-shadow var(--mw-normal) var(--mw-ease), border-color var(--mw-fast) var(--mw-ease), transform var(--mw-normal) var(--mw-ease);
 }
 @media (hover: hover) and (pointer: fine) { .mw-card:hover { border-color: var(--mw-line-2); box-shadow: var(--mw-shadow-lift); } }

@@ -21,7 +21,7 @@ import {
 } from './migrations.ts'
 import { createOutboxReader, createOutboxWriter, type OutboxReader, type OutboxWriter } from './outbox.ts'
 import { isThenable } from './payload.ts'
-import { openSqlite, withTransaction, type SqlExecutor, type SqliteConnection, type SqlReader, type SqlValue } from './sql.ts'
+import { openSqlite, withReadTransaction, withTransaction, type SqlExecutor, type SqliteConnection, type SqlReader, type SqlValue } from './sql.ts'
 
 /** Milliseconds a writer waits for the database lock before reporting it busy. */
 export const DEFAULT_BUSY_TIMEOUT_MS = 5_000
@@ -75,14 +75,26 @@ export interface MyWorkStore {
    * The price of taking no transaction is consistency *across* statements: each
    * statement is its own implicit read transaction, so a body that runs several
    * of them may observe a write committed between two of them. A caller that
-   * needs one snapshot of several tables must read them in one statement, or take
-   * {@link MyWorkStore.transaction} and pay for the lock.
+   * needs one snapshot of several tables must use {@link MyWorkStore.snapshot}.
    *
    * @param body - body to run; its return value is returned unchanged.
    * @returns whatever `body` returned.
    * @throws {StorageError} `store-closed` after {@link MyWorkStore.close}.
    */
   read<T>(body: (reader: SqlReader) => T): T
+  /**
+   * Read several statements from one consistent snapshot (T17 export).
+   *
+   * `BEGIN DEFERRED` starts a read transaction without taking the write lock;
+   * every statement the body runs sees the same committed state. No disk I/O
+   * belongs inside the body: the transaction holds a read snapshot until it
+   * returns, so callers should copy the rows out and write files afterwards.
+   * Optional for structural stores that predate this read path; a caller that
+   * needs the guarantee must check for it.
+   * @param body - synchronous statements to run inside the snapshot.
+   * @returns whatever `body` returned, after the commit.
+   */
+  snapshot?<T>(body: (reader: SqlReader) => T): T
   /** Close the database. The store is unusable afterwards. */
   close(): void
 }
@@ -238,6 +250,31 @@ class SqliteStore implements MyWorkStore {
   read<T>(body: (reader: SqlReader) => T): T {
     this.assertOpen()
     return body(this.readSurface)
+  }
+
+  snapshot<T>(body: (reader: SqlReader) => T): T {
+    this.assertOpen()
+    if (this.active) {
+      throw new StorageError(
+        'transaction-conflict',
+        'dsh-mywork: a snapshot does not nest inside a transaction or another snapshot',
+      )
+    }
+    this.active = true
+    try {
+      return withReadTransaction(this.connection, () => {
+        const value = body(this.readSurface)
+        if (isThenable(value)) {
+          throw new StorageError(
+            'invalid-input',
+            'dsh-mywork: a snapshot body must be synchronous; an async body would leave the snapshot before its reads',
+          )
+        }
+        return value
+      })
+    } finally {
+      this.active = false
+    }
   }
 
   close(): void {

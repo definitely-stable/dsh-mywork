@@ -56,10 +56,18 @@ import {
   type ControllerState,
 } from '@dsh-mywork/core'
 import { readGatePolicies } from '@dsh-mywork/gate-runner'
+import { readAttempt } from '@dsh-mywork/execution'
 import { readSqliteRuntime, resolveMyWorkLayout, type MyWorkStore } from '@dsh-mywork/storage'
-import { mountModelCatalog } from './model-catalog.ts'
+import { mountModelCatalog, mountModelCatalogWhenLlmReady } from './model-catalog.ts'
+import { operationalDiagnostics } from './doctor.ts'
+import {
+  profileFingerprintDrift,
+  readProfileFingerprint,
+  type ProfileFingerprint,
+} from './profile-fingerprint.ts'
 import {
   DSH_AGENT_RUNTIME_KIND,
+  SESSION_QUERY_DIAGNOSTICS_CODES,
   collectSessionQueryDiagnostics,
   mountDshRuntime,
   resolveDshAgentLiveness,
@@ -85,12 +93,18 @@ import { createReviewRunBook, mountReviewVerdictTool, type ReviewVerdictToolHost
 import { workspaceFromRow } from './team-state.ts'
 import { TEAM_WORKSPACE_FIELDS, TEAM_WORKSPACE_TABLE } from './team-state-schema.ts'
 import { createMyWorkApplication } from './app.ts'
-import { createBoardCommandService, type BoardCommandService } from './board-commands.ts'
+import { BOARD_OPERATION_RETENTION_MS, createBoardCommandService, type BoardCommandService } from './board-commands.ts'
 import { BOARD_FRESH_MS, BOARD_READ_TIMEOUT_MS, BOARD_TIMER_MAX_MS, createBoardReadService, isTimerBudget } from './board-read.ts'
 import { createBoardEvidenceReader, type BoardEvidenceReads } from './board-facts.ts'
 import { createBoardPersistence, type BoardPersistence, type BoardStoreBackend } from './board-store.ts'
 import { checkInvariants, invariantError, type InvariantReport } from './invariant.ts'
-import { createBoardRouteSet, type BoardRouteConnection, type BoardWebRoute } from './web-routes.ts'
+import {
+  createBoardRouteSet,
+  type BoardRouteConnection,
+  type BoardWebRoute,
+  type EvidencePublishCommandHandler,
+  type WorkAcceptanceRerequestHandler,
+} from './web-routes.ts'
 import type { HumanDecisionCommands } from './human-decision-commands.ts'
 import { createAttemptRunYieldProbe } from './human-wait.ts'
 import type { DecisionDeliveryReads } from './decision-delivery.ts'
@@ -308,6 +322,7 @@ export {
   DSH_MODEL_CATALOG_KIND,
   DshModelCatalog,
   mountModelCatalog,
+  mountModelCatalogWhenLlmReady,
   type DshLlmRegistry,
 } from './model-catalog.ts'
 
@@ -375,6 +390,7 @@ export {
   INTEGRATION_EVENT_BY_STATE,
   createEvidenceFinishCriteria,
   createIntegrationComposition,
+  evaluateStoredVerifications,
   type EvidenceFinishCriteriaDeps,
   type IntegrationAttentionWriter,
   type IntegrationComposition,
@@ -382,6 +398,7 @@ export {
   type IntegrationRecord,
   type IntegrationRunOutcome,
   type IntegrationStats,
+  type StoredVerificationInput,
 } from './integration.ts'
 /**
  * The production human gate of the integration (`T05-D2a`): the approval port the
@@ -945,9 +962,13 @@ export {
   WORK_ACCEPTANCE_DECISION_PREFIX,
   WORK_ACCEPTANCE_GATE,
   WORK_ACCEPTANCE_OPERATION_PREFIX,
+  WORK_ACCEPTANCE_REREQUEST_DECISION_PREFIX,
+  WORK_ACCEPTANCE_REREQUEST_OPERATION_PREFIX,
   createWorkAcceptance,
   workAcceptanceDecisionId,
   workAcceptanceOperationId,
+  workAcceptanceRerequestDecisionId,
+  workAcceptanceRerequestOperationId,
   type WorkAcceptanceDecisionStore,
   type WorkAcceptanceDeps,
 } from './work-acceptance.ts'
@@ -1034,9 +1055,14 @@ export {
   BOARD_MAX_STREAMS,
   BOARD_MOVES_PATH,
   BOARD_SNAPSHOT_PATH,
+  BOARD_TASK_PATH,
   BOARD_SSE_RETRY_MS,
+  BOARD_SSE_MAX_STALL_MS,
+  DOCTOR_PATH,
+  EVIDENCE_PUBLISH_PATH,
   HUMAN_DECISIONS_PENDING_PATH,
   HUMAN_DECISIONS_ANSWER_PATH,
+  WORK_ACCEPTANCE_REREQUEST_PATH,
   createBoardRouteSet,
   createBoardRoutes,
   type BoardRouteCommands,
@@ -1045,7 +1071,78 @@ export {
   type BoardRouteService,
   type BoardRoutesOptions,
   type BoardWebRoute,
+  type EvidencePublishCommandHandler,
+  type WorkAcceptanceRerequestHandler,
 } from './web-routes.ts'
+
+export {
+  repairDerivedProjections,
+  type ProjectionRepairOptions,
+  type ProjectionRepairReport,
+} from './repair.ts'
+
+export {
+  DEFAULT_INBOX_RETENTION_MS,
+  DEFAULT_OUTBOX_RETENTION_MS,
+  DEFAULT_ARTIFACT_RETENTION_MS,
+  DEFAULT_AUDIT_RETENTION_MS,
+  DEFAULT_RETENTION_WINDOWS,
+  MIN_RETENTION_MS,
+  MIN_DESTRUCTIVE_RETENTION_MS,
+  applyRetention,
+  planRetention,
+  type DestructiveRetentionOptions,
+  type RetentionCommitOptions,
+  type RetentionOptions,
+  type RetentionPlanOptions,
+  type RetentionReport,
+  type RetentionWindows,
+} from './retention.ts'
+
+export {
+  LEGAL_HOLD_SCHEMA_NAME,
+  LEGAL_HOLD_ALLOCATION_KEY,
+  LEGAL_HOLD_TABLE,
+  LEGAL_HOLD_TARGET_KINDS,
+  type LegalHoldTargetKind,
+} from './legal-hold-schema.ts'
+export {
+  ARTIFACT_IMPORT_ALLOCATION_KEY,
+  ARTIFACT_IMPORT_SCHEMA_NAME,
+  ARTIFACT_IMPORT_TABLE,
+  createArtifactImportMigration,
+} from '@dsh-mywork/evidence'
+export {
+  addLegalHold,
+  releaseLegalHold,
+  listLegalHolds,
+  type AddLegalHoldInput,
+  type LegalHold,
+} from './legal-hold.ts'
+
+export {
+  PROFILE_FINGERPRINT_SCHEMA,
+  PROFILE_FINGERPRINT_FILES,
+  profileFingerprintDrift,
+  profileFingerprintSummary,
+  readProfileFingerprint,
+  type ProfileFingerprint,
+  type ProfileFingerprintDrift,
+  type ProfileFingerprintFile,
+} from './profile-fingerprint.ts'
+
+export {
+  OperatorStoreError,
+  backupOperatorState,
+  openOperatorStores,
+  readLiveLease,
+  stateDatabaseSize,
+  type LiveLease,
+  type OpenOperatorStoresOptions,
+  type OperatorBackup,
+  type OperatorStoreMode,
+  type OperatorStores,
+} from './operator-store.ts'
 
 /** Plugin display name used by the Cordis loader in diagnostics. */
 export const name = '@dsh-mywork/controller'
@@ -1072,6 +1169,16 @@ export interface Config {
    * typed refusal when the capability is absent (never a writer, never a guess).
    */
   sessionQueryDiagnostics?: boolean
+  /**
+   * Verification-name enforcement for every composed work type (D-31-5).
+   *
+   * Default `true`: `done` is refused while a work type's declared verification
+   * names are not proven by stored evidence. `false` is the explicit historical
+   * opt-out for a deployment whose evidence producers have not caught up. The
+   * doctor reports the effective mode. This flag is global by design — a
+   * per-type allowlist is a future API, not a guess made here.
+   */
+  enforceVerification?: boolean
   /**
    * Whether this deployment runs the live attempt runtime (step 6).
    *
@@ -1408,6 +1515,10 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     adapters,
     layout,
     diagnostics: resolved.diagnostics,
+    // D-31-5: verification-name enforcement is global and on by default; the
+    // doctor reports the effective mode, and an explicit `false` is the only
+    // historical opt-out.
+    enforceVerification: config?.enforceVerification !== false,
     ...(liveRun === undefined ? {} : { attemptRun: liveRun }),
     // T08-D: the same live runtime the attempts run on also drives the
     // decision-answer delivery pass; a deployment without a session runtime has
@@ -1436,6 +1547,7 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
             isolation: isolation.isolation,
             readHead: isolation.readHead,
             artifacts: () => app.evidence?.artifacts,
+            workTypeOf: attemptId => app.store?.transaction(tx => readAttempt(tx, attemptId)?.workType),
           }),
         }),
     ...(declaredGates === undefined ? {} : { gatePolicies: declaredGates.value }),
@@ -1459,6 +1571,15 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     return resolved.ok ? resolved.adapter : undefined
   }
   const persistence = boardPersistenceOf(() => app.store)
+  // D-31-3: the baseline is captured at mount and compared read-only by the
+  // doctor. The profile is never written; a home without profile files stays an
+  // honest `unknown`, never an invented `ok`.
+  const profileBaseline: ProfileFingerprint | undefined = readProfileFingerprint(layout.dshHome)
+  service.attachOperationalDiagnostics(() => operationalDiagnostics(app, adapters, {
+    unresolvedBoardOps: () => persistence()?.unresolvedOperations(clock.now() - BOARD_OPERATION_RETENTION_MS, { limit: 101 }) ?? [],
+    verificationEnforced: config?.enforceVerification !== false,
+    profileFingerprint: () => profileFingerprintDrift(profileBaseline, readProfileFingerprint(layout.dshHome)),
+  }))
   // Moves are offered only while both halves of a write exist; the read service
   // asks on every projection, so a store that opens later turns them on.
   let commands: BoardCommandService | undefined
@@ -1469,6 +1590,10 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     readTimeoutMs: boardReadTimeoutMs,
     resolveGraph,
     persistence,
+    // T11: a follower still reads the board, but only the lease holder writes
+    // the projection memo/tidy rows. The predicate is asked per write, so a
+    // controller that loses or acquires the lease changes behaviour live.
+    writer: () => app.lease?.holdsLease() === true,
     moves: () => (commands?.available() === true ? boardMoves() : undefined),
     // T10: the one batched authoritative-facts seam. It reads every family from
     // the store that owns it, bounded like the attention batch; a failing family
@@ -1510,6 +1635,9 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     // T10: one artifact body per request, read through the open store's artifact
     // store on demand; the reader refuses an absent store with a typed code.
     createBoardEvidenceReader({ artifacts: () => app.evidence?.artifacts }),
+    () => service.doctor(),
+    app.publishEvidence,
+    app.rerequestWorkAcceptance,
   )
   const meter = resolvedTokenMeter(() => ctx.get('tokenMeter'))
   mountModelRequestGuard(ctx as unknown as ModelRequestHost, modelRequests, {
@@ -1534,9 +1662,16 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   // looks like "no provider is registered". A profile without the LLM service
   // still mounts the controller: the binding reports the absence instead of
   // failing the row.
-  mountModelCatalog(ctx, adapters)
+  const catalogMounted = mountModelCatalog(ctx, adapters)
   await app.start()
   reportInvariants(ctx, app.store)
+  if (!catalogMounted) {
+    mountModelCatalogWhenLlmReady(ctx, adapters, () => {
+      void app.catalog.refresh().catch(error => {
+        ctx.logger?.warn?.(`dsh-mywork: deferred model-catalog refresh failed: ${error instanceof Error ? error.message : String(error)}`)
+      })
+    })
+  }
   // §22/§39 + E-03 + F-17-1: the DSH session controller becomes the session and
   // agent-runtime ports, so one attempt runs in one real, scoped DSH session.
   // 0.2.2 moved the non-activating reader from `sessionController.inspect` to
@@ -1546,7 +1681,7 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   // (web-startup), so the mount waits for them through `ctx.inject`; the first
   // report published here is the honest transient "services not mounted yet"
   // state, and the final report is recomputed and re-emitted once they exist.
-  service.attachHostPreflight(createHostPreflight(ctx, { registered: false, refusal: TRANSIENT_HOST_SERVICES_PENDING }))
+  service.attachHostPreflight(createHostPreflight(ctx, { registered: false, refusal: TRANSIENT_HOST_SERVICES_PENDING }), { quiet: true })
   const sessionQueryDiagnosticsEnabled = config?.sessionQueryDiagnostics === true
   service.attachSessionQueryDiagnostics(sessionQueryDiagnosticsDisabled())
   mountDshRuntimeWhenHostReady(ctx, adapters, ({ preflight, scoped }) => {
@@ -1622,6 +1757,9 @@ function mountBoardRoutes(
   attention: AttentionCommands,
   deliveries: DecisionDeliveryReads,
   evidence: BoardEvidenceReads,
+  doctor: () => readonly DiagnosticReport[],
+  publish: EvidencePublishCommandHandler,
+  rerequest: WorkAcceptanceRerequestHandler,
 ): void {
   void ctx.inject(['webServer', 'connection'], web => {
     const platform = web as unknown as {
@@ -1630,7 +1768,7 @@ function mountBoardRoutes(
     }
     web.effect(() => {
       const set = createBoardRouteSet({
-        board, connection: platform.connection, commands, decisions, attention, delivery: deliveries, evidence,
+        board, connection: platform.connection, commands, decisions, attention, delivery: deliveries, evidence, doctor, publish, rerequest,
       })
       const disposers: Array<() => void> = []
       try {
@@ -2143,6 +2281,7 @@ export class MyWorkControllerService extends Service implements MyWorkController
   private readonly clock: ClockPort
   /** The attached model-request doctor; absent until `apply` composes the book. */
   private modelRequestDoctor: (() => readonly DiagnosticReport[]) | undefined
+  private operationalDoctor: (() => readonly DiagnosticReport[]) | undefined
   /** The E-03 mount preflight; attached by `apply` after the runtime mount attempt. */
   private hostPreflightReport: HostPreflightReport | undefined
   /** The opt-in read-only `sessionQuery` diagnostic (P-27); attached by `apply`. */
@@ -2195,9 +2334,9 @@ export class MyWorkControllerService extends Service implements MyWorkController
    * `mywork/host-preflight` event by {@link emitHostPreflight}.
    * @param report - the preflight report built at mount.
    */
-  attachHostPreflight(report: HostPreflightReport): void {
+  attachHostPreflight(report: HostPreflightReport, options?: { readonly quiet?: boolean }): void {
     this.hostPreflightReport = report
-    if (report.refused) this.write(`dsh-mywork: host preflight REFUSED (${String(report.refusalCode)})`)
+    if (report.refused && options?.quiet !== true) this.write(`dsh-mywork: host preflight REFUSED (${String(report.refusalCode)})`)
   }
 
   /**
@@ -2277,6 +2416,47 @@ export class MyWorkControllerService extends Service implements MyWorkController
       ])
     }
     return read()
+  }
+
+  attachOperationalDiagnostics(read: () => readonly DiagnosticReport[]): void {
+    this.operationalDoctor = read
+  }
+
+  /** Compose the cached host probes, live storage readings and the model-request book. */
+  doctor(): readonly DiagnosticReport[] {
+    const session = this.sessionQueryDiagnostics()
+    const sessionFinding: DiagnosticReport = Object.freeze({
+      check: 'host.session-query',
+      severity: session?.status === 'refused' ? 'error'
+        : session === undefined || session.code === SESSION_QUERY_DIAGNOSTICS_CODES.listingUnavailable ? 'warning' : 'ok',
+      detail: session === undefined ? 'the session query has not been observed'
+        : `${session.code}${session.sessions === undefined ? '' : `; sessions=${session.sessions.count}`}`,
+    })
+    const operational = this.safeFindings('operational', () => this.operationalDoctor?.() ?? [])
+    const requests = this.safeFindings('model-request', () => this.modelRequestDiagnostics().map(finding =>
+      finding.check === 'model-request.book' && finding.severity === 'error'
+        ? Object.freeze({ check: finding.check, severity: finding.severity, detail: 'the model-request book could not be read' })
+        : finding,
+    ))
+    return Object.freeze([
+      ...this.hostPreflightDiagnostics(),
+      sessionFinding,
+      ...operational,
+      ...requests,
+    ])
+  }
+
+  /** Read one attached source without letting its exception hide every other finding. */
+  private safeFindings(source: string, read: () => readonly DiagnosticReport[]): readonly DiagnosticReport[] {
+    try {
+      return read()
+    } catch {
+      return Object.freeze([Object.freeze({
+        check: `doctor.${source}`,
+        severity: 'error' as const,
+        detail: `the ${source} diagnostic source could not be read`,
+      })])
+    }
   }
 
   /**

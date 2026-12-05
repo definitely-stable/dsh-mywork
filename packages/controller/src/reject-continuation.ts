@@ -86,7 +86,7 @@ import type {
   TaskGraphPort,
   TaskId,
 } from '@dsh-mywork/contracts'
-import { defineOperationMeta } from '@dsh-mywork/core'
+import { defineOperationMeta, requiresWorktree } from '@dsh-mywork/core'
 import { readAttemptWorktree, readLiveAttempt } from '@dsh-mywork/execution'
 import type { MyWorkStore } from '@dsh-mywork/storage'
 
@@ -356,7 +356,8 @@ export function createRejectContinuation(deps: RejectContinuationDeps): RejectCo
       // window would need a decision-kind guard above the read.
       if (admission.kind !== 'worker') return undefined
 
-      if (!registered) {
+      const needsWorktree = requiresWorktree(attempt.workType)
+      if (needsWorktree && !registered) {
         return record({
           at,
           taskId: admission.taskId,
@@ -368,6 +369,16 @@ export function createRejectContinuation(deps: RejectContinuationDeps): RejectCo
             + 'bound no checkout to it and it must not be run in one that belongs to nobody. The task is not '
             + 'moved: the routing is not asked either, because the successor is live and a §9 claim would '
             + 'supersede it',
+        })
+      }
+      if (!needsWorktree && registered) {
+        return record({
+          at,
+          taskId: admission.taskId,
+          attemptId: attempt.id,
+          outcome: 'refused',
+          code: 'CONTRACT_MISMATCH',
+          reason: `the live no-worktree successor "${attempt.id}" unexpectedly holds a worktree row`,
         })
       }
 

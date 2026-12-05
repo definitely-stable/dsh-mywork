@@ -1,0 +1,5 @@
+bench-board: projector …
+bench-board: projector 100: projection: p50=0.233ms p95=0.499ms; json: p50=0.042ms p95=0.087ms
+bench-board: projector 500: projection: p50=1.049ms p95=1.946ms; json: p50=0.216ms p95=0.395ms
+bench-board: projector 1000: projection: p50=2.021ms p95=3.278ms; json: p50=0.461ms p95=0.778ms
+bench-board: projector 2000: projection: p50=4.499ms p95=6.371ms; json: p50=1.136ms p95=1.805ms

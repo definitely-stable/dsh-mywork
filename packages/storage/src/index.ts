@@ -95,6 +95,7 @@ export type {
 } from './outbox.ts'
 export {
   openSqlite,
+  withReadTransaction,
   type OpenSqliteOptions,
   type SqlExecutor,
   type SqliteConnection,
@@ -105,16 +106,22 @@ export {
 export {
   SQLITE_WAL_RESET_BACKPORTS,
   SQLITE_WAL_RESET_FIXED_IN,
+  coherentSqliteBackup,
   compareSqliteVersions,
   parseSqliteVersion,
   readSqliteRuntime,
   sqliteWalResetVerdict,
+  walCheckpointPassive,
+  type CoherentBackupOptions,
+  type CoherentBackupResult,
   type SqliteRuntimeFingerprint,
   type SqliteVersionTriple,
   type SqliteWalResetCode,
   type SqliteWalResetVerdict,
+  type WalCheckpointResult,
 } from './sqlite-runtime.ts'
 export { JOURNAL_TABLE, readMigrationJournal } from './journal-file.ts'
+export { readControllerLease, type StoredControllerLease } from './lease-read.ts'
 export {
   compact,
   pruneAuditEvents,

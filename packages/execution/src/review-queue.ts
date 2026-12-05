@@ -113,7 +113,9 @@ import {
   fail,
   isReviewApprovalCurrent,
   MyWorkError,
+  NON_DIFF_REVIEW_HEAD_PREFIX,
   ok,
+  requiresWorktree,
   ruleOnAutoReview,
   transitionReview,
   type AutoReviewRuling,
@@ -344,12 +346,40 @@ export interface ReviewWorktree {
   readonly baseSha: string
 }
 
+/** Inputs used to derive a deterministic {@link ReviewedArtifact} identity for a non-diff review. */
+export interface NonDiffReviewEvidenceArtifacts {
+  readonly attemptId: AttemptId
+  readonly workerReport: ArtifactRef
+  readonly contextSnapshot: ArtifactRef
+  readonly checkpoint?: ArtifactRef
+}
+
+/**
+ * Derive the immutable {@link ReviewedArtifact} identity for a non-Git, non-diff
+ * review directly from its stored evidence references rather than a Git checkout.
+ */
+export function nonDiffReviewedArtifact(input: NonDiffReviewEvidenceArtifacts): ReviewedArtifact {
+  const payload = JSON.stringify({
+    attemptId: input.attemptId,
+    workerReport: { artifactId: input.workerReport.artifactId, hash: input.workerReport.hash },
+    contextSnapshot: { artifactId: input.contextSnapshot.artifactId, hash: input.contextSnapshot.hash },
+    ...(input.checkpoint === undefined
+      ? {}
+      : { checkpoint: { artifactId: input.checkpoint.artifactId, hash: input.checkpoint.hash } }),
+  })
+  const digest = createHash('sha256').update(payload).digest('hex')
+  return Object.freeze({
+    headSha: `${NON_DIFF_REVIEW_HEAD_PREFIX}${digest.slice(0, 32)}`,
+    diffHash: digest,
+  })
+}
+
 /** Artifact references a reviewer is given (§19, §32, E-22). */
 export interface ReviewEvidenceInput {
   /** The exact artifact under review. */
   readonly reviewed: ReviewedArtifact
-  /** The diff of the attempt. */
-  readonly diff: ArtifactRef
+  /** The diff of the attempt (`git-merge` plans require it; non-Git plans may omit it). */
+  readonly diff?: ArtifactRef
   /** `gate-result` records of the run (§19, E-17); empty when no gate ran. */
   readonly gates: readonly ArtifactRef[]
   /** The report the worker wrote about its own work. */
@@ -376,8 +406,8 @@ export interface ReviewEvidencePackage {
   readonly taskId: TaskId
   /** The artifact under review. */
   readonly reviewed: ReviewedArtifact
-  /** The diff of the attempt. */
-  readonly diff: ArtifactRef
+  /** The diff of the attempt, when the reviewed plan produced one. */
+  readonly diff?: ArtifactRef
   /** `gate-result` records of the run, in the order they were given. */
   readonly gates: readonly ArtifactRef[]
   /** The worker's own report. */
@@ -501,8 +531,8 @@ export interface ApproveReviewCommand {
   readonly expectedRevision: Revision
   /** Who is approving, with its provenance. */
   readonly actor: ReviewActor
-  /** The checkout the artifact is re-read from. */
-  readonly worktree: ReviewWorktree
+  /** The checkout the artifact is re-read from (required for `git-merge` plans; omitted for non-diff reviews). */
+  readonly worktree?: ReviewWorktree
   /** Operation identity. */
   readonly meta: OperationMeta
 }
@@ -589,8 +619,8 @@ export interface ReviewRejectionOutcome {
   readonly attempt?: AttemptRecord
   /** Fence of the new attempt; strictly greater than the reviewed attempt's. */
   readonly fence?: FenceToken
-  /** Identity and directory the next attempt reuses, unchanged. */
-  readonly worktree: ReviewWorktree
+  /** Identity and directory the next attempt reuses, when worktree-isolated. */
+  readonly worktree?: ReviewWorktree
   /**
    * What became of the reviewed attempt's durable checkout binding (R-81): the
    * successor was registered with a copy of that row, or no row was written for it
@@ -620,8 +650,8 @@ export interface RejectReviewCommand extends ReviewRevisionCommand {
   readonly actor: ReviewActor
   /** Findings; the state machine refuses a rejection without them (§18.3). */
   readonly findings: ReviewFindings
-  /** Identity and directory the next attempt reuses. */
-  readonly worktree: ReviewWorktree
+  /** Identity and directory the next attempt reuses (required for `isolated-session`; omitted for `no-worktree`). */
+  readonly worktree?: ReviewWorktree
   /** Controller epoch the new attempt belongs to (§17). */
   readonly controllerEpoch: ControllerEpoch
   /** Lease window of the new attempt, in milliseconds. */
@@ -1495,11 +1525,16 @@ export function createReviewQueue(deps: ReviewQueueDeps): ReviewQueue {
     input: ReviewEvidenceInput,
     assembledAt: EpochMs,
     meta: OperationMeta,
+    requireDiff = true,
   ): Result<ReviewEvidencePackage> {
     const reviewed = readReviewedArtifact(input?.reviewed, 'evidence.reviewed', meta)
     if (!reviewed.ok) return fail(reviewed.error, meta)
-    const diff = readArtifactRef(tx, input?.diff, 'evidence.diff', meta)
-    if (!diff.ok) return fail(diff.error, meta)
+    let diff: ArtifactRef | undefined
+    if (requireDiff || input?.diff !== undefined) {
+      const ref = readArtifactRef(tx, input?.diff, 'evidence.diff', meta)
+      if (!ref.ok) return fail(ref.error, meta)
+      diff = ref.value
+    }
     const workerReport = readArtifactRef(tx, input?.workerReport, 'evidence.workerReport', meta)
     if (!workerReport.ok) return fail(workerReport.error, meta)
     const contextSnapshot = readArtifactRef(tx, input?.contextSnapshot, 'evidence.contextSnapshot', meta)
@@ -1521,7 +1556,7 @@ export function createReviewQueue(deps: ReviewQueueDeps): ReviewQueue {
       attemptId: claim.attemptId,
       taskId: claim.taskId,
       reviewed: reviewed.value,
-      diff: diff.value,
+      ...(diff === undefined ? {} : { diff }),
       gates: Object.freeze(gates),
       workerReport: workerReport.value,
       contextSnapshot: contextSnapshot.value,
@@ -2136,6 +2171,41 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
     })
   }
 
+  /** Re-verify stored non-diff review evidence refs before letting a non-Git approval land. */
+  function verifyNonDiffEvidence(tx: SqlExecutor, stored: ReviewEvidencePackage | undefined, claim: ReviewClaim, meta: OperationMeta): Result<ReviewedArtifact> {
+    if (
+      stored === undefined
+      || stored.reviewed.headSha !== claim.headSha
+      || stored.reviewed.diffHash !== claim.diffHash
+    ) {
+      return refuse(
+        'STALE_APPROVAL',
+        `dsh-mywork: review "${claim.reviewId}" has no current non-diff evidence package`,
+        { reviewId: claim.reviewId },
+        meta,
+      )
+    }
+    const refs: readonly (readonly [string, ArtifactRef])[] = [
+      ['evidence.workerReport', stored.workerReport],
+      ['evidence.contextSnapshot', stored.contextSnapshot],
+      ...(stored.diff === undefined ? [] : [['evidence.diff', stored.diff] as const]),
+      ...(stored.checkpoint === undefined ? [] : [['evidence.checkpoint', stored.checkpoint] as const]),
+      ...stored.gates.map((gate, index) => [`evidence.gates[${index}]`, gate] as const),
+    ]
+    for (const [field, ref] of refs) {
+      const verified = readArtifactRef(tx, ref, field, meta)
+      if (!verified.ok) {
+        return refuse(
+          'STALE_APPROVAL',
+          `dsh-mywork: non-diff evidence "${field}" for review "${claim.reviewId}" failed verification: ${verified.error.message}`,
+          { reviewId: claim.reviewId, field },
+          meta,
+        )
+      }
+    }
+    return ok(Object.freeze({ headSha: stored.reviewed.headSha, diffHash: stored.reviewed.diffHash }), meta)
+  }
+
   return {
     async requestReview(command: RequestReviewCommand): Promise<Result<ReviewRequestOutcome>> {
       const meta = command.meta
@@ -2158,6 +2228,7 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
       // `git-merge` plan keeps the unchanged gate-results check: the relaxation
       // is plan-scoped and cannot leak to `code`.
       const plan = resolveWorkTypePlan(attempt.value.workType)
+      const requireDiff = plan.integration === 'git-merge'
       let admittedGates: readonly GateAdmission['results'][number][] = Object.freeze([])
       if (plan.integration === 'git-merge') {
         // §19, E-17: no passing required gate for this exact head means no review.
@@ -2207,7 +2278,7 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
           const stored = evidenceOfClaim(tx, claim)
           // The offered package is assembled at the stored instant, so a retry of
           // the same request compares its content rather than its assembling time.
-          const offered = assembleEvidence(tx, claim, command.evidence, stored?.assembledAt ?? at, meta)
+          const offered = assembleEvidence(tx, claim, command.evidence, stored?.assembledAt ?? at, meta, requireDiff)
           if (!offered.ok) return fail(offered.error, meta)
           if (stored === undefined || stored.fingerprint !== offered.value.fingerprint) {
             return refuse(
@@ -2237,7 +2308,7 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
           requestedAt: at,
           updatedAt: at,
         })
-        const evidence = assembleEvidence(tx, claim, command.evidence, at, meta)
+        const evidence = assembleEvidence(tx, claim, command.evidence, at, meta, requireDiff)
         if (!evidence.ok) return fail(evidence.error, meta)
         tx.run(
           `INSERT INTO ${REVIEW_CLAIM_TABLE}
@@ -2460,18 +2531,13 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
 
     async approveReview(command: ApproveReviewCommand): Promise<Result<ReviewApprovalOutcome>> {
       const meta = command.meta
-      if (git === undefined) {
-        return refuse(
-          'ADAPTER_UNAVAILABLE',
-          "dsh-mywork: approving a review needs the git port, because the artifact is re-read from the checkout rather than taken on the caller's word (§19)",
-          { reviewId: command.reviewId },
-          meta,
-        )
-      }
-      const claim = store.transaction(tx => {
+      const loaded = store.transaction(tx => {
         assertSchema(tx)
-        return readClaim(tx, command.reviewId)
+        const claim = readClaim(tx, command.reviewId)
+        const attempt = claim === undefined ? undefined : readAttempt(tx, claim.attemptId)
+        return { claim, attempt }
       })
+      const claim = loaded.claim
       if (claim === undefined) {
         return refuse('TASK_CONFLICT', `dsh-mywork: review "${command.reviewId}" does not exist`, { reviewId: command.reviewId }, meta)
       }
@@ -2494,11 +2560,31 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
         )
       }
 
-      const head = await git.resolveHead(command.worktree.cwd, meta)
-      if (!head.ok) return fail(head.error, meta)
-      const diff = await git.diffHash(command.worktree.cwd, command.worktree.baseSha, head.value, meta)
-      if (!diff.ok) return fail(diff.error, meta)
-      const current: ReviewedArtifact = Object.freeze({ headSha: head.value, diffHash: diff.value })
+      const plan = resolveWorkTypePlan(loaded.attempt?.workType)
+      let gitCurrent: ReviewedArtifact | undefined
+      if (plan.integration === 'git-merge') {
+        if (git === undefined) {
+          return refuse(
+            'ADAPTER_UNAVAILABLE',
+            "dsh-mywork: approving a review needs the git port, because the artifact is re-read from the checkout rather than taken on the caller's word (§19)",
+            { reviewId: command.reviewId },
+            meta,
+          )
+        }
+        if (command.worktree === undefined) {
+          return refuse(
+            'CONTRACT_MISMATCH',
+            `dsh-mywork: approving code review "${command.reviewId}" requires the checkout worktree`,
+            { reviewId: command.reviewId },
+            meta,
+          )
+        }
+        const head = await git.resolveHead(command.worktree.cwd, meta)
+        if (!head.ok) return fail(head.error, meta)
+        const diff = await git.diffHash(command.worktree.cwd, command.worktree.baseSha, head.value, meta)
+        if (!diff.ok) return fail(diff.error, meta)
+        gitCurrent = Object.freeze({ headSha: head.value, diffHash: diff.value })
+      }
       const at = clock.now()
 
       return store.transaction(tx => {
@@ -2509,6 +2595,14 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
         }
         if (command.expectedRevision !== stored.revision) {
           return staleRevision(tx, stored, command.expectedRevision, meta)
+        }
+        let current: ReviewedArtifact
+        if (gitCurrent !== undefined) {
+          current = gitCurrent
+        } else {
+          const verified = verifyNonDiffEvidence(tx, evidenceOfClaim(tx, stored), stored, meta)
+          if (!verified.ok) return fail(verified.error, meta)
+          current = verified.value
         }
         const review = toReview(stored, findingsOf(tx, stored))
 
@@ -2620,10 +2714,24 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
         }
       }
 
-      const attempts = store.transaction(tx => {
+      const reviewedMeta = store.transaction(tx => {
         assertSchema(tx)
-        return tx.all('SELECT attempt_id FROM attempt WHERE task_id = ? ORDER BY created_at, attempt_id', claim.taskId).length
+        const reviewedAttempt = readAttempt(tx, claim.attemptId)
+        return {
+          attempts: tx.all('SELECT attempt_id FROM attempt WHERE task_id = ? ORDER BY created_at, attempt_id', claim.taskId).length,
+          reviewedAttempt,
+        }
       })
+      const needsWorktree = requiresWorktree(reviewedMeta.reviewedAttempt?.workType)
+      if (needsWorktree && command.worktree === undefined) {
+        return refuse(
+          'CONTRACT_MISMATCH',
+          `dsh-mywork: rejecting review "${claim.reviewId}" requires the checkout worktree for isolated-session work`,
+          { reviewId: claim.reviewId },
+          meta,
+        )
+      }
+      const attempts = reviewedMeta.attempts
       const loopLimit = resolveReviewLoopLimit(command.budget, deps.maxReviewLoops)
       const exhausted = attempts >= loopLimit
       const requestedReason = command.attentionReason ?? 'retry-budget-exhausted'
@@ -2683,7 +2791,7 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
               claim: settledClaim(tx, stored.reviewId, 'was rejected'),
               review: rejected.value.review,
               taskState: targetState,
-              worktree: command.worktree,
+              ...(command.worktree === undefined ? {} : { worktree: command.worktree }),
               // The limit was reached, so no successor exists and no row was written
               // for one: the field reports a missing successor binding, never a copy.
               worktreeBinding: 'absent' as const,
@@ -2740,7 +2848,7 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
         // the order load-bearing. A reviewed attempt that holds no row leaves the
         // successor without one: the queue does not fabricate a directory, and the
         // outcome says so.
-        const reviewedBinding = readAttemptWorktree(tx, stored.attemptId)
+        const reviewedBinding = needsWorktree ? readAttemptWorktree(tx, stored.attemptId) : undefined
         if (reviewedBinding !== undefined) {
           insertAttemptWorktree(tx, {
             attemptId: attempt.id,
@@ -2757,7 +2865,7 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
             taskState: targetState,
             attempt,
             fence: attempt.fence,
-            worktree: command.worktree,
+            ...(command.worktree === undefined ? {} : { worktree: command.worktree }),
             worktreeBinding: reviewedBinding === undefined ? ('absent' as const) : ('copied' as const),
             session: freshSessionPlan(),
             handoff,
@@ -2774,12 +2882,10 @@ function approvalArtifactId(reviewId: ReviewId, artifact: ReviewedArtifact): str
       // requires. The domain allows `needs-attention → ready`, so nothing but this
       // guard stops it.
       if (exhausted) return settled
-      // A successor with no binding row has nothing to be continued into — a worker
-      // would refuse it with `NO_WORKTREE` — so the task is not handed back to the
-      // scheduler on that branch either. It stays in `changes-requested` carrying
-      // `worktreeBinding: 'absent'`, which is the honest statement that this reject
-      // could not be prepared for a retry.
-      if (settled.value.worktreeBinding === 'absent') return settled
+      // A worktree-isolated successor with no binding row has nothing to be
+      // continued into — a worker would refuse it with `NO_WORKTREE`. A
+      // `no-worktree` successor holds no row intentionally and reopens cleanly.
+      if (needsWorktree && settled.value.worktreeBinding === 'absent') return settled
 
       // R-81б: the named writer of `changes-requested → ready`. It runs **after** the
       // transaction above has committed, and that order is load-bearing: a scheduler

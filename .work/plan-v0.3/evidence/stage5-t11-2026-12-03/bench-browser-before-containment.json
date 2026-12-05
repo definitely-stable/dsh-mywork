@@ -1,0 +1,3450 @@
+{
+  "schema": "mywork.bench-board/v1",
+  "generatedAt": "2026-12-03T18:04:04.577Z",
+  "mode": "browser",
+  "quick": false,
+  "seed": 7,
+  "counts": [
+    100,
+    500,
+    1000,
+    2000
+  ],
+  "cold": 5,
+  "warm": 50,
+  "environment": {
+    "node": "24.22.1",
+    "sqlite": "3.53.4",
+    "platform": "win32",
+    "arch": "x64",
+    "cpus": 8,
+    "repoHead": "b619b263baaa97a90d96c81ffc23fc96d1e4dcf5",
+    "sourceDirty": true,
+    "built": {
+      "contracts": true,
+      "core": true,
+      "controller": true,
+      "storage": true,
+      "execution": true,
+      "beads": true
+    }
+  },
+  "results": {
+    "browser": [
+      {
+        "count": 100,
+        "samples": {
+          "cold": [
+            {
+              "index": 0,
+              "kind": "cold",
+              "totalMs": 86.6,
+              "spans": {
+                "transfer": 8,
+                "client.apply": 61,
+                "dom.commit": 61,
+                "scroll": 10
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 1,
+              "heapBytes": 2825378
+            },
+            {
+              "index": 1,
+              "kind": "cold",
+              "totalMs": 49.9,
+              "spans": {
+                "transfer": 2.5,
+                "client.apply": 29.4,
+                "dom.commit": 29.4,
+                "scroll": 16.3
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 4708517
+            },
+            {
+              "index": 2,
+              "kind": "cold",
+              "totalMs": 40,
+              "spans": {
+                "transfer": 2.1,
+                "client.apply": 26.6,
+                "dom.commit": 26.6,
+                "scroll": 10
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 5788275
+            },
+            {
+              "index": 3,
+              "kind": "cold",
+              "totalMs": 47,
+              "spans": {
+                "transfer": 2.2,
+                "client.apply": 26.6,
+                "dom.commit": 26.6,
+                "scroll": 17
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 7298249
+            },
+            {
+              "index": 4,
+              "kind": "cold",
+              "totalMs": 46.6,
+              "spans": {
+                "transfer": 2.6,
+                "client.apply": 28.4,
+                "dom.commit": 28.4,
+                "scroll": 14.3
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 9246219
+            }
+          ],
+          "warm": [
+            {
+              "index": 0,
+              "kind": "warm",
+              "totalMs": 32.9,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 32.9,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 11190537
+            },
+            {
+              "index": 1,
+              "kind": "warm",
+              "totalMs": 48.1,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48.1,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 11308773
+            },
+            {
+              "index": 2,
+              "kind": "warm",
+              "totalMs": 49.9,
+              "spans": {
+                "client.apply": 0.2,
+                "dom.commit": 49.9,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 11922541
+            },
+            {
+              "index": 3,
+              "kind": "warm",
+              "totalMs": 47.3,
+              "spans": {
+                "client.apply": 0.2,
+                "dom.commit": 47.4,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 11922541
+            },
+            {
+              "index": 4,
+              "kind": "warm",
+              "totalMs": 49.3,
+              "spans": {
+                "client.apply": 0.2,
+                "dom.commit": 49.3,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 11585377
+            },
+            {
+              "index": 5,
+              "kind": "warm",
+              "totalMs": 48.6,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48.6,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 11585377
+            },
+            {
+              "index": 6,
+              "kind": "warm",
+              "totalMs": 48.6,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48.6,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 12839537
+            },
+            {
+              "index": 7,
+              "kind": "warm",
+              "totalMs": 48.3,
+              "spans": {
+                "client.apply": 0.2,
+                "dom.commit": 48.3,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 12839537
+            },
+            {
+              "index": 8,
+              "kind": "warm",
+              "totalMs": 49.2,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 49.2,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 14136649
+            },
+            {
+              "index": 9,
+              "kind": "warm",
+              "totalMs": 48.2,
+              "spans": {
+                "client.apply": 0.2,
+                "dom.commit": 48.2,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 14136649
+            },
+            {
+              "index": 10,
+              "kind": "warm",
+              "totalMs": 49.7,
+              "spans": {
+                "client.apply": 0.2,
+                "dom.commit": 49.7,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 15279557
+            },
+            {
+              "index": 11,
+              "kind": "warm",
+              "totalMs": 44,
+              "spans": {
+                "client.apply": 0.2,
+                "dom.commit": 44,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 15279557
+            },
+            {
+              "index": 12,
+              "kind": "warm",
+              "totalMs": 48.7,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48.7,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 4550556
+            },
+            {
+              "index": 13,
+              "kind": "warm",
+              "totalMs": 48.3,
+              "spans": {
+                "client.apply": 0.2,
+                "dom.commit": 48.3,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 4550556
+            },
+            {
+              "index": 14,
+              "kind": "warm",
+              "totalMs": 48.8,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48.8,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 5605876
+            },
+            {
+              "index": 15,
+              "kind": "warm",
+              "totalMs": 49.4,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 49.4,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 6133552
+            },
+            {
+              "index": 16,
+              "kind": "warm",
+              "totalMs": 47.6,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 47.6,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 6133552
+            },
+            {
+              "index": 17,
+              "kind": "warm",
+              "totalMs": 48.7,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48.7,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 7194812
+            },
+            {
+              "index": 18,
+              "kind": "warm",
+              "totalMs": 48.5,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48.5,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 7722460
+            },
+            {
+              "index": 19,
+              "kind": "warm",
+              "totalMs": 48.4,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48.4,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 7722460
+            },
+            {
+              "index": 20,
+              "kind": "warm",
+              "totalMs": 48,
+              "spans": {
+                "client.apply": 0.2,
+                "dom.commit": 48,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 8820060
+            },
+            {
+              "index": 21,
+              "kind": "warm",
+              "totalMs": 48.3,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48.4,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 8820060
+            },
+            {
+              "index": 22,
+              "kind": "warm",
+              "totalMs": 48.8,
+              "spans": {
+                "client.apply": 0.2,
+                "dom.commit": 48.8,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 9904520
+            },
+            {
+              "index": 23,
+              "kind": "warm",
+              "totalMs": 49.4,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 49.4,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 4405180
+            },
+            {
+              "index": 24,
+              "kind": "warm",
+              "totalMs": 48,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 4405180
+            },
+            {
+              "index": 25,
+              "kind": "warm",
+              "totalMs": 48.8,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48.8,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 5471564
+            },
+            {
+              "index": 26,
+              "kind": "warm",
+              "totalMs": 48.9,
+              "spans": {
+                "client.apply": 0.2,
+                "dom.commit": 48.9,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 5998092
+            },
+            {
+              "index": 27,
+              "kind": "warm",
+              "totalMs": 47.9,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 47.9,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 5998092
+            },
+            {
+              "index": 28,
+              "kind": "warm",
+              "totalMs": 49.7,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 49.7,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 7051908
+            },
+            {
+              "index": 29,
+              "kind": "warm",
+              "totalMs": 47.1,
+              "spans": {
+                "client.apply": 0,
+                "dom.commit": 47.1,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 7051908
+            },
+            {
+              "index": 30,
+              "kind": "warm",
+              "totalMs": 48.9,
+              "spans": {
+                "client.apply": 0.2,
+                "dom.commit": 48.9,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 8104904
+            },
+            {
+              "index": 31,
+              "kind": "warm",
+              "totalMs": 48.7,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48.7,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 8104904
+            },
+            {
+              "index": 32,
+              "kind": "warm",
+              "totalMs": 50.2,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 50.2,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 9159792
+            },
+            {
+              "index": 33,
+              "kind": "warm",
+              "totalMs": 47,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 47,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 9159792
+            },
+            {
+              "index": 34,
+              "kind": "warm",
+              "totalMs": 48.9,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48.9,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 10212812
+            },
+            {
+              "index": 35,
+              "kind": "warm",
+              "totalMs": 47.8,
+              "spans": {
+                "client.apply": 0.2,
+                "dom.commit": 47.8,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 10212812
+            },
+            {
+              "index": 36,
+              "kind": "warm",
+              "totalMs": 49.6,
+              "spans": {
+                "client.apply": 0.2,
+                "dom.commit": 49.6,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 5241648
+            },
+            {
+              "index": 37,
+              "kind": "warm",
+              "totalMs": 48.9,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48.9,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 5768056
+            },
+            {
+              "index": 38,
+              "kind": "warm",
+              "totalMs": 48.9,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48.9,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 5768056
+            },
+            {
+              "index": 39,
+              "kind": "warm",
+              "totalMs": 49.3,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 49.3,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 6832096
+            },
+            {
+              "index": 40,
+              "kind": "warm",
+              "totalMs": 47.1,
+              "spans": {
+                "client.apply": 0.3,
+                "dom.commit": 47.1,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 6832096
+            },
+            {
+              "index": 41,
+              "kind": "warm",
+              "totalMs": 48,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 7887928
+            },
+            {
+              "index": 42,
+              "kind": "warm",
+              "totalMs": 50.4,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 50.4,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 8414124
+            },
+            {
+              "index": 43,
+              "kind": "warm",
+              "totalMs": 48.1,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48.1,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 8414124
+            },
+            {
+              "index": 44,
+              "kind": "warm",
+              "totalMs": 49.1,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 49.1,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 9485496
+            },
+            {
+              "index": 45,
+              "kind": "warm",
+              "totalMs": 47.8,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 47.8,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 9485496
+            },
+            {
+              "index": 46,
+              "kind": "warm",
+              "totalMs": 48.8,
+              "spans": {
+                "client.apply": 0.2,
+                "dom.commit": 48.8,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 10536684
+            },
+            {
+              "index": 47,
+              "kind": "warm",
+              "totalMs": 48.2,
+              "spans": {
+                "client.apply": 0.2,
+                "dom.commit": 48.2,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 10536684
+            },
+            {
+              "index": 48,
+              "kind": "warm",
+              "totalMs": 48.4,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48.4,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 5568812
+            },
+            {
+              "index": 49,
+              "kind": "warm",
+              "totalMs": 48.6,
+              "spans": {
+                "client.apply": 0.1,
+                "dom.commit": 48.6,
+                "scroll": 0
+              },
+              "bytes": 24911,
+              "cards": 100,
+              "longTasks": 0,
+              "heapBytes": 6100608
+            }
+          ]
+        },
+        "stats": {
+          "transfer": {
+            "cold": {
+              "n": 5,
+              "min": 2.1,
+              "p50": 2.5,
+              "p95": 6.92,
+              "max": 8,
+              "mean": 3.48
+            },
+            "warm": {
+              "n": 0
+            }
+          },
+          "client.apply": {
+            "cold": {
+              "n": 5,
+              "min": 26.6,
+              "p50": 28.4,
+              "p95": 54.68,
+              "max": 61,
+              "mean": 34.4
+            },
+            "warm": {
+              "n": 50,
+              "min": 0,
+              "p50": 0.1,
+              "p95": 0.2,
+              "max": 0.4,
+              "mean": 0.14
+            }
+          },
+          "dom.commit": {
+            "cold": {
+              "n": 5,
+              "min": 26.6,
+              "p50": 28.4,
+              "p95": 54.68,
+              "max": 61,
+              "mean": 34.4
+            },
+            "warm": {
+              "n": 50,
+              "min": 32.9,
+              "p50": 48.6,
+              "p95": 49.81,
+              "max": 50.4,
+              "mean": 48.206
+            }
+          },
+          "scroll": {
+            "cold": {
+              "n": 5,
+              "min": 10,
+              "p50": 14.3,
+              "p95": 16.86,
+              "max": 17,
+              "mean": 13.52
+            },
+            "warm": {
+              "n": 50,
+              "min": 0,
+              "p50": 0,
+              "p95": 0,
+              "max": 0,
+              "mean": 0
+            }
+          }
+        }
+      },
+      {
+        "count": 500,
+        "samples": {
+          "cold": [
+            {
+              "index": 0,
+              "kind": "cold",
+              "totalMs": 255.4,
+              "spans": {
+                "transfer": 4.9,
+                "client.apply": 245.1,
+                "dom.commit": 245.1,
+                "scroll": 3.4
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 2,
+              "heapBytes": 11208969
+            },
+            {
+              "index": 1,
+              "kind": "cold",
+              "totalMs": 294,
+              "spans": {
+                "transfer": 3.6,
+                "client.apply": 280.7,
+                "dom.commit": 280.7,
+                "scroll": 8.1
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 2,
+              "heapBytes": 9442647
+            },
+            {
+              "index": 2,
+              "kind": "cold",
+              "totalMs": 245.2,
+              "spans": {
+                "transfer": 5.3,
+                "client.apply": 224.3,
+                "dom.commit": 224.3,
+                "scroll": 13.2
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 2,
+              "heapBytes": 14584193
+            },
+            {
+              "index": 3,
+              "kind": "cold",
+              "totalMs": 184.1,
+              "spans": {
+                "transfer": 3.8,
+                "client.apply": 172.4,
+                "dom.commit": 172.4,
+                "scroll": 6.6
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 2,
+              "heapBytes": 19516315
+            },
+            {
+              "index": 4,
+              "kind": "cold",
+              "totalMs": 165.4,
+              "spans": {
+                "transfer": 3.3,
+                "client.apply": 146.1,
+                "dom.commit": 146.1,
+                "scroll": 14.6
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 2,
+              "heapBytes": 24475437
+            }
+          ],
+          "warm": [
+            {
+              "index": 0,
+              "kind": "warm",
+              "totalMs": 37.4,
+              "spans": {
+                "client.apply": 1,
+                "dom.commit": 37.5,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 22987823
+            },
+            {
+              "index": 1,
+              "kind": "warm",
+              "totalMs": 44.9,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 44.9,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 27161435
+            },
+            {
+              "index": 2,
+              "kind": "warm",
+              "totalMs": 48.1,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 48.1,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 29879631
+            },
+            {
+              "index": 3,
+              "kind": "warm",
+              "totalMs": 46.6,
+              "spans": {
+                "client.apply": 0.3,
+                "dom.commit": 46.6,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 29879631
+            },
+            {
+              "index": 4,
+              "kind": "warm",
+              "totalMs": 46.9,
+              "spans": {
+                "client.apply": 0.5,
+                "dom.commit": 46.9,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 35086627
+            },
+            {
+              "index": 5,
+              "kind": "warm",
+              "totalMs": 48.3,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 48.3,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 37754387
+            },
+            {
+              "index": 6,
+              "kind": "warm",
+              "totalMs": 46.5,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 46.5,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 37754387
+            },
+            {
+              "index": 7,
+              "kind": "warm",
+              "totalMs": 47.1,
+              "spans": {
+                "client.apply": 0.3,
+                "dom.commit": 47.1,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 42884259
+            },
+            {
+              "index": 8,
+              "kind": "warm",
+              "totalMs": 47.4,
+              "spans": {
+                "client.apply": 0.5,
+                "dom.commit": 47.4,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 45358463
+            },
+            {
+              "index": 9,
+              "kind": "warm",
+              "totalMs": 46.8,
+              "spans": {
+                "client.apply": 0.5,
+                "dom.commit": 46.8,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 45358463
+            },
+            {
+              "index": 10,
+              "kind": "warm",
+              "totalMs": 46.6,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 46.6,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 50491187
+            },
+            {
+              "index": 11,
+              "kind": "warm",
+              "totalMs": 48.1,
+              "spans": {
+                "client.apply": 0.3,
+                "dom.commit": 48.1,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 53152547
+            },
+            {
+              "index": 12,
+              "kind": "warm",
+              "totalMs": 46.5,
+              "spans": {
+                "client.apply": 0.3,
+                "dom.commit": 46.5,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 53152547
+            },
+            {
+              "index": 13,
+              "kind": "warm",
+              "totalMs": 46.4,
+              "spans": {
+                "client.apply": 0.5,
+                "dom.commit": 46.4,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 7988190
+            },
+            {
+              "index": 14,
+              "kind": "warm",
+              "totalMs": 43.6,
+              "spans": {
+                "client.apply": 0.5,
+                "dom.commit": 43.6,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 10466166
+            },
+            {
+              "index": 15,
+              "kind": "warm",
+              "totalMs": 48.2,
+              "spans": {
+                "client.apply": 0.3,
+                "dom.commit": 48.2,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 13133870
+            },
+            {
+              "index": 16,
+              "kind": "warm",
+              "totalMs": 45.2,
+              "spans": {
+                "client.apply": 0.6,
+                "dom.commit": 45.2,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 13133870
+            },
+            {
+              "index": 17,
+              "kind": "warm",
+              "totalMs": 47,
+              "spans": {
+                "client.apply": 0.3,
+                "dom.commit": 47,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 18273082
+            },
+            {
+              "index": 18,
+              "kind": "warm",
+              "totalMs": 46.7,
+              "spans": {
+                "client.apply": 0.5,
+                "dom.commit": 46.7,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 18273082
+            },
+            {
+              "index": 19,
+              "kind": "warm",
+              "totalMs": 47.8,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 47.8,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 23404026
+            },
+            {
+              "index": 20,
+              "kind": "warm",
+              "totalMs": 46.8,
+              "spans": {
+                "client.apply": 0.5,
+                "dom.commit": 46.8,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 25870622
+            },
+            {
+              "index": 21,
+              "kind": "warm",
+              "totalMs": 47,
+              "spans": {
+                "client.apply": 0.3,
+                "dom.commit": 47,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 25870622
+            },
+            {
+              "index": 22,
+              "kind": "warm",
+              "totalMs": 45.9,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 45.9,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 30999610
+            },
+            {
+              "index": 23,
+              "kind": "warm",
+              "totalMs": 47.9,
+              "spans": {
+                "client.apply": 0.5,
+                "dom.commit": 47.9,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 33661930
+            },
+            {
+              "index": 24,
+              "kind": "warm",
+              "totalMs": 46.2,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 46.2,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 33661930
+            },
+            {
+              "index": 25,
+              "kind": "warm",
+              "totalMs": 47.1,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 47.1,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 38791498
+            },
+            {
+              "index": 26,
+              "kind": "warm",
+              "totalMs": 46.7,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 46.7,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 41258130
+            },
+            {
+              "index": 27,
+              "kind": "warm",
+              "totalMs": 46.3,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 46.3,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 43920402
+            },
+            {
+              "index": 28,
+              "kind": "warm",
+              "totalMs": 46.6,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 46.6,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 43920402
+            },
+            {
+              "index": 29,
+              "kind": "warm",
+              "totalMs": 47.1,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 47.1,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 27559446
+            },
+            {
+              "index": 30,
+              "kind": "warm",
+              "totalMs": 48,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 48,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 30029946
+            },
+            {
+              "index": 31,
+              "kind": "warm",
+              "totalMs": 46.6,
+              "spans": {
+                "client.apply": 0.3,
+                "dom.commit": 46.6,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 30029946
+            },
+            {
+              "index": 32,
+              "kind": "warm",
+              "totalMs": 47.9,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 47.9,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 35169750
+            },
+            {
+              "index": 33,
+              "kind": "warm",
+              "totalMs": 47.8,
+              "spans": {
+                "client.apply": 0.5,
+                "dom.commit": 47.8,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 37831594
+            },
+            {
+              "index": 34,
+              "kind": "warm",
+              "totalMs": 46.4,
+              "spans": {
+                "client.apply": 0.3,
+                "dom.commit": 46.4,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 37831594
+            },
+            {
+              "index": 35,
+              "kind": "warm",
+              "totalMs": 48.7,
+              "spans": {
+                "client.apply": 0.3,
+                "dom.commit": 48.7,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 43099130
+            },
+            {
+              "index": 36,
+              "kind": "warm",
+              "totalMs": 46.8,
+              "spans": {
+                "client.apply": 0.5,
+                "dom.commit": 46.8,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 43099130
+            },
+            {
+              "index": 37,
+              "kind": "warm",
+              "totalMs": 47.3,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 47.3,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 48175922
+            },
+            {
+              "index": 38,
+              "kind": "warm",
+              "totalMs": 47.3,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 47.3,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 50838198
+            },
+            {
+              "index": 39,
+              "kind": "warm",
+              "totalMs": 47.6,
+              "spans": {
+                "client.apply": 0.3,
+                "dom.commit": 47.6,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 8009271
+            },
+            {
+              "index": 40,
+              "kind": "warm",
+              "totalMs": 47.7,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 47.7,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 10487295
+            },
+            {
+              "index": 41,
+              "kind": "warm",
+              "totalMs": 46.4,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 46.4,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 10487295
+            },
+            {
+              "index": 42,
+              "kind": "warm",
+              "totalMs": 48,
+              "spans": {
+                "client.apply": 0.5,
+                "dom.commit": 48,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 15625031
+            },
+            {
+              "index": 43,
+              "kind": "warm",
+              "totalMs": 46.5,
+              "spans": {
+                "client.apply": 0.3,
+                "dom.commit": 46.5,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 15625031
+            },
+            {
+              "index": 44,
+              "kind": "warm",
+              "totalMs": 48.7,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 48.7,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 20801103
+            },
+            {
+              "index": 45,
+              "kind": "warm",
+              "totalMs": 46.8,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 46.8,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 20801103
+            },
+            {
+              "index": 46,
+              "kind": "warm",
+              "totalMs": 47.2,
+              "spans": {
+                "client.apply": 0.3,
+                "dom.commit": 47.2,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 25894819
+            },
+            {
+              "index": 47,
+              "kind": "warm",
+              "totalMs": 46.2,
+              "spans": {
+                "client.apply": 0.3,
+                "dom.commit": 46.2,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 25894819
+            },
+            {
+              "index": 48,
+              "kind": "warm",
+              "totalMs": 46.6,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 46.6,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 31023831
+            },
+            {
+              "index": 49,
+              "kind": "warm",
+              "totalMs": 47.6,
+              "spans": {
+                "client.apply": 0.4,
+                "dom.commit": 47.6,
+                "scroll": 0
+              },
+              "bytes": 122663,
+              "cards": 500,
+              "longTasks": 0,
+              "heapBytes": 33686115
+            }
+          ]
+        },
+        "stats": {
+          "transfer": {
+            "cold": {
+              "n": 5,
+              "min": 3.3,
+              "p50": 3.8,
+              "p95": 5.22,
+              "max": 5.3,
+              "mean": 4.18
+            },
+            "warm": {
+              "n": 0
+            }
+          },
+          "client.apply": {
+            "cold": {
+              "n": 5,
+              "min": 146.1,
+              "p50": 224.3,
+              "p95": 273.58,
+              "max": 280.7,
+              "mean": 213.72
+            },
+            "warm": {
+              "n": 50,
+              "min": 0.3,
+              "p50": 0.4,
+              "p95": 0.5,
+              "max": 1,
+              "mean": 0.41
+            }
+          },
+          "dom.commit": {
+            "cold": {
+              "n": 5,
+              "min": 146.1,
+              "p50": 224.3,
+              "p95": 273.58,
+              "max": 280.7,
+              "mean": 213.72
+            },
+            "warm": {
+              "n": 50,
+              "min": 37.5,
+              "p50": 46.85,
+              "p95": 48.255,
+              "max": 48.7,
+              "mean": 46.798
+            }
+          },
+          "scroll": {
+            "cold": {
+              "n": 5,
+              "min": 3.4,
+              "p50": 8.1,
+              "p95": 14.32,
+              "max": 14.6,
+              "mean": 9.18
+            },
+            "warm": {
+              "n": 50,
+              "min": 0,
+              "p50": 0,
+              "p95": 0,
+              "max": 0,
+              "mean": 0
+            }
+          }
+        }
+      },
+      {
+        "count": 1000,
+        "samples": {
+          "cold": [
+            {
+              "index": 0,
+              "kind": "cold",
+              "totalMs": 412.2,
+              "spans": {
+                "transfer": 4.3,
+                "client.apply": 402.6,
+                "dom.commit": 402.6,
+                "scroll": 4
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 2,
+              "heapBytes": 42328577
+            },
+            {
+              "index": 1,
+              "kind": "cold",
+              "totalMs": 395.6,
+              "spans": {
+                "transfer": 4.3,
+                "client.apply": 381.7,
+                "dom.commit": 381.7,
+                "scroll": 8
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 2,
+              "heapBytes": 30817317
+            },
+            {
+              "index": 2,
+              "kind": "cold",
+              "totalMs": 422.7,
+              "spans": {
+                "transfer": 3.7,
+                "client.apply": 402.1,
+                "dom.commit": 402.1,
+                "scroll": 15.6
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 2,
+              "heapBytes": 7659077
+            },
+            {
+              "index": 3,
+              "kind": "cold",
+              "totalMs": 392.9,
+              "spans": {
+                "transfer": 3.8,
+                "client.apply": 379.4,
+                "dom.commit": 379.4,
+                "scroll": 8.4
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 2,
+              "heapBytes": 16239278
+            },
+            {
+              "index": 4,
+              "kind": "cold",
+              "totalMs": 387,
+              "spans": {
+                "transfer": 3.6,
+                "client.apply": 372.7,
+                "dom.commit": 372.7,
+                "scroll": 9.4
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 2,
+              "heapBytes": 24664614
+            }
+          ],
+          "warm": [
+            {
+              "index": 0,
+              "kind": "warm",
+              "totalMs": 43.4,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 43.4,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 29233478
+            },
+            {
+              "index": 1,
+              "kind": "warm",
+              "totalMs": 45.2,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 45.2,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 29233478
+            },
+            {
+              "index": 2,
+              "kind": "warm",
+              "totalMs": 45.7,
+              "spans": {
+                "client.apply": 0.8,
+                "dom.commit": 45.7,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 39763858
+            },
+            {
+              "index": 3,
+              "kind": "warm",
+              "totalMs": 44.7,
+              "spans": {
+                "client.apply": 0.8,
+                "dom.commit": 44.7,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 39763858
+            },
+            {
+              "index": 4,
+              "kind": "warm",
+              "totalMs": 46.4,
+              "spans": {
+                "client.apply": 0.6,
+                "dom.commit": 46.4,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 39260714
+            },
+            {
+              "index": 5,
+              "kind": "warm",
+              "totalMs": 44.2,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 44.2,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 39260714
+            },
+            {
+              "index": 6,
+              "kind": "warm",
+              "totalMs": 43.9,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 43.9,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 49064222
+            },
+            {
+              "index": 7,
+              "kind": "warm",
+              "totalMs": 45.6,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 45.6,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 53972194
+            },
+            {
+              "index": 8,
+              "kind": "warm",
+              "totalMs": 43.9,
+              "spans": {
+                "client.apply": 0.8,
+                "dom.commit": 43.9,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 53972194
+            },
+            {
+              "index": 9,
+              "kind": "warm",
+              "totalMs": 44.9,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 44.9,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 63783042
+            },
+            {
+              "index": 10,
+              "kind": "warm",
+              "totalMs": 51,
+              "spans": {
+                "client.apply": 0.9,
+                "dom.commit": 51,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 68685038
+            },
+            {
+              "index": 11,
+              "kind": "warm",
+              "totalMs": 44.3,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 44.3,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 51988082
+            },
+            {
+              "index": 12,
+              "kind": "warm",
+              "totalMs": 44.5,
+              "spans": {
+                "client.apply": 0.6,
+                "dom.commit": 44.5,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 51988082
+            },
+            {
+              "index": 13,
+              "kind": "warm",
+              "totalMs": 45.4,
+              "spans": {
+                "client.apply": 0.6,
+                "dom.commit": 45.4,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 61794350
+            },
+            {
+              "index": 14,
+              "kind": "warm",
+              "totalMs": 35.7,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 35.7,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 66695882
+            },
+            {
+              "index": 15,
+              "kind": "warm",
+              "totalMs": 53.1,
+              "spans": {
+                "client.apply": 1.6,
+                "dom.commit": 53.1,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 13564872
+            },
+            {
+              "index": 16,
+              "kind": "warm",
+              "totalMs": 39.8,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 39.8,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 13564872
+            },
+            {
+              "index": 17,
+              "kind": "warm",
+              "totalMs": 43.3,
+              "spans": {
+                "client.apply": 0.6,
+                "dom.commit": 43.3,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 23417712
+            },
+            {
+              "index": 18,
+              "kind": "warm",
+              "totalMs": 45.1,
+              "spans": {
+                "client.apply": 0.8,
+                "dom.commit": 45.1,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 28456720
+            },
+            {
+              "index": 19,
+              "kind": "warm",
+              "totalMs": 47.7,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 47.7,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 33431188
+            },
+            {
+              "index": 20,
+              "kind": "warm",
+              "totalMs": 45.2,
+              "spans": {
+                "client.apply": 0.6,
+                "dom.commit": 45.2,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 38332796
+            },
+            {
+              "index": 21,
+              "kind": "warm",
+              "totalMs": 44.6,
+              "spans": {
+                "client.apply": 0.6,
+                "dom.commit": 44.6,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 38332796
+            },
+            {
+              "index": 22,
+              "kind": "warm",
+              "totalMs": 44.8,
+              "spans": {
+                "client.apply": 0.6,
+                "dom.commit": 44.8,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 48147800
+            },
+            {
+              "index": 23,
+              "kind": "warm",
+              "totalMs": 35.9,
+              "spans": {
+                "client.apply": 0.6,
+                "dom.commit": 35.9,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 53049308
+            },
+            {
+              "index": 24,
+              "kind": "warm",
+              "totalMs": 44.9,
+              "spans": {
+                "client.apply": 0.8,
+                "dom.commit": 44.9,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 53049308
+            },
+            {
+              "index": 25,
+              "kind": "warm",
+              "totalMs": 45,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 45,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 38609924
+            },
+            {
+              "index": 26,
+              "kind": "warm",
+              "totalMs": 45.4,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 45.4,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 43511388
+            },
+            {
+              "index": 27,
+              "kind": "warm",
+              "totalMs": 45.7,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 45.7,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 43511388
+            },
+            {
+              "index": 28,
+              "kind": "warm",
+              "totalMs": 44.6,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 44.6,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 53314764
+            },
+            {
+              "index": 29,
+              "kind": "warm",
+              "totalMs": 45.8,
+              "spans": {
+                "client.apply": 0.6,
+                "dom.commit": 45.8,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 58216260
+            },
+            {
+              "index": 30,
+              "kind": "warm",
+              "totalMs": 44.8,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 44.8,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 46970072
+            },
+            {
+              "index": 31,
+              "kind": "warm",
+              "totalMs": 44.9,
+              "spans": {
+                "client.apply": 0.6,
+                "dom.commit": 44.9,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 46970072
+            },
+            {
+              "index": 32,
+              "kind": "warm",
+              "totalMs": 34.7,
+              "spans": {
+                "client.apply": 0.6,
+                "dom.commit": 34.7,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 56773176
+            },
+            {
+              "index": 33,
+              "kind": "warm",
+              "totalMs": 46.6,
+              "spans": {
+                "client.apply": 0.6,
+                "dom.commit": 46.6,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 61674688
+            },
+            {
+              "index": 34,
+              "kind": "warm",
+              "totalMs": 46.1,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 46.1,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 66578272
+            },
+            {
+              "index": 35,
+              "kind": "warm",
+              "totalMs": 42.6,
+              "spans": {
+                "client.apply": 0.6,
+                "dom.commit": 42.6,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 66578272
+            },
+            {
+              "index": 36,
+              "kind": "warm",
+              "totalMs": 44.4,
+              "spans": {
+                "client.apply": 0.9,
+                "dom.commit": 44.4,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 76417228
+            },
+            {
+              "index": 37,
+              "kind": "warm",
+              "totalMs": 45.6,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 45.6,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 76417228
+            },
+            {
+              "index": 38,
+              "kind": "warm",
+              "totalMs": 45.1,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 45.1,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 18431485
+            },
+            {
+              "index": 39,
+              "kind": "warm",
+              "totalMs": 45.2,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 45.2,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 23283989
+            },
+            {
+              "index": 40,
+              "kind": "warm",
+              "totalMs": 44.4,
+              "spans": {
+                "client.apply": 0.6,
+                "dom.commit": 44.4,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 23283989
+            },
+            {
+              "index": 41,
+              "kind": "warm",
+              "totalMs": 45.8,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 45.8,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 32894585
+            },
+            {
+              "index": 42,
+              "kind": "warm",
+              "totalMs": 45.9,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 45.9,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 37788349
+            },
+            {
+              "index": 43,
+              "kind": "warm",
+              "totalMs": 45.2,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 45.2,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 42591765
+            },
+            {
+              "index": 44,
+              "kind": "warm",
+              "totalMs": 43.8,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 43.8,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 42591765
+            },
+            {
+              "index": 45,
+              "kind": "warm",
+              "totalMs": 46,
+              "spans": {
+                "client.apply": 0.5,
+                "dom.commit": 46,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 52198569
+            },
+            {
+              "index": 46,
+              "kind": "warm",
+              "totalMs": 44.3,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 44.3,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 52198569
+            },
+            {
+              "index": 47,
+              "kind": "warm",
+              "totalMs": 51,
+              "spans": {
+                "client.apply": 1.4,
+                "dom.commit": 51,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 35912613
+            },
+            {
+              "index": 48,
+              "kind": "warm",
+              "totalMs": 43.9,
+              "spans": {
+                "client.apply": 0.7,
+                "dom.commit": 43.9,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 35912613
+            },
+            {
+              "index": 49,
+              "kind": "warm",
+              "totalMs": 44.7,
+              "spans": {
+                "client.apply": 0.9,
+                "dom.commit": 44.7,
+                "scroll": 0
+              },
+              "bytes": 245316,
+              "cards": 1000,
+              "longTasks": 0,
+              "heapBytes": 45522109
+            }
+          ]
+        },
+        "stats": {
+          "transfer": {
+            "cold": {
+              "n": 5,
+              "min": 3.6,
+              "p50": 3.8,
+              "p95": 4.3,
+              "max": 4.3,
+              "mean": 3.94
+            },
+            "warm": {
+              "n": 0
+            }
+          },
+          "client.apply": {
+            "cold": {
+              "n": 5,
+              "min": 372.7,
+              "p50": 381.7,
+              "p95": 402.5,
+              "max": 402.6,
+              "mean": 387.7
+            },
+            "warm": {
+              "n": 50,
+              "min": 0.5,
+              "p50": 0.7,
+              "p95": 0.9,
+              "max": 1.6,
+              "mean": 0.722
+            }
+          },
+          "dom.commit": {
+            "cold": {
+              "n": 5,
+              "min": 372.7,
+              "p50": 381.7,
+              "p95": 402.5,
+              "max": 402.6,
+              "mean": 387.7
+            },
+            "warm": {
+              "n": 50,
+              "min": 34.7,
+              "p50": 44.9,
+              "p95": 49.515,
+              "max": 53.1,
+              "mean": 44.694
+            }
+          },
+          "scroll": {
+            "cold": {
+              "n": 5,
+              "min": 4,
+              "p50": 8.4,
+              "p95": 14.36,
+              "max": 15.6,
+              "mean": 9.08
+            },
+            "warm": {
+              "n": 50,
+              "min": 0,
+              "p50": 0,
+              "p95": 0,
+              "max": 0,
+              "mean": 0
+            }
+          }
+        }
+      },
+      {
+        "count": 2000,
+        "samples": {
+          "cold": [
+            {
+              "index": 0,
+              "kind": "cold",
+              "totalMs": 1579.6,
+              "spans": {
+                "transfer": 7,
+                "client.apply": 1531.4,
+                "dom.commit": 1531.4,
+                "scroll": 39.8
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 2,
+              "heapBytes": 61191079
+            },
+            {
+              "index": 1,
+              "kind": "cold",
+              "totalMs": 1273,
+              "spans": {
+                "transfer": 7,
+                "client.apply": 1249.4,
+                "dom.commit": 1249.4,
+                "scroll": 14.9
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 2,
+              "heapBytes": 65905038
+            },
+            {
+              "index": 2,
+              "kind": "cold",
+              "totalMs": 1339,
+              "spans": {
+                "transfer": 6,
+                "client.apply": 1316.3,
+                "dom.commit": 1316.3,
+                "scroll": 15.3
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 2,
+              "heapBytes": 42554805
+            },
+            {
+              "index": 3,
+              "kind": "cold",
+              "totalMs": 1225.9,
+              "spans": {
+                "transfer": 7.9,
+                "client.apply": 1203.3,
+                "dom.commit": 1203.3,
+                "scroll": 13.4
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 2,
+              "heapBytes": 58189294
+            },
+            {
+              "index": 4,
+              "kind": "cold",
+              "totalMs": 1325.3,
+              "spans": {
+                "transfer": 5.7,
+                "client.apply": 1303.2,
+                "dom.commit": 1303.2,
+                "scroll": 15
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 2,
+              "heapBytes": 63322766
+            }
+          ],
+          "warm": [
+            {
+              "index": 0,
+              "kind": "warm",
+              "totalMs": 41.1,
+              "spans": {
+                "client.apply": 1.4,
+                "dom.commit": 41.1,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 87957546
+            },
+            {
+              "index": 1,
+              "kind": "warm",
+              "totalMs": 41,
+              "spans": {
+                "client.apply": 1.5,
+                "dom.commit": 41,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 97820638
+            },
+            {
+              "index": 2,
+              "kind": "warm",
+              "totalMs": 39.2,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 39.2,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 97820638
+            },
+            {
+              "index": 3,
+              "kind": "warm",
+              "totalMs": 40.2,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 40.2,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 100095874
+            },
+            {
+              "index": 4,
+              "kind": "warm",
+              "totalMs": 37.6,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 37.6,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 100095874
+            },
+            {
+              "index": 5,
+              "kind": "warm",
+              "totalMs": 40.9,
+              "spans": {
+                "client.apply": 1.5,
+                "dom.commit": 40.9,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 101940550
+            },
+            {
+              "index": 6,
+              "kind": "warm",
+              "totalMs": 39.7,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 39.7,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 101940550
+            },
+            {
+              "index": 7,
+              "kind": "warm",
+              "totalMs": 48.2,
+              "spans": {
+                "client.apply": 1.4,
+                "dom.commit": 48.2,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 121477414
+            },
+            {
+              "index": 8,
+              "kind": "warm",
+              "totalMs": 46.6,
+              "spans": {
+                "client.apply": 1.4,
+                "dom.commit": 46.6,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 131290282
+            },
+            {
+              "index": 9,
+              "kind": "warm",
+              "totalMs": 40.4,
+              "spans": {
+                "client.apply": 1.5,
+                "dom.commit": 40.4,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 131290282
+            },
+            {
+              "index": 10,
+              "kind": "warm",
+              "totalMs": 39.9,
+              "spans": {
+                "client.apply": 1.2,
+                "dom.commit": 39.9,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 127427286
+            },
+            {
+              "index": 11,
+              "kind": "warm",
+              "totalMs": 48.1,
+              "spans": {
+                "client.apply": 1.4,
+                "dom.commit": 48.1,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 137192386
+            },
+            {
+              "index": 12,
+              "kind": "warm",
+              "totalMs": 41,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 41,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 137192386
+            },
+            {
+              "index": 13,
+              "kind": "warm",
+              "totalMs": 40.4,
+              "spans": {
+                "client.apply": 1.4,
+                "dom.commit": 40.4,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 139066634
+            },
+            {
+              "index": 14,
+              "kind": "warm",
+              "totalMs": 39.2,
+              "spans": {
+                "client.apply": 1.4,
+                "dom.commit": 39.2,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 139066634
+            },
+            {
+              "index": 15,
+              "kind": "warm",
+              "totalMs": 41.1,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 41.1,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 158598950
+            },
+            {
+              "index": 16,
+              "kind": "warm",
+              "totalMs": 39.6,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 39.6,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 144959078
+            },
+            {
+              "index": 17,
+              "kind": "warm",
+              "totalMs": 74,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 74,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 154723950
+            },
+            {
+              "index": 18,
+              "kind": "warm",
+              "totalMs": 38.5,
+              "spans": {
+                "client.apply": 1.4,
+                "dom.commit": 38.5,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 164529042
+            },
+            {
+              "index": 19,
+              "kind": "warm",
+              "totalMs": 37.9,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 37.9,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 174180318
+            },
+            {
+              "index": 20,
+              "kind": "warm",
+              "totalMs": 41,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 41,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 174180318
+            },
+            {
+              "index": 21,
+              "kind": "warm",
+              "totalMs": 40,
+              "spans": {
+                "client.apply": 1.4,
+                "dom.commit": 40,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 170116938
+            },
+            {
+              "index": 22,
+              "kind": "warm",
+              "totalMs": 40.6,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 40.6,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 170116938
+            },
+            {
+              "index": 23,
+              "kind": "warm",
+              "totalMs": 43.2,
+              "spans": {
+                "client.apply": 1.2,
+                "dom.commit": 43.2,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 189258366
+            },
+            {
+              "index": 24,
+              "kind": "warm",
+              "totalMs": 46.5,
+              "spans": {
+                "client.apply": 1.4,
+                "dom.commit": 46.5,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 176302610
+            },
+            {
+              "index": 25,
+              "kind": "warm",
+              "totalMs": 51,
+              "spans": {
+                "client.apply": 1.5,
+                "dom.commit": 51,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 33686616
+            },
+            {
+              "index": 26,
+              "kind": "warm",
+              "totalMs": 51.1,
+              "spans": {
+                "client.apply": 1.5,
+                "dom.commit": 51.1,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 43258844
+            },
+            {
+              "index": 27,
+              "kind": "warm",
+              "totalMs": 46.4,
+              "spans": {
+                "client.apply": 1.4,
+                "dom.commit": 46.4,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 52832084
+            },
+            {
+              "index": 28,
+              "kind": "warm",
+              "totalMs": 41.6,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 41.6,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 62403200
+            },
+            {
+              "index": 29,
+              "kind": "warm",
+              "totalMs": 39.3,
+              "spans": {
+                "client.apply": 1.4,
+                "dom.commit": 39.3,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 45480064
+            },
+            {
+              "index": 30,
+              "kind": "warm",
+              "totalMs": 46.9,
+              "spans": {
+                "client.apply": 1.4,
+                "dom.commit": 46.9,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 55051224
+            },
+            {
+              "index": 31,
+              "kind": "warm",
+              "totalMs": 40.6,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 40.6,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 64621240
+            },
+            {
+              "index": 32,
+              "kind": "warm",
+              "totalMs": 42.7,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 42.7,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 57191772
+            },
+            {
+              "index": 33,
+              "kind": "warm",
+              "totalMs": 40.5,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 40.5,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 57191772
+            },
+            {
+              "index": 34,
+              "kind": "warm",
+              "totalMs": 40.7,
+              "spans": {
+                "client.apply": 1.4,
+                "dom.commit": 40.8,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 76331728
+            },
+            {
+              "index": 35,
+              "kind": "warm",
+              "totalMs": 49,
+              "spans": {
+                "client.apply": 1.2,
+                "dom.commit": 49,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 85903400
+            },
+            {
+              "index": 36,
+              "kind": "warm",
+              "totalMs": 39.3,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 39.3,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 72976204
+            },
+            {
+              "index": 37,
+              "kind": "warm",
+              "totalMs": 41.4,
+              "spans": {
+                "client.apply": 1.4,
+                "dom.commit": 41.4,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 82546116
+            },
+            {
+              "index": 38,
+              "kind": "warm",
+              "totalMs": 42.2,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 42.2,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 92276680
+            },
+            {
+              "index": 39,
+              "kind": "warm",
+              "totalMs": 39.4,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 39.4,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 92276680
+            },
+            {
+              "index": 40,
+              "kind": "warm",
+              "totalMs": 50.5,
+              "spans": {
+                "client.apply": 1.4,
+                "dom.commit": 50.5,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 88688884
+            },
+            {
+              "index": 41,
+              "kind": "warm",
+              "totalMs": 40.5,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 40.5,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 88688884
+            },
+            {
+              "index": 42,
+              "kind": "warm",
+              "totalMs": 39.3,
+              "spans": {
+                "client.apply": 1.2,
+                "dom.commit": 39.3,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 107829408
+            },
+            {
+              "index": 43,
+              "kind": "warm",
+              "totalMs": 40,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 40,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 107829408
+            },
+            {
+              "index": 44,
+              "kind": "warm",
+              "totalMs": 42.6,
+              "spans": {
+                "client.apply": 1.4,
+                "dom.commit": 42.6,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 104399600
+            },
+            {
+              "index": 45,
+              "kind": "warm",
+              "totalMs": 50.4,
+              "spans": {
+                "client.apply": 1.5,
+                "dom.commit": 50.4,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 33538309
+            },
+            {
+              "index": 46,
+              "kind": "warm",
+              "totalMs": 42.6,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 42.6,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 43108469
+            },
+            {
+              "index": 47,
+              "kind": "warm",
+              "totalMs": 40.2,
+              "spans": {
+                "client.apply": 1.3,
+                "dom.commit": 40.2,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 43108469
+            },
+            {
+              "index": 48,
+              "kind": "warm",
+              "totalMs": 40.2,
+              "spans": {
+                "client.apply": 1.6,
+                "dom.commit": 40.2,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 62252765
+            },
+            {
+              "index": 49,
+              "kind": "warm",
+              "totalMs": 40.4,
+              "spans": {
+                "client.apply": 1.2,
+                "dom.commit": 40.4,
+                "scroll": 0
+              },
+              "bytes": 490222,
+              "cards": 2000,
+              "longTasks": 0,
+              "heapBytes": 62252765
+            }
+          ]
+        },
+        "stats": {
+          "transfer": {
+            "cold": {
+              "n": 5,
+              "min": 5.7,
+              "p50": 7,
+              "p95": 7.72,
+              "max": 7.9,
+              "mean": 6.72
+            },
+            "warm": {
+              "n": 0
+            }
+          },
+          "client.apply": {
+            "cold": {
+              "n": 5,
+              "min": 1203.3,
+              "p50": 1303.2,
+              "p95": 1488.38,
+              "max": 1531.4,
+              "mean": 1320.72
+            },
+            "warm": {
+              "n": 50,
+              "min": 1.2,
+              "p50": 1.3,
+              "p95": 1.5,
+              "max": 1.6,
+              "mean": 1.352
+            }
+          },
+          "dom.commit": {
+            "cold": {
+              "n": 5,
+              "min": 1203.3,
+              "p50": 1303.2,
+              "p95": 1488.38,
+              "max": 1531.4,
+              "mean": 1320.72
+            },
+            "warm": {
+              "n": 50,
+              "min": 37.6,
+              "p50": 40.85,
+              "p95": 50.775,
+              "max": 74,
+              "mean": 42.896
+            }
+          },
+          "scroll": {
+            "cold": {
+              "n": 5,
+              "min": 13.4,
+              "p50": 15,
+              "p95": 34.9,
+              "max": 39.8,
+              "mean": 19.68
+            },
+            "warm": {
+              "n": 50,
+              "min": 0,
+              "p50": 0,
+              "p95": 0,
+              "max": 0,
+              "mean": 0
+            }
+          }
+        }
+      }
+    ]
+  },
+  "skips": {},
+  "durationMs": 24106
+}

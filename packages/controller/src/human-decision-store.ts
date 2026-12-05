@@ -530,7 +530,7 @@ export function createHumanDecisionStore(options: HumanDecisionStoreOptions): Hu
       return store.read(reader => decisionOf(reader.get(
         `SELECT * FROM ${HUMAN_DECISION_TABLE}
           WHERE task_id = ? AND gate = ?
-          ORDER BY created_at DESC, decision_id DESC
+          ORDER BY created_at DESC, rowid DESC, decision_id DESC
           LIMIT 1`,
         taskId,
         gate,

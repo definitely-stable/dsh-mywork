@@ -1,0 +1,2691 @@
+{
+  "schema": "mywork.bench-board/v1",
+  "generatedAt": "2026-12-03T19:54:43.861Z",
+  "mode": "projector",
+  "quick": false,
+  "seed": 7,
+  "counts": [
+    100,
+    500,
+    1000,
+    2000
+  ],
+  "cold": 5,
+  "warm": 50,
+  "environment": {
+    "node": "24.22.1",
+    "sqlite": "3.53.4",
+    "platform": "win32",
+    "arch": "x64",
+    "cpus": 8,
+    "repoHead": "b619b263baaa97a90d96c81ffc23fc96d1e4dcf5",
+    "sourceDirty": true,
+    "client": {
+      "bytes": 230092,
+      "mtimeMs": 1796326481599.395,
+      "sha256": "f24ee2f73440237a7c5f16b1c2587c6fe28d26e925c7e3ccf7cd776d6181d2b6"
+    },
+    "built": {
+      "contracts": {
+        "bytes": 129597,
+        "mtimeMs": 1796326480057.8606,
+        "sha256": "51d8d7cdd0f1faf52202edc448a02a6908e57691a0c41bb0ef5ef046ed1aacd8"
+      },
+      "core": {
+        "bytes": 590743,
+        "mtimeMs": 1796326510022.8975,
+        "sha256": "dc18a3c9a3701524d70f306f1977368ae7b0e1395d66394a060355aa3dca85a5"
+      },
+      "controller": {
+        "bytes": 2403781,
+        "mtimeMs": 1796326702438.1145,
+        "sha256": "dd22172e5667c32e57e6b8fb630edda9cb0696ab237e8b9e144b02d9c93c0464"
+      },
+      "storage": {
+        "bytes": 122179,
+        "mtimeMs": 1796326535774.7324,
+        "sha256": "926ef3bd45162d3dfc46d6717fca75795ecb11649597bfe4768e762c4f2d7f4a"
+      },
+      "execution": {
+        "bytes": 565599,
+        "mtimeMs": 1796326682916.327,
+        "sha256": "fe1c7731a61fd9253304603870fa06801d43fc488378e0e27f5df9f6e63a2588"
+      },
+      "beads": {
+        "bytes": 6468,
+        "mtimeMs": 1796326563956.1665,
+        "sha256": "ebb7ddd74fddafa3ee8c46277fcb098d72500b1e0b9c4cfe4a8643aac1a98a6b"
+      }
+    }
+  },
+  "results": {
+    "projector": [
+      {
+        "count": 100,
+        "samples": {
+          "cold": [
+            {
+              "index": 0,
+              "kind": "cold",
+              "totalMs": 2.441,
+              "spans": {
+                "projection": 2.368,
+                "json": 0.073
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 1,
+              "kind": "cold",
+              "totalMs": 0.841,
+              "spans": {
+                "projection": 0.776,
+                "json": 0.065
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 2,
+              "kind": "cold",
+              "totalMs": 0.815,
+              "spans": {
+                "projection": 0.716,
+                "json": 0.1
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 3,
+              "kind": "cold",
+              "totalMs": 0.886,
+              "spans": {
+                "projection": 0.794,
+                "json": 0.092
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 4,
+              "kind": "cold",
+              "totalMs": 0.866,
+              "spans": {
+                "projection": 0.78,
+                "json": 0.086
+              },
+              "bytes": 24911,
+              "cards": 100
+            }
+          ],
+          "warm": [
+            {
+              "index": 0,
+              "kind": "warm",
+              "totalMs": 0.959,
+              "spans": {
+                "projection": 0.84,
+                "json": 0.119
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 1,
+              "kind": "warm",
+              "totalMs": 0.61,
+              "spans": {
+                "projection": 0.558,
+                "json": 0.052
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 2,
+              "kind": "warm",
+              "totalMs": 0.431,
+              "spans": {
+                "projection": 0.374,
+                "json": 0.057
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 3,
+              "kind": "warm",
+              "totalMs": 0.393,
+              "spans": {
+                "projection": 0.333,
+                "json": 0.06
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 4,
+              "kind": "warm",
+              "totalMs": 0.394,
+              "spans": {
+                "projection": 0.338,
+                "json": 0.057
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 5,
+              "kind": "warm",
+              "totalMs": 1.012,
+              "spans": {
+                "projection": 0.944,
+                "json": 0.068
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 6,
+              "kind": "warm",
+              "totalMs": 0.387,
+              "spans": {
+                "projection": 0.327,
+                "json": 0.06
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 7,
+              "kind": "warm",
+              "totalMs": 0.3,
+              "spans": {
+                "projection": 0.249,
+                "json": 0.051
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 8,
+              "kind": "warm",
+              "totalMs": 0.311,
+              "spans": {
+                "projection": 0.242,
+                "json": 0.069
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 9,
+              "kind": "warm",
+              "totalMs": 0.616,
+              "spans": {
+                "projection": 0.508,
+                "json": 0.108
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 10,
+              "kind": "warm",
+              "totalMs": 0.551,
+              "spans": {
+                "projection": 0.493,
+                "json": 0.057
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 11,
+              "kind": "warm",
+              "totalMs": 0.33,
+              "spans": {
+                "projection": 0.28,
+                "json": 0.051
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 12,
+              "kind": "warm",
+              "totalMs": 0.321,
+              "spans": {
+                "projection": 0.269,
+                "json": 0.051
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 13,
+              "kind": "warm",
+              "totalMs": 0.322,
+              "spans": {
+                "projection": 0.272,
+                "json": 0.049
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 14,
+              "kind": "warm",
+              "totalMs": 0.336,
+              "spans": {
+                "projection": 0.281,
+                "json": 0.055
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 15,
+              "kind": "warm",
+              "totalMs": 0.335,
+              "spans": {
+                "projection": 0.28,
+                "json": 0.056
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 16,
+              "kind": "warm",
+              "totalMs": 0.348,
+              "spans": {
+                "projection": 0.278,
+                "json": 0.07
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 17,
+              "kind": "warm",
+              "totalMs": 0.346,
+              "spans": {
+                "projection": 0.292,
+                "json": 0.054
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 18,
+              "kind": "warm",
+              "totalMs": 0.584,
+              "spans": {
+                "projection": 0.534,
+                "json": 0.049
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 19,
+              "kind": "warm",
+              "totalMs": 0.463,
+              "spans": {
+                "projection": 0.373,
+                "json": 0.09
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 20,
+              "kind": "warm",
+              "totalMs": 0.418,
+              "spans": {
+                "projection": 0.368,
+                "json": 0.05
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 21,
+              "kind": "warm",
+              "totalMs": 0.407,
+              "spans": {
+                "projection": 0.322,
+                "json": 0.085
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 22,
+              "kind": "warm",
+              "totalMs": 0.348,
+              "spans": {
+                "projection": 0.299,
+                "json": 0.049
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 23,
+              "kind": "warm",
+              "totalMs": 0.297,
+              "spans": {
+                "projection": 0.248,
+                "json": 0.049
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 24,
+              "kind": "warm",
+              "totalMs": 0.298,
+              "spans": {
+                "projection": 0.238,
+                "json": 0.06
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 25,
+              "kind": "warm",
+              "totalMs": 0.399,
+              "spans": {
+                "projection": 0.344,
+                "json": 0.055
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 26,
+              "kind": "warm",
+              "totalMs": 0.276,
+              "spans": {
+                "projection": 0.229,
+                "json": 0.047
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 27,
+              "kind": "warm",
+              "totalMs": 0.377,
+              "spans": {
+                "projection": 0.297,
+                "json": 0.08
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 28,
+              "kind": "warm",
+              "totalMs": 0.392,
+              "spans": {
+                "projection": 0.344,
+                "json": 0.048
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 29,
+              "kind": "warm",
+              "totalMs": 0.284,
+              "spans": {
+                "projection": 0.23,
+                "json": 0.054
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 30,
+              "kind": "warm",
+              "totalMs": 0.278,
+              "spans": {
+                "projection": 0.231,
+                "json": 0.047
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 31,
+              "kind": "warm",
+              "totalMs": 0.528,
+              "spans": {
+                "projection": 0.478,
+                "json": 0.05
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 32,
+              "kind": "warm",
+              "totalMs": 0.294,
+              "spans": {
+                "projection": 0.235,
+                "json": 0.059
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 33,
+              "kind": "warm",
+              "totalMs": 0.289,
+              "spans": {
+                "projection": 0.231,
+                "json": 0.059
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 34,
+              "kind": "warm",
+              "totalMs": 0.309,
+              "spans": {
+                "projection": 0.262,
+                "json": 0.048
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 35,
+              "kind": "warm",
+              "totalMs": 0.37,
+              "spans": {
+                "projection": 0.311,
+                "json": 0.058
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 36,
+              "kind": "warm",
+              "totalMs": 0.359,
+              "spans": {
+                "projection": 0.272,
+                "json": 0.087
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 37,
+              "kind": "warm",
+              "totalMs": 0.335,
+              "spans": {
+                "projection": 0.276,
+                "json": 0.059
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 38,
+              "kind": "warm",
+              "totalMs": 0.482,
+              "spans": {
+                "projection": 0.398,
+                "json": 0.084
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 39,
+              "kind": "warm",
+              "totalMs": 0.288,
+              "spans": {
+                "projection": 0.237,
+                "json": 0.051
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 40,
+              "kind": "warm",
+              "totalMs": 0.276,
+              "spans": {
+                "projection": 0.216,
+                "json": 0.06
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 41,
+              "kind": "warm",
+              "totalMs": 0.403,
+              "spans": {
+                "projection": 0.353,
+                "json": 0.05
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 42,
+              "kind": "warm",
+              "totalMs": 0.286,
+              "spans": {
+                "projection": 0.238,
+                "json": 0.048
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 43,
+              "kind": "warm",
+              "totalMs": 0.469,
+              "spans": {
+                "projection": 0.383,
+                "json": 0.086
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 44,
+              "kind": "warm",
+              "totalMs": 0.724,
+              "spans": {
+                "projection": 0.401,
+                "json": 0.323
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 45,
+              "kind": "warm",
+              "totalMs": 0.507,
+              "spans": {
+                "projection": 0.417,
+                "json": 0.091
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 46,
+              "kind": "warm",
+              "totalMs": 0.472,
+              "spans": {
+                "projection": 0.391,
+                "json": 0.082
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 47,
+              "kind": "warm",
+              "totalMs": 0.517,
+              "spans": {
+                "projection": 0.422,
+                "json": 0.095
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 48,
+              "kind": "warm",
+              "totalMs": 0.492,
+              "spans": {
+                "projection": 0.409,
+                "json": 0.083
+              },
+              "bytes": 24911,
+              "cards": 100
+            },
+            {
+              "index": 49,
+              "kind": "warm",
+              "totalMs": 0.491,
+              "spans": {
+                "projection": 0.403,
+                "json": 0.088
+              },
+              "bytes": 24911,
+              "cards": 100
+            }
+          ]
+        },
+        "stats": {
+          "projection": {
+            "cold": {
+              "n": 5,
+              "min": 0.716,
+              "p50": 0.78,
+              "p95": 2.053,
+              "max": 2.368,
+              "mean": 1.087
+            },
+            "warm": {
+              "n": 50,
+              "min": 0.216,
+              "p50": 0.317,
+              "p95": 0.547,
+              "max": 0.944,
+              "mean": 0.351
+            }
+          },
+          "json": {
+            "cold": {
+              "n": 5,
+              "min": 0.065,
+              "p50": 0.086,
+              "p95": 0.098,
+              "max": 0.1,
+              "mean": 0.083
+            },
+            "warm": {
+              "n": 50,
+              "min": 0.047,
+              "p50": 0.058,
+              "p95": 0.102,
+              "max": 0.323,
+              "mean": 0.069
+            }
+          }
+        },
+        "memory": {
+          "rssBefore": 52396032,
+          "rssAfter": 62447616
+        }
+      },
+      {
+        "count": 500,
+        "samples": {
+          "cold": [
+            {
+              "index": 0,
+              "kind": "cold",
+              "totalMs": 2.854,
+              "spans": {
+                "projection": 2.403,
+                "json": 0.451
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 1,
+              "kind": "cold",
+              "totalMs": 2.554,
+              "spans": {
+                "projection": 2.039,
+                "json": 0.516
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 2,
+              "kind": "cold",
+              "totalMs": 2.677,
+              "spans": {
+                "projection": 2.405,
+                "json": 0.272
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 3,
+              "kind": "cold",
+              "totalMs": 1.287,
+              "spans": {
+                "projection": 1.041,
+                "json": 0.246
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 4,
+              "kind": "cold",
+              "totalMs": 1.245,
+              "spans": {
+                "projection": 1.027,
+                "json": 0.218
+              },
+              "bytes": 122663,
+              "cards": 500
+            }
+          ],
+          "warm": [
+            {
+              "index": 0,
+              "kind": "warm",
+              "totalMs": 1.9,
+              "spans": {
+                "projection": 1.664,
+                "json": 0.236
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 1,
+              "kind": "warm",
+              "totalMs": 1.531,
+              "spans": {
+                "projection": 1.154,
+                "json": 0.377
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 2,
+              "kind": "warm",
+              "totalMs": 1.207,
+              "spans": {
+                "projection": 0.991,
+                "json": 0.216
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 3,
+              "kind": "warm",
+              "totalMs": 1.486,
+              "spans": {
+                "projection": 1.198,
+                "json": 0.288
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 4,
+              "kind": "warm",
+              "totalMs": 1.418,
+              "spans": {
+                "projection": 1.176,
+                "json": 0.241
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 5,
+              "kind": "warm",
+              "totalMs": 1.619,
+              "spans": {
+                "projection": 1.376,
+                "json": 0.243
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 6,
+              "kind": "warm",
+              "totalMs": 1.668,
+              "spans": {
+                "projection": 1.412,
+                "json": 0.255
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 7,
+              "kind": "warm",
+              "totalMs": 1.349,
+              "spans": {
+                "projection": 1.061,
+                "json": 0.288
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 8,
+              "kind": "warm",
+              "totalMs": 1.467,
+              "spans": {
+                "projection": 1.191,
+                "json": 0.276
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 9,
+              "kind": "warm",
+              "totalMs": 1.33,
+              "spans": {
+                "projection": 1.09,
+                "json": 0.24
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 10,
+              "kind": "warm",
+              "totalMs": 1.378,
+              "spans": {
+                "projection": 1.118,
+                "json": 0.26
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 11,
+              "kind": "warm",
+              "totalMs": 1.365,
+              "spans": {
+                "projection": 1.117,
+                "json": 0.248
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 12,
+              "kind": "warm",
+              "totalMs": 1.482,
+              "spans": {
+                "projection": 1.263,
+                "json": 0.219
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 13,
+              "kind": "warm",
+              "totalMs": 1.176,
+              "spans": {
+                "projection": 0.933,
+                "json": 0.243
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 14,
+              "kind": "warm",
+              "totalMs": 1.151,
+              "spans": {
+                "projection": 0.931,
+                "json": 0.22
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 15,
+              "kind": "warm",
+              "totalMs": 1.147,
+              "spans": {
+                "projection": 0.93,
+                "json": 0.217
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 16,
+              "kind": "warm",
+              "totalMs": 1.215,
+              "spans": {
+                "projection": 0.99,
+                "json": 0.225
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 17,
+              "kind": "warm",
+              "totalMs": 1.15,
+              "spans": {
+                "projection": 0.926,
+                "json": 0.224
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 18,
+              "kind": "warm",
+              "totalMs": 1.42,
+              "spans": {
+                "projection": 1.202,
+                "json": 0.218
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 19,
+              "kind": "warm",
+              "totalMs": 1.184,
+              "spans": {
+                "projection": 0.946,
+                "json": 0.237
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 20,
+              "kind": "warm",
+              "totalMs": 1.157,
+              "spans": {
+                "projection": 0.941,
+                "json": 0.216
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 21,
+              "kind": "warm",
+              "totalMs": 1.253,
+              "spans": {
+                "projection": 0.971,
+                "json": 0.282
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 22,
+              "kind": "warm",
+              "totalMs": 1.313,
+              "spans": {
+                "projection": 0.969,
+                "json": 0.344
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 23,
+              "kind": "warm",
+              "totalMs": 1.641,
+              "spans": {
+                "projection": 1.241,
+                "json": 0.4
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 24,
+              "kind": "warm",
+              "totalMs": 2.475,
+              "spans": {
+                "projection": 2.082,
+                "json": 0.393
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 25,
+              "kind": "warm",
+              "totalMs": 1.867,
+              "spans": {
+                "projection": 1.642,
+                "json": 0.225
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 26,
+              "kind": "warm",
+              "totalMs": 1.159,
+              "spans": {
+                "projection": 0.939,
+                "json": 0.219
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 27,
+              "kind": "warm",
+              "totalMs": 1.185,
+              "spans": {
+                "projection": 0.964,
+                "json": 0.22
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 28,
+              "kind": "warm",
+              "totalMs": 1.264,
+              "spans": {
+                "projection": 1.037,
+                "json": 0.228
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 29,
+              "kind": "warm",
+              "totalMs": 1.286,
+              "spans": {
+                "projection": 0.964,
+                "json": 0.322
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 30,
+              "kind": "warm",
+              "totalMs": 1.391,
+              "spans": {
+                "projection": 1.173,
+                "json": 0.218
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 31,
+              "kind": "warm",
+              "totalMs": 1.15,
+              "spans": {
+                "projection": 0.921,
+                "json": 0.228
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 32,
+              "kind": "warm",
+              "totalMs": 1.135,
+              "spans": {
+                "projection": 0.918,
+                "json": 0.218
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 33,
+              "kind": "warm",
+              "totalMs": 1.163,
+              "spans": {
+                "projection": 0.928,
+                "json": 0.235
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 34,
+              "kind": "warm",
+              "totalMs": 1.133,
+              "spans": {
+                "projection": 0.913,
+                "json": 0.219
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 35,
+              "kind": "warm",
+              "totalMs": 1.231,
+              "spans": {
+                "projection": 1.014,
+                "json": 0.217
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 36,
+              "kind": "warm",
+              "totalMs": 1.433,
+              "spans": {
+                "projection": 1.168,
+                "json": 0.265
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 37,
+              "kind": "warm",
+              "totalMs": 1.145,
+              "spans": {
+                "projection": 0.926,
+                "json": 0.219
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 38,
+              "kind": "warm",
+              "totalMs": 1.141,
+              "spans": {
+                "projection": 0.917,
+                "json": 0.225
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 39,
+              "kind": "warm",
+              "totalMs": 1.164,
+              "spans": {
+                "projection": 0.94,
+                "json": 0.224
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 40,
+              "kind": "warm",
+              "totalMs": 1.247,
+              "spans": {
+                "projection": 0.962,
+                "json": 0.286
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 41,
+              "kind": "warm",
+              "totalMs": 1.204,
+              "spans": {
+                "projection": 0.923,
+                "json": 0.281
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 42,
+              "kind": "warm",
+              "totalMs": 1.726,
+              "spans": {
+                "projection": 1.222,
+                "json": 0.504
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 43,
+              "kind": "warm",
+              "totalMs": 2.072,
+              "spans": {
+                "projection": 1.706,
+                "json": 0.365
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 44,
+              "kind": "warm",
+              "totalMs": 1.847,
+              "spans": {
+                "projection": 1.456,
+                "json": 0.391
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 45,
+              "kind": "warm",
+              "totalMs": 1.38,
+              "spans": {
+                "projection": 0.952,
+                "json": 0.428
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 46,
+              "kind": "warm",
+              "totalMs": 1.242,
+              "spans": {
+                "projection": 0.966,
+                "json": 0.276
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 47,
+              "kind": "warm",
+              "totalMs": 1.265,
+              "spans": {
+                "projection": 1.003,
+                "json": 0.262
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 48,
+              "kind": "warm",
+              "totalMs": 2.434,
+              "spans": {
+                "projection": 1.977,
+                "json": 0.457
+              },
+              "bytes": 122663,
+              "cards": 500
+            },
+            {
+              "index": 49,
+              "kind": "warm",
+              "totalMs": 2.233,
+              "spans": {
+                "projection": 1.832,
+                "json": 0.401
+              },
+              "bytes": 122663,
+              "cards": 500
+            }
+          ]
+        },
+        "stats": {
+          "projection": {
+            "cold": {
+              "n": 5,
+              "min": 1.027,
+              "p50": 2.039,
+              "p95": 2.405,
+              "max": 2.405,
+              "mean": 1.783
+            },
+            "warm": {
+              "n": 50,
+              "min": 0.913,
+              "p50": 1.009,
+              "p95": 1.775,
+              "max": 2.082,
+              "mean": 1.145
+            }
+          },
+          "json": {
+            "cold": {
+              "n": 5,
+              "min": 0.218,
+              "p50": 0.272,
+              "p95": 0.503,
+              "max": 0.516,
+              "mean": 0.341
+            },
+            "warm": {
+              "n": 50,
+              "min": 0.216,
+              "p50": 0.242,
+              "p95": 0.416,
+              "max": 0.504,
+              "mean": 0.275
+            }
+          }
+        },
+        "memory": {
+          "rssBefore": 62517248,
+          "rssAfter": 73261056
+        }
+      },
+      {
+        "count": 1000,
+        "samples": {
+          "cold": [
+            {
+              "index": 0,
+              "kind": "cold",
+              "totalMs": 2.956,
+              "spans": {
+                "projection": 2.369,
+                "json": 0.587
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 1,
+              "kind": "cold",
+              "totalMs": 2.98,
+              "spans": {
+                "projection": 2.462,
+                "json": 0.518
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 2,
+              "kind": "cold",
+              "totalMs": 3.887,
+              "spans": {
+                "projection": 3.054,
+                "json": 0.833
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 3,
+              "kind": "cold",
+              "totalMs": 3.121,
+              "spans": {
+                "projection": 2.556,
+                "json": 0.565
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 4,
+              "kind": "cold",
+              "totalMs": 2.683,
+              "spans": {
+                "projection": 2.172,
+                "json": 0.51
+              },
+              "bytes": 245316,
+              "cards": 1000
+            }
+          ],
+          "warm": [
+            {
+              "index": 0,
+              "kind": "warm",
+              "totalMs": 2.4,
+              "spans": {
+                "projection": 1.905,
+                "json": 0.495
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 1,
+              "kind": "warm",
+              "totalMs": 2.501,
+              "spans": {
+                "projection": 1.94,
+                "json": 0.561
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 2,
+              "kind": "warm",
+              "totalMs": 3.149,
+              "spans": {
+                "projection": 2.606,
+                "json": 0.543
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 3,
+              "kind": "warm",
+              "totalMs": 3.261,
+              "spans": {
+                "projection": 2.752,
+                "json": 0.509
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 4,
+              "kind": "warm",
+              "totalMs": 2.378,
+              "spans": {
+                "projection": 1.876,
+                "json": 0.502
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 5,
+              "kind": "warm",
+              "totalMs": 2.704,
+              "spans": {
+                "projection": 2.188,
+                "json": 0.515
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 6,
+              "kind": "warm",
+              "totalMs": 2.743,
+              "spans": {
+                "projection": 2.24,
+                "json": 0.503
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 7,
+              "kind": "warm",
+              "totalMs": 2.819,
+              "spans": {
+                "projection": 2.321,
+                "json": 0.499
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 8,
+              "kind": "warm",
+              "totalMs": 3.407,
+              "spans": {
+                "projection": 2.762,
+                "json": 0.645
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 9,
+              "kind": "warm",
+              "totalMs": 3.054,
+              "spans": {
+                "projection": 2.412,
+                "json": 0.642
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 10,
+              "kind": "warm",
+              "totalMs": 2.697,
+              "spans": {
+                "projection": 2.095,
+                "json": 0.602
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 11,
+              "kind": "warm",
+              "totalMs": 2.359,
+              "spans": {
+                "projection": 1.865,
+                "json": 0.494
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 12,
+              "kind": "warm",
+              "totalMs": 2.503,
+              "spans": {
+                "projection": 2.026,
+                "json": 0.476
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 13,
+              "kind": "warm",
+              "totalMs": 2.687,
+              "spans": {
+                "projection": 2.174,
+                "json": 0.513
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 14,
+              "kind": "warm",
+              "totalMs": 2.811,
+              "spans": {
+                "projection": 2.291,
+                "json": 0.519
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 15,
+              "kind": "warm",
+              "totalMs": 3.341,
+              "spans": {
+                "projection": 2.481,
+                "json": 0.86
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 16,
+              "kind": "warm",
+              "totalMs": 3.423,
+              "spans": {
+                "projection": 2.834,
+                "json": 0.589
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 17,
+              "kind": "warm",
+              "totalMs": 3.027,
+              "spans": {
+                "projection": 2.278,
+                "json": 0.749
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 18,
+              "kind": "warm",
+              "totalMs": 3.63,
+              "spans": {
+                "projection": 2.754,
+                "json": 0.876
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 19,
+              "kind": "warm",
+              "totalMs": 3.902,
+              "spans": {
+                "projection": 3.081,
+                "json": 0.821
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 20,
+              "kind": "warm",
+              "totalMs": 2.936,
+              "spans": {
+                "projection": 2.424,
+                "json": 0.511
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 21,
+              "kind": "warm",
+              "totalMs": 2.712,
+              "spans": {
+                "projection": 2.207,
+                "json": 0.506
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 22,
+              "kind": "warm",
+              "totalMs": 2.51,
+              "spans": {
+                "projection": 1.865,
+                "json": 0.644
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 23,
+              "kind": "warm",
+              "totalMs": 3.101,
+              "spans": {
+                "projection": 2.528,
+                "json": 0.572
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 24,
+              "kind": "warm",
+              "totalMs": 2.66,
+              "spans": {
+                "projection": 2.005,
+                "json": 0.655
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 25,
+              "kind": "warm",
+              "totalMs": 3.516,
+              "spans": {
+                "projection": 2.331,
+                "json": 1.185
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 26,
+              "kind": "warm",
+              "totalMs": 2.639,
+              "spans": {
+                "projection": 2.042,
+                "json": 0.597
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 27,
+              "kind": "warm",
+              "totalMs": 2.775,
+              "spans": {
+                "projection": 2.202,
+                "json": 0.573
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 28,
+              "kind": "warm",
+              "totalMs": 2.401,
+              "spans": {
+                "projection": 1.886,
+                "json": 0.514
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 29,
+              "kind": "warm",
+              "totalMs": 2.481,
+              "spans": {
+                "projection": 1.955,
+                "json": 0.526
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 30,
+              "kind": "warm",
+              "totalMs": 4.564,
+              "spans": {
+                "projection": 3.729,
+                "json": 0.835
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 31,
+              "kind": "warm",
+              "totalMs": 3.472,
+              "spans": {
+                "projection": 2.736,
+                "json": 0.736
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 32,
+              "kind": "warm",
+              "totalMs": 3.907,
+              "spans": {
+                "projection": 3.006,
+                "json": 0.901
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 33,
+              "kind": "warm",
+              "totalMs": 3.867,
+              "spans": {
+                "projection": 2.894,
+                "json": 0.973
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 34,
+              "kind": "warm",
+              "totalMs": 3.423,
+              "spans": {
+                "projection": 2.603,
+                "json": 0.821
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 35,
+              "kind": "warm",
+              "totalMs": 3.133,
+              "spans": {
+                "projection": 2.597,
+                "json": 0.536
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 36,
+              "kind": "warm",
+              "totalMs": 3.814,
+              "spans": {
+                "projection": 2.921,
+                "json": 0.893
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 37,
+              "kind": "warm",
+              "totalMs": 4.168,
+              "spans": {
+                "projection": 3.423,
+                "json": 0.745
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 38,
+              "kind": "warm",
+              "totalMs": 2.583,
+              "spans": {
+                "projection": 1.933,
+                "json": 0.65
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 39,
+              "kind": "warm",
+              "totalMs": 2.797,
+              "spans": {
+                "projection": 2.208,
+                "json": 0.589
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 40,
+              "kind": "warm",
+              "totalMs": 2.406,
+              "spans": {
+                "projection": 1.892,
+                "json": 0.514
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 41,
+              "kind": "warm",
+              "totalMs": 2.343,
+              "spans": {
+                "projection": 1.847,
+                "json": 0.495
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 42,
+              "kind": "warm",
+              "totalMs": 2.352,
+              "spans": {
+                "projection": 1.835,
+                "json": 0.517
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 43,
+              "kind": "warm",
+              "totalMs": 2.513,
+              "spans": {
+                "projection": 1.901,
+                "json": 0.612
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 44,
+              "kind": "warm",
+              "totalMs": 2.871,
+              "spans": {
+                "projection": 2.336,
+                "json": 0.536
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 45,
+              "kind": "warm",
+              "totalMs": 2.485,
+              "spans": {
+                "projection": 1.956,
+                "json": 0.529
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 46,
+              "kind": "warm",
+              "totalMs": 2.815,
+              "spans": {
+                "projection": 2.271,
+                "json": 0.544
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 47,
+              "kind": "warm",
+              "totalMs": 2.333,
+              "spans": {
+                "projection": 1.831,
+                "json": 0.502
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 48,
+              "kind": "warm",
+              "totalMs": 2.387,
+              "spans": {
+                "projection": 1.895,
+                "json": 0.492
+              },
+              "bytes": 245316,
+              "cards": 1000
+            },
+            {
+              "index": 49,
+              "kind": "warm",
+              "totalMs": 3.38,
+              "spans": {
+                "projection": 2.62,
+                "json": 0.76
+              },
+              "bytes": 245316,
+              "cards": 1000
+            }
+          ]
+        },
+        "stats": {
+          "projection": {
+            "cold": {
+              "n": 5,
+              "min": 2.172,
+              "p50": 2.462,
+              "p95": 2.954,
+              "max": 3.054,
+              "mean": 2.523
+            },
+            "warm": {
+              "n": 50,
+              "min": 1.831,
+              "p50": 2.256,
+              "p95": 3.047,
+              "max": 3.729,
+              "mean": 2.335
+            }
+          },
+          "json": {
+            "cold": {
+              "n": 5,
+              "min": 0.51,
+              "p50": 0.565,
+              "p95": 0.784,
+              "max": 0.833,
+              "mean": 0.603
+            },
+            "warm": {
+              "n": 50,
+              "min": 0.476,
+              "p50": 0.567,
+              "p95": 0.897,
+              "max": 1.185,
+              "mean": 0.628
+            }
+          }
+        },
+        "memory": {
+          "rssBefore": 72962048,
+          "rssAfter": 97050624
+        }
+      },
+      {
+        "count": 2000,
+        "samples": {
+          "cold": [
+            {
+              "index": 0,
+              "kind": "cold",
+              "totalMs": 6.232,
+              "spans": {
+                "projection": 4.911,
+                "json": 1.321
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 1,
+              "kind": "cold",
+              "totalMs": 5.466,
+              "spans": {
+                "projection": 4.173,
+                "json": 1.293
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 2,
+              "kind": "cold",
+              "totalMs": 9.5,
+              "spans": {
+                "projection": 8.106,
+                "json": 1.394
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 3,
+              "kind": "cold",
+              "totalMs": 8.635,
+              "spans": {
+                "projection": 7.364,
+                "json": 1.27
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 4,
+              "kind": "cold",
+              "totalMs": 7.713,
+              "spans": {
+                "projection": 5.661,
+                "json": 2.052
+              },
+              "bytes": 490222,
+              "cards": 2000
+            }
+          ],
+          "warm": [
+            {
+              "index": 0,
+              "kind": "warm",
+              "totalMs": 5.256,
+              "spans": {
+                "projection": 4.073,
+                "json": 1.183
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 1,
+              "kind": "warm",
+              "totalMs": 8.148,
+              "spans": {
+                "projection": 6.514,
+                "json": 1.635
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 2,
+              "kind": "warm",
+              "totalMs": 5.453,
+              "spans": {
+                "projection": 4.23,
+                "json": 1.223
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 3,
+              "kind": "warm",
+              "totalMs": 5.102,
+              "spans": {
+                "projection": 3.889,
+                "json": 1.213
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 4,
+              "kind": "warm",
+              "totalMs": 8.232,
+              "spans": {
+                "projection": 7.024,
+                "json": 1.209
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 5,
+              "kind": "warm",
+              "totalMs": 5.227,
+              "spans": {
+                "projection": 4.023,
+                "json": 1.204
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 6,
+              "kind": "warm",
+              "totalMs": 5.498,
+              "spans": {
+                "projection": 4.117,
+                "json": 1.38
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 7,
+              "kind": "warm",
+              "totalMs": 7.761,
+              "spans": {
+                "projection": 6.058,
+                "json": 1.703
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 8,
+              "kind": "warm",
+              "totalMs": 6.092,
+              "spans": {
+                "projection": 4.911,
+                "json": 1.181
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 9,
+              "kind": "warm",
+              "totalMs": 5.775,
+              "spans": {
+                "projection": 4.579,
+                "json": 1.197
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 10,
+              "kind": "warm",
+              "totalMs": 8.805,
+              "spans": {
+                "projection": 7.155,
+                "json": 1.65
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 11,
+              "kind": "warm",
+              "totalMs": 5.965,
+              "spans": {
+                "projection": 4.819,
+                "json": 1.146
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 12,
+              "kind": "warm",
+              "totalMs": 4.739,
+              "spans": {
+                "projection": 3.604,
+                "json": 1.135
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 13,
+              "kind": "warm",
+              "totalMs": 4.716,
+              "spans": {
+                "projection": 3.585,
+                "json": 1.132
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 14,
+              "kind": "warm",
+              "totalMs": 4.887,
+              "spans": {
+                "projection": 3.746,
+                "json": 1.14
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 15,
+              "kind": "warm",
+              "totalMs": 5.451,
+              "spans": {
+                "projection": 4.334,
+                "json": 1.117
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 16,
+              "kind": "warm",
+              "totalMs": 5.506,
+              "spans": {
+                "projection": 4.291,
+                "json": 1.215
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 17,
+              "kind": "warm",
+              "totalMs": 5.4,
+              "spans": {
+                "projection": 4.275,
+                "json": 1.125
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 18,
+              "kind": "warm",
+              "totalMs": 5.773,
+              "spans": {
+                "projection": 4.599,
+                "json": 1.174
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 19,
+              "kind": "warm",
+              "totalMs": 5.421,
+              "spans": {
+                "projection": 4.259,
+                "json": 1.162
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 20,
+              "kind": "warm",
+              "totalMs": 5.154,
+              "spans": {
+                "projection": 4.044,
+                "json": 1.11
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 21,
+              "kind": "warm",
+              "totalMs": 4.601,
+              "spans": {
+                "projection": 3.567,
+                "json": 1.034
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 22,
+              "kind": "warm",
+              "totalMs": 4.7,
+              "spans": {
+                "projection": 3.769,
+                "json": 0.931
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 23,
+              "kind": "warm",
+              "totalMs": 4.424,
+              "spans": {
+                "projection": 3.469,
+                "json": 0.955
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 24,
+              "kind": "warm",
+              "totalMs": 4.412,
+              "spans": {
+                "projection": 3.509,
+                "json": 0.903
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 25,
+              "kind": "warm",
+              "totalMs": 5.322,
+              "spans": {
+                "projection": 4.269,
+                "json": 1.053
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 26,
+              "kind": "warm",
+              "totalMs": 4.806,
+              "spans": {
+                "projection": 3.832,
+                "json": 0.973
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 27,
+              "kind": "warm",
+              "totalMs": 4.831,
+              "spans": {
+                "projection": 3.924,
+                "json": 0.906
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 28,
+              "kind": "warm",
+              "totalMs": 6.323,
+              "spans": {
+                "projection": 5.348,
+                "json": 0.974
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 29,
+              "kind": "warm",
+              "totalMs": 4.656,
+              "spans": {
+                "projection": 3.7,
+                "json": 0.956
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 30,
+              "kind": "warm",
+              "totalMs": 5.238,
+              "spans": {
+                "projection": 4.201,
+                "json": 1.037
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 31,
+              "kind": "warm",
+              "totalMs": 4.607,
+              "spans": {
+                "projection": 3.677,
+                "json": 0.93
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 32,
+              "kind": "warm",
+              "totalMs": 6.852,
+              "spans": {
+                "projection": 5.819,
+                "json": 1.034
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 33,
+              "kind": "warm",
+              "totalMs": 6.387,
+              "spans": {
+                "projection": 5.002,
+                "json": 1.386
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 34,
+              "kind": "warm",
+              "totalMs": 5.291,
+              "spans": {
+                "projection": 4.349,
+                "json": 0.942
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 35,
+              "kind": "warm",
+              "totalMs": 5.013,
+              "spans": {
+                "projection": 3.989,
+                "json": 1.023
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 36,
+              "kind": "warm",
+              "totalMs": 4.9,
+              "spans": {
+                "projection": 3.964,
+                "json": 0.936
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 37,
+              "kind": "warm",
+              "totalMs": 4.948,
+              "spans": {
+                "projection": 3.834,
+                "json": 1.114
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 38,
+              "kind": "warm",
+              "totalMs": 4.918,
+              "spans": {
+                "projection": 3.873,
+                "json": 1.045
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 39,
+              "kind": "warm",
+              "totalMs": 5.483,
+              "spans": {
+                "projection": 4.428,
+                "json": 1.055
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 40,
+              "kind": "warm",
+              "totalMs": 4.663,
+              "spans": {
+                "projection": 3.647,
+                "json": 1.017
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 41,
+              "kind": "warm",
+              "totalMs": 4.675,
+              "spans": {
+                "projection": 3.682,
+                "json": 0.993
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 42,
+              "kind": "warm",
+              "totalMs": 4.73,
+              "spans": {
+                "projection": 3.712,
+                "json": 1.018
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 43,
+              "kind": "warm",
+              "totalMs": 4.736,
+              "spans": {
+                "projection": 3.718,
+                "json": 1.018
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 44,
+              "kind": "warm",
+              "totalMs": 4.681,
+              "spans": {
+                "projection": 3.766,
+                "json": 0.915
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 45,
+              "kind": "warm",
+              "totalMs": 4.432,
+              "spans": {
+                "projection": 3.52,
+                "json": 0.911
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 46,
+              "kind": "warm",
+              "totalMs": 5.146,
+              "spans": {
+                "projection": 4.122,
+                "json": 1.024
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 47,
+              "kind": "warm",
+              "totalMs": 4.481,
+              "spans": {
+                "projection": 3.565,
+                "json": 0.916
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 48,
+              "kind": "warm",
+              "totalMs": 4.516,
+              "spans": {
+                "projection": 3.6,
+                "json": 0.916
+              },
+              "bytes": 490222,
+              "cards": 2000
+            },
+            {
+              "index": 49,
+              "kind": "warm",
+              "totalMs": 4.359,
+              "spans": {
+                "projection": 3.454,
+                "json": 0.905
+              },
+              "bytes": 490222,
+              "cards": 2000
+            }
+          ]
+        },
+        "stats": {
+          "projection": {
+            "cold": {
+              "n": 5,
+              "min": 4.173,
+              "p50": 5.661,
+              "p95": 7.958,
+              "max": 8.106,
+              "mean": 6.043
+            },
+            "warm": {
+              "n": 50,
+              "min": 3.454,
+              "p50": 4.006,
+              "p95": 6.309,
+              "max": 7.155,
+              "mean": 4.269
+            }
+          },
+          "json": {
+            "cold": {
+              "n": 5,
+              "min": 1.27,
+              "p50": 1.321,
+              "p95": 1.92,
+              "max": 2.052,
+              "mean": 1.466
+            },
+            "warm": {
+              "n": 50,
+              "min": 0.903,
+              "p50": 1.049,
+              "p95": 1.523,
+              "max": 1.703,
+              "mean": 1.101
+            }
+          }
+        },
+        "memory": {
+          "rssBefore": 96407552,
+          "rssAfter": 139948032
+        }
+      }
+    ]
+  },
+  "skips": {},
+  "durationMs": 758
+}

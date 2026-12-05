@@ -1,0 +1,6 @@
+ledger-sync: tasks.json (plan export) vs INDEX.md (derived) — no board ledger is read in this scope
+  cards compared: 56
+  status mismatches: 0
+  plan↔index status mismatches (the projection half): 0
+  index derivability: INDEX.md reproduces from tasks.json
+ledger-sync: PASS (scope=repository-only; no board ledger read; the repository half is checked: tasks.json ↔ INDEX.md agreement and INDEX derivability)

@@ -123,10 +123,10 @@ rem names the exact target checkout.
 if /I "%DSH_TARGET_CLI_MODE%"=="source" (
   pushd "%DSH_TARGET_CHECKOUT_ABS%"
   "%DSH_TARGET_NODE%" --import tsx/esm "%DSH_TARGET_CHECKOUT_ABS%\apps\cli\src\bin.ts" %*
-  set "DSH_TARGET_EXIT=%ERRORLEVEL%"
+  set "DSH_TARGET_EXIT=!ERRORLEVEL!"
   popd
   exit /b !DSH_TARGET_EXIT!
 ) else (
   "%DSH_TARGET_NODE%" "%DSH_TARGET_CHECKOUT_ABS%\apps\cli\lib\bin.js" %*
-  exit /b %ERRORLEVEL%
+  exit /b !ERRORLEVEL!
 )

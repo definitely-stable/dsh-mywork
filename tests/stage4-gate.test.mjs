@@ -1095,6 +1095,11 @@ function application(home, pieces, options = {}) {
     integrationAttention: pieces.attention.port,
     integrationApproval: pieces.approval.port,
     gatePolicies: Object.freeze([policyOf()]),
+    // Stage-4 fixtures name gates `unit`/`lint`, not the ADR028 verification
+    // vocabulary (`build`/`test`/`boundary`). The global enforcement default is
+    // proven elsewhere; this pipeline suite states its explicit historical
+    // opt-out so it keeps testing the integration path, not gate naming.
+    enforceVerification: options.enforceVerification === true,
     // `R-73`: the gates and the worker share one reader, so the pin, the verdicts and
     // the approval speak about one head — the one the fake session's commit left.
     gateHeadReader: async cwd => pieces.git.heads.get(cwd) ?? BASE_SHA,

@@ -173,12 +173,22 @@ export interface BoardPersistence {
    */
   openView(viewId: string, mintEpoch: () => string): BoardViewRecord
   /**
+   * Read the view's revision row without creating or repairing anything (T11).
+   * A follower uses this instead of {@link openView}: a follower must never
+   * reset a memo it cannot read, because the leader owns that decision.
+   * @param viewId - the view.
+   * @returns the row, or `undefined` when the view does not exist or is unreadable.
+   */
+  readView?(viewId: string): BoardViewRecord | undefined
+  /**
    * Save the projector's memo for the view.
    * @param viewId - the view.
    * @param epoch - the epoch the memo belongs to; a row under another epoch is left alone.
    * @param state - the memo.
+   * @returns whether this write advanced the epoch's memo; `false` means another
+   *   writer's newer revision or another epoch won.
    */
-  saveProjection(viewId: string, epoch: string, state: BoardProjectionState): void
+  saveProjection(viewId: string, epoch: string, state: BoardProjectionState): boolean
   /**
    * Every readable placement of the view, by task id.
    * @param viewId - the view.
@@ -231,6 +241,8 @@ export interface BoardPersistence {
    * @returns how many records were deleted.
    */
   pruneOperations(before: number): number
+  /** Count finished move records that {@link pruneOperations} would remove. */
+  countPrunableOperations(before: number): number
   /**
    * Records retention keeps because they are not finished: started rezones
    * still pending, and rows this build cannot read. Oldest first, a page at a
@@ -420,23 +432,23 @@ function recordOf(json: string | undefined): Pick<BoardOperationRecord, 'outcome
  * @param backend - the store (or anything with its transaction port).
  */
 export function createBoardPersistence(backend: BoardStoreBackend): BoardPersistence {
+  const readViewRecord = (reader: SqlReader, viewId: string): BoardViewRecord | undefined => {
+    const row = reader.get('SELECT epoch, state_json FROM board_revision WHERE view_id = ?', viewId)
+    const epoch = row === undefined ? undefined : text(row, 'epoch')
+    const json = row === undefined ? undefined : text(row, 'state_json')
+    const state = memoOf(json)
+    return epoch !== undefined && epoch !== '' && (json === undefined || state !== undefined)
+      ? Object.freeze({ epoch, ...(state === undefined ? {} : { state }) })
+      : undefined
+  }
   return Object.freeze({
     openView(viewId: string, mintEpoch: () => string): BoardViewRecord {
-      const readable = (reader: SqlReader): BoardViewRecord | undefined => {
-        const row = reader.get('SELECT epoch, state_json FROM board_revision WHERE view_id = ?', viewId)
-        const epoch = row === undefined ? undefined : text(row, 'epoch')
-        const json = row === undefined ? undefined : text(row, 'state_json')
-        const state = memoOf(json)
-        return epoch !== undefined && epoch !== '' && (json === undefined || state !== undefined)
-          ? Object.freeze({ epoch, ...(state === undefined ? {} : { state }) })
-          : undefined
-      }
       // The common case — a view seen before — reads without the write lock.
-      const known = backend.read(readable)
+      const known = backend.read(reader => readViewRecord(reader, viewId))
       if (known !== undefined) return known
       return backend.transaction(tx => {
         // Re-read under the lock: another writer may have minted it meanwhile.
-        const raced = readable(tx)
+        const raced = readViewRecord(tx, viewId)
         if (raced !== undefined) return raced
         // First sight of the view, or a memo this build cannot read: new counters
         // under a new epoch, never old counters that could repeat a cursor.
@@ -458,16 +470,29 @@ export function createBoardPersistence(backend: BoardStoreBackend): BoardPersist
       })
     },
 
-    saveProjection(viewId: string, epoch: string, state: BoardProjectionState): void {
-      backend.transaction(tx => {
-        tx.run(
-          'UPDATE board_revision SET board_revision = ?, state_json = ? WHERE view_id = ? AND epoch = ?',
+    readView(viewId: string): BoardViewRecord | undefined {
+      return backend.read(reader => readViewRecord(reader, viewId))
+    },
+
+    saveProjection(viewId: string, epoch: string, state: BoardProjectionState): boolean {
+      return backend.transaction(tx => {
+        const changed = tx.run(
+          `UPDATE board_revision SET board_revision = ?, state_json = ?
+            WHERE view_id = ? AND epoch = ? AND board_revision <= ?`,
           state.boardRevision,
           JSON.stringify(state),
           viewId,
           epoch,
+          state.boardRevision,
         )
+        // `board_revision` is the epoch-scoped memo; `board_view` is the view's
+        // public counter. A stale epoch matches no memo row, so it must not move
+        // the public counter either (T11): the two would otherwise disagree and
+        // an older reader could overwrite a newer view revision. The monotonic
+        // predicate refuses a lower same-epoch revision as well.
+        if (changed === 0) return false
         tx.run('UPDATE board_view SET board_revision = ? WHERE view_id = ?', state.boardRevision, viewId)
+        return true
       })
     },
 
@@ -563,6 +588,17 @@ export function createBoardPersistence(backend: BoardStoreBackend): BoardPersist
          AND NOT EXISTS (SELECT 1 FROM outbox WHERE event_id = 'board.placement:' || board_operation.operation_id)`,
         before,
       ))
+    },
+
+    countPrunableOperations(before: number): number {
+      return backend.read(reader => {
+        const row = reader.get(
+          `SELECT COUNT(*) AS count FROM board_operation WHERE recorded_at < ? AND ${FINISHED_RECORD}
+           AND NOT EXISTS (SELECT 1 FROM outbox WHERE event_id = 'board.placement:' || board_operation.operation_id)`,
+          before,
+        )
+        return Number(row?.count ?? 0)
+      })
     },
 
     unresolvedOperations(before: number, page: BoardUnresolvedPage = {}): readonly BoardUnresolvedOperation[] {

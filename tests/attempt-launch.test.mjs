@@ -652,6 +652,7 @@ test('precheck refuses an unreadable work type and names the card an operator mu
   for (const workType of contracts.WORK_TYPES) {
     const fine = launchWith({
       graph: graphThat({ id: 'T-1', revision: 7, title: 'the task', description: 'its description', workType }),
+      workspaces: () => [{ workspaceId: 'W-1', root: join(tmpdir(), 'workspace-W-1') }],
     })
     assert.deepEqual(await fine.launch.precheck(decision()), { ok: true }, `${workType} is runnable here`)
   }

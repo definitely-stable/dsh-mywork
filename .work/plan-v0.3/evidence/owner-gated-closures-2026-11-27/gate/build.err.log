@@ -1,0 +1,75 @@
+$ tsdown
+$ node --max-old-space-size=8192 ../../node_modules/tsdown/dist/run.mjs && node scripts/build-client.mjs
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (52%)
+  - rolldown-plugin-dts:fake-js (47%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (54%)
+  - rolldown-plugin-dts:fake-js (45%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (51%)
+  - rolldown-plugin-dts:fake-js (48%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (52%)
+  - rolldown-plugin-dts:fake-js (47%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ node --max-old-space-size=8192 ../../node_modules/tsdown/dist/run.mjs
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (50%)
+  - rolldown-plugin-dts:fake-js (48%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (52%)
+  - rolldown-plugin-dts:fake-js (47%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (51%)
+  - rolldown-plugin-dts:fake-js (48%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (51%)
+  - rolldown-plugin-dts:fake-js (47%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (51%)
+  - rolldown-plugin-dts:fake-js (47%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (51%)
+  - rolldown-plugin-dts:fake-js (47%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ node --max-old-space-size=24576 ../../node_modules/tsdown/dist/run.mjs
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (49%)
+  - rolldown-plugin-dts:fake-js (46%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ node --max-old-space-size=24576 ../../node_modules/tsdown/dist/run.mjs
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rolldown-plugin-dts:generate (49%)
+  - rolldown-plugin-dts:fake-js (46%)
+See https://rolldown.rs/reference/InputOptions.checks#plugintimings for more details.
+
+$ tsdown

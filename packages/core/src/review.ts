@@ -157,6 +157,14 @@ export function isReviewApprovalCurrent(review: Review, artifact: ReviewedArtifa
   return review.state === 'approved' && review.artifact !== undefined && sameArtifact(review.artifact, artifact)
 }
 
+/** Prefix identifying a non-diff review target derived from immutable stored evidence instead of a Git checkout. */
+export const NON_DIFF_REVIEW_HEAD_PREFIX = 'non-diff:'
+
+/** Whether a {@link ReviewedArtifact} represents a non-diff review target rather than a Git commit/diff. */
+export function isNonDiffReviewedArtifact(artifact: ReviewedArtifact): boolean {
+  return artifact.headSha.startsWith(NON_DIFF_REVIEW_HEAD_PREFIX)
+}
+
 /**
  * Refuse to carry an approval over a changed artefact (§19): if the head SHA or
  * the diff hash moved after approval, the work must be reviewed again.

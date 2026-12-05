@@ -81,8 +81,10 @@ export interface AttemptRunRequest {
   readonly runId: string
   /** Attempt being executed. */
   readonly attemptId: AttemptId
-  /** Isolated worktree of the attempt; the run's workspace path is its `path`. */
-  readonly worktree: WorktreeRef
+  /** Isolated worktree of the attempt when `execution === 'isolated-session'`; its `path` is the cwd. */
+  readonly worktree?: WorktreeRef
+  /** Declared workspace directory when running without a worktree (`execution === 'no-worktree'`). */
+  readonly workspacePath?: string
   /** Revisions frozen when the attempt was admitted (§35). */
   readonly frozen: FrozenRevisions
   /** Scope the session is composed under: preset, route, permission policy. */

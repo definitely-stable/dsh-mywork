@@ -772,3 +772,51 @@ test('C4: a store whose read throws is a refusal, not an exception', () => {
   })
   assert.equal(throwing.read({ workspaceId: 'ws', taskId: 'T-1', artifactId: 'ev-1' }).code, 'unavailable')
 })
+
+test('T10/T09: published artifacts from artifact_publish surface in card.evidence with and without review packages', () => {
+  let batchCalls = 0
+  const published = new Map([
+    ['T-1', [
+      { artifactId: 'pub-design', kind: 'document', label: 'design-doc', at: 500, available: true },
+      { artifactId: 'ev-diff', kind: 'diff', label: 'diff', at: 400, available: true },
+    ]],
+    ['T-2', [
+      { artifactId: 'pub-manual', kind: 'receipt', label: 'manual-receipt', at: 600, available: true },
+    ]],
+  ])
+  const pkg = reviewPackage('R-1', 'T-1')
+  const reader = controller.createBoardFactsReader({
+    queue: () => ({
+      attemptsForTasks: () => new Map([['T-1', [attempt('A-1', 'T-1')]]]),
+      latestClaimsForTasks: () => new Map([['T-1', claim('R-1', 'T-1')]]),
+      evidenceForReviews: () => new Map([['R-1', pkg]]),
+      approvalsForReviews: () => new Map(),
+    }),
+    integration: () => undefined,
+    decisions: () => undefined,
+    bindings: () => undefined,
+    liveness: () => undefined,
+    epoch: () => undefined,
+    publications: () => ({
+      publicationsForTasks(taskIds) {
+        batchCalls += 1
+        const out = new Map()
+        for (const id of taskIds) {
+          const items = published.get(id)
+          if (items !== undefined) out.set(id, items)
+        }
+        return out
+      },
+    }),
+  })
+
+  const result = reader.readMany([task('T-1', 'approved'), task('T-2', 'done')])
+  assert.equal(batchCalls, 1, 'published evidence is read in one batched query per snapshot')
+  const t1Ids = result.get('T-1').evidence.map(item => item.artifactId)
+  assert.equal(t1Ids[0], 'pub-design')
+  assert.equal(t1Ids.filter(id => id === 'ev-diff').length, 1, 'duplicate artifact ids are collapsed cleanly')
+  assert.deepEqual(
+    result.get('T-2').evidence.map(item => ({ id: item.artifactId, kind: item.kind, label: item.label })),
+    [{ id: 'pub-manual', kind: 'receipt', label: 'manual-receipt' }],
+  )
+})

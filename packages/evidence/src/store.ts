@@ -43,6 +43,15 @@ export interface EvidenceStore {
    * @param body - body receiving the read-only statement surface.
    */
   read<T>(body: (reader: SqlReader) => T): T
+  /**
+   * Read several statements from one consistent snapshot (T17 export).
+   *
+   * Optional so test doubles and older structural stores stay valid; an export
+   * that needs the coherence guarantee checks for it and reports the fallback
+   * honestly.
+   * @param body - body receiving the read-only statement surface.
+   */
+  snapshot?<T>(body: (reader: SqlReader) => T): T
 }
 
 /** Time source the artifact store stamps writes with; structurally the storage clock. */

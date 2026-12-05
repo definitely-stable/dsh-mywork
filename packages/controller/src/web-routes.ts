@@ -22,6 +22,9 @@
  * Wire contract, for the UI package:
  *
  * - `GET /api/mywork/v1/board/snapshot` → `{ ok: true, value: BoardSnapshot }`.
+ * - `GET /api/mywork/v1/board/task?taskId=...` → `{ ok: true, value:
+ *   BoardTaskAvailability }`; the graph's own `archived`/`absent`/`unknown`
+ *   answer for a deep-linked task outside the snapshot (D-31-4).
  * - `GET /api/mywork/v1/events` → `text/event-stream`; each event is
  *   `id: <cursor>` + `data: <BoardEventFrame json>`. A frame never carries cards.
  * - `POST /api/mywork/v1/board/moves` with a `BoardMoveRequest` → `200 { ok:
@@ -43,30 +46,58 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
-  API_BODY_MAX_BYTES,
   API_OPERATION_ID_MAX_LENGTH,
   BOARD_MOVE_BATCH_MAX,
   type BoardEventFrame,
   type BoardSnapshot,
+  type BoardTaskAvailability,
+  type DiagnosticReport,
   type DropIntent,
   type HumanDecisionCommand,
-  type Result,
 } from '@dsh-mywork/contracts'
 import { defineOperationMeta } from '@dsh-mywork/core'
 import { parseDropIntent, type BoardMoveOutcome } from './board-commands.ts'
 import type { BoardTimers } from './board-read.ts'
+import { isTimerBudget } from './board-read.ts'
 import { BOARD_EVIDENCE_ID_MAX_LENGTH, type BoardEvidenceReads } from './board-facts.ts'
 import type { AttentionCommands } from './attention-commands.ts'
 import { createAttentionRoutes } from './attention-routes.ts'
 import { createDecisionDeliveryRoutes } from './decision-delivery-routes.ts'
+import {
+  headerOf,
+  passesFence,
+  readJsonObject,
+  sendFailure,
+  sendJson,
+  statusOfOutcome as statusOf,
+  type BoardRouteConnection,
+} from './http-envelope.ts'
+import {
+  createPublishRoutes,
+  type EvidencePublishCommandHandler,
+} from './publish-routes.ts'
+import {
+  createWorkAcceptanceRoutes,
+  type WorkAcceptanceRerequestHandler,
+} from './work-acceptance-routes.ts'
 import type { DecisionDeliveryReads } from './decision-delivery.ts'
 import type { HumanDecisionCommands } from './human-decision-commands.ts'
+
+export type { BoardRouteConnection } from './http-envelope.ts'
+export { EVIDENCE_PUBLISH_PATH, type EvidencePublishCommandHandler } from './publish-routes.ts'
+export {
+  WORK_ACCEPTANCE_REREQUEST_PATH,
+  type WorkAcceptanceRerequestHandler,
+} from './work-acceptance-routes.ts'
 
 /** Path of the snapshot route. The page is served with `<base href="./">`, so clients drop the leading slash. */
 export const BOARD_SNAPSHOT_PATH = '/api/mywork/v1/board/snapshot'
 
 /** Path of the event-stream route. */
 export const BOARD_EVENTS_PATH = '/api/mywork/v1/events'
+
+/** Path of the deep-linked task availability route (T10, D-31-4). */
+export const BOARD_TASK_PATH = '/api/mywork/v1/board/task'
 
 /** Path of the move route (B-19). */
 export const BOARD_MOVES_PATH = '/api/mywork/v1/board/moves'
@@ -76,13 +107,26 @@ export const BOARD_EVIDENCE_PATH = '/api/mywork/v1/board/evidence'
 export const HUMAN_DECISIONS_PENDING_PATH = '/api/mywork/v1/decisions/pending'
 export const HUMAN_DECISIONS_ANSWER_PATH = '/api/mywork/v1/decisions/answer'
 
+/** Read-only controller diagnostics (T17). */
+export const DOCTOR_PATH = '/api/mywork/v1/doctor'
+
 /** Interval of the SSE keep-alive comment. */
 export const BOARD_HEARTBEAT_MS = 15_000
 
 /** Reconnect delay the stream asks the browser for. */
 export const BOARD_SSE_RETRY_MS = 5000
 
-/** The slice of the board service the routes use. */
+/**
+ * How long a stream may stay blocked before it is ended so the client
+ * reconnects to a fresh snapshot (T11). While blocked, at most one latest
+ * invalidation frame is kept: bytes are bounded by that frame and time by this
+ * budget, instead of an unbounded response buffer or an immediate close.
+ */
+export const BOARD_SSE_MAX_STALL_MS = 30_000
+
+/**
+ * The slice of the board service the routes use.
+ */
 export interface BoardRouteService {
   /** See `BoardReadService.snapshot`. */
   snapshot(): Promise<BoardSnapshot>
@@ -90,6 +134,8 @@ export interface BoardRouteService {
   current(): BoardEventFrame | undefined
   /** See `BoardReadService.subscribe`. */
   subscribe(listener: (frame: BoardEventFrame) => void, onEnd?: () => void): () => void
+  /** See `BoardReadService.taskAvailability`; absent in a read-only test double. */
+  taskAvailability?(taskId: string): Promise<BoardTaskAvailability>
 }
 
 /** The slice of the command service the move route uses. */
@@ -100,22 +146,6 @@ export interface BoardRouteCommands {
   move(intent: DropIntent): Promise<BoardMoveOutcome>
   /** See `BoardCommandService.moveMany`. */
   moveMany(intents: readonly DropIntent[]): Promise<readonly BoardMoveOutcome[]>
-}
-
-/**
- * The slice of the platform's `connection` service the fence uses.
- *
- * Structural on purpose: the controller may import nothing from the platform but
- * `@deepseek-ai/cordis`, and `HostConnectionHandle.requestRejection` is a plain
- * `(request: { headers }) => 401 | 403 | undefined`.
- */
-export interface BoardRouteConnection {
-  /**
-   * Apply Connection's Host/Origin checks and browser authentication.
-   * @param request - the request headers.
-   * @returns the rejection status, or `undefined` when the request may proceed.
-   */
-  requestRejection(request: { readonly headers: IncomingMessage['headers'] }): 401 | 403 | undefined
 }
 
 /** One route, in the shape the platform's `webServer.register` takes. */
@@ -140,6 +170,12 @@ export interface BoardRoutesOptions {
   readonly timers?: BoardTimers
   /** Most event streams open at once; default {@link BOARD_MAX_STREAMS}. */
   readonly maxStreams?: number
+  /**
+   * How long a blocked event stream waits for `drain` before it is ended;
+   * default {@link BOARD_SSE_MAX_STALL_MS}. A test may shorten it; production
+   * uses the constant.
+   */
+  readonly maxStallMs?: number
   /** The moves; absent means the board is read-only and the move route answers `503`. */
   readonly commands?: BoardRouteCommands
   /** The same decision commands used by the application; absent leaves these routes unmounted. */
@@ -159,49 +195,22 @@ export interface BoardRoutesOptions {
    * unmounted, so a deployment with no artifact store serves no evidence body.
    */
   readonly evidence?: BoardEvidenceReads
+  /** Live findings from the controller's read-only doctor. */
+  readonly doctor?: () => readonly DiagnosticReport[]
+  /** Operator evidence publish command handler (T17). */
+  readonly publish?: EvidencePublishCommandHandler
+  /** Operator work-acceptance re-request handler (T09); absent means no route. */
+  readonly rerequest?: WorkAcceptanceRerequestHandler
 }
 
 /** Default cap on simultaneously open event streams. */
 export const BOARD_MAX_STREAMS = 32
-
-/** Stable error codes of the routes' failure envelope. */
-type BoardRouteErrorCode =
-  | 'method-not-allowed'
-  | 'unauthorized'
-  | 'forbidden'
-  | 'unavailable'
-  | 'busy'
-  | 'internal'
-  | 'unsupported-media-type'
-  | 'payload-too-large'
-  | 'invalid-request'
-  | 'idempotency-key-required'
-  | 'operation-id-mismatch'
-  | 'not-found'
-  | 'evidence-kind-not-allowed'
 
 /**
  * Room a batch member's key suffix (`:<index>`) takes, for the largest index a
  * batch can have.
  */
 const BATCH_KEY_SUFFIX_LENGTH = `:${String(BOARD_MOVE_BATCH_MAX - 1)}`.length
-
-/** Plain messages, so no failure ever echoes a path, a header or a stack. */
-const MESSAGES: Readonly<Record<BoardRouteErrorCode, string>> = Object.freeze({
-  'method-not-allowed': 'this route does not answer that method',
-  unauthorized: 'the request is not authenticated',
-  forbidden: 'the request is not allowed',
-  unavailable: 'MyWork cannot serve this request right now',
-  busy: 'too many board streams are open',
-  internal: 'MyWork could not complete this request',
-  'unsupported-media-type': 'the body must be application/json',
-  'payload-too-large': 'the body exceeds the request size limit',
-  'invalid-request': 'the request is malformed',
-  'idempotency-key-required': 'the command needs an operationId',
-  'operation-id-mismatch': 'an intent names a different operationId than its request',
-  'not-found': 'no such evidence',
-  'evidence-kind-not-allowed': 'this evidence kind is not readable',
-})
 
 /** The platform timers; the interval is unref'd so an open stream never pins the process. */
 const platformTimers: BoardTimers = Object.freeze({
@@ -213,141 +222,15 @@ const platformTimers: BoardTimers = Object.freeze({
   clearInterval(handle: unknown): void {
     clearInterval(handle as NodeJS.Timeout)
   },
+  setTimeout(callback: () => void, ms: number): unknown {
+    const handle = setTimeout(callback, ms)
+    handle.unref()
+    return handle
+  },
+  clearTimeout(handle: unknown): void {
+    clearTimeout(handle as NodeJS.Timeout)
+  },
 })
-
-/** Send a JSON body with the headers every route shares. */
-function sendJson(
-  res: ServerResponse,
-  status: number,
-  body: unknown,
-  extra: Readonly<Record<string, string>> = {},
-  headOnly = false,
-): void {
-  const text = JSON.stringify(body)
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-    'content-length': String(Buffer.byteLength(text)),
-    ...extra,
-  })
-  if (headOnly) res.end()
-  else res.end(text)
-}
-
-/** Send the failure envelope. */
-function sendFailure(
-  res: ServerResponse,
-  status: number,
-  code: BoardRouteErrorCode,
-  extra: Readonly<Record<string, string>> = {},
-  headOnly = false,
-): void {
-  sendJson(res, status, { ok: false, error: { code, message: MESSAGES[code] } }, extra, headOnly)
-}
-
-/** Why a body could not be read. */
-type BodyFailure = 'payload-too-large' | 'invalid-request'
-
-/**
- * Read a request body up to `limit` bytes. A declared length past the limit is
- * refused before a byte is read; a stream that grows past it stops being read
- * at once — the caller answers `413` with `connection: close` and then drops
- * the connection, so a client that keeps streaming costs nothing more.
- */
-function readBody(req: IncomingMessage, limit: number): Promise<string | BodyFailure> {
-  const declared = Number(headerOf(req, 'content-length') ?? Number.NaN)
-  if (Number.isFinite(declared) && declared > limit) return Promise.resolve('payload-too-large')
-  return new Promise(settle => {
-    const chunks: Buffer[] = []
-    let size = 0
-    let settled = false
-    const done = (value: string | BodyFailure): void => {
-      if (settled) return
-      settled = true
-      req.off('data', onData)
-      req.off('end', onEnd)
-      req.off('error', onError)
-      settle(value)
-    }
-    const onData = (chunk: Buffer | string): void => {
-      const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
-      size += buffer.length
-      if (size > limit) {
-        req.pause()
-        done('payload-too-large')
-        return
-      }
-      chunks.push(buffer)
-    }
-    const onEnd = (): void => done(Buffer.concat(chunks).toString('utf8'))
-    const onError = (): void => done('invalid-request')
-    req.on('data', onData)
-    req.once('end', onEnd)
-    req.once('error', onError)
-  })
-}
-
-/**
- * How much of an oversize body is still read — and thrown away — after the
- * `413`. Reading a little lets an ordinary client that sent a too-large body
- * get the answer instead of a reset (it is still writing when the answer
- * leaves); stopping at a bound keeps a client that streams forever from costing
- * anything more.
- */
-const OVERSIZE_DRAIN_MAX_BYTES = 1024 * 1024
-
-/** Answer `413`, discard a bounded rest of the body, then drop the connection. */
-function refuseOversize(req: IncomingMessage, res: ServerResponse): void {
-  sendFailure(res, 413, 'payload-too-large', { connection: 'close' })
-  let drained = 0
-  req.on('data', (chunk: Buffer | string) => {
-    drained += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length
-    if (drained > OVERSIZE_DRAIN_MAX_BYTES) req.destroy()
-  })
-  req.resume()
-}
-
-/** The JSON envelope shared by owner commands, after their authentication fence. */
-async function readJsonObject(req: IncomingMessage, res: ServerResponse): Promise<Record<string, unknown> | undefined> {
-  const type = (headerOf(req, 'content-type') ?? '').split(';')[0]?.trim().toLowerCase()
-  if (type !== 'application/json') {
-    sendFailure(res, 415, 'unsupported-media-type')
-    return undefined
-  }
-  const text = await readBody(req, API_BODY_MAX_BYTES)
-  if (text === 'payload-too-large') {
-    refuseOversize(req, res)
-    return undefined
-  }
-  let body: unknown
-  try {
-    body = text === 'invalid-request' ? undefined : JSON.parse(text)
-  } catch {
-    body = undefined
-  }
-  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-    sendFailure(res, 400, 'invalid-request')
-    return undefined
-  }
-  return body as Record<string, unknown>
-}
-
-/**
- * HTTP status of a move's answer: `503` when the board cannot write, `400` for
- * an intent that contradicts itself (the client built it wrong), `409` for a
- * move the board's state refuses.
- */
-function statusOf(outcome: BoardMoveOutcome | Result<unknown>): number {
-  if (outcome.ok) return 200
-  if (outcome.error.code === 'ADAPTER_UNAVAILABLE') return 503
-  return outcome.error.code === 'CONTRACT_MISMATCH' ? 400 : 409
-}
-
-/** Header value as a single string. */
-function headerOf(req: IncomingMessage, name: string): string | undefined {
-  const value = req.headers[name]
-  return Array.isArray(value) ? value[0] : (value as string | undefined)
-}
 
 /** The cursor the client already holds: `?after=` first, then the `Last-Event-ID` the browser resends. */
 function resumeCursorOf(req: IncomingMessage): string | undefined {
@@ -359,35 +242,6 @@ function resumeCursorOf(req: IncomingMessage): string | undefined {
   }
   const last = headerOf(req, 'last-event-id')
   return last === undefined || last === '' ? undefined : last
-}
-
-/**
- * The fence: run the platform's trust check before anything else.
- *
- * Fails **closed**: with no connection service there is nothing to authenticate
- * against, and a check that throws is a check that did not pass. Returns `true`
- * only when the request may proceed; otherwise the response is already sent.
- */
-function passesFence(
-  connection: BoardRouteConnection | undefined,
-  req: IncomingMessage,
-  res: ServerResponse,
-  headOnly: boolean,
-): boolean {
-  if (connection === undefined) {
-    sendFailure(res, 503, 'unavailable', {}, headOnly)
-    return false
-  }
-  let status: 401 | 403 | undefined
-  try {
-    status = connection.requestRejection(req)
-  } catch {
-    sendFailure(res, 503, 'unavailable', {}, headOnly)
-    return false
-  }
-  if (status === undefined) return true
-  sendFailure(res, status, status === 401 ? 'unauthorized' : 'forbidden', {}, headOnly)
-  return false
 }
 
 /**
@@ -436,7 +290,14 @@ export function createBoardRouteSet(options: BoardRoutesOptions): BoardRouteSet 
   const { board, connection } = options
   const heartbeatMs = options.heartbeatMs ?? BOARD_HEARTBEAT_MS
   const timers = options.timers ?? platformTimers
+  // A one-shot handle must go back to the timer that minted it. A seam with
+  // only one of the pair gets the platform pair, exactly as board-read does.
+  const oneShot = timers.setTimeout !== undefined && timers.clearTimeout !== undefined ? timers : platformTimers
   const maxStreams = options.maxStreams ?? BOARD_MAX_STREAMS
+  const maxStallMs = options.maxStallMs ?? BOARD_SSE_MAX_STALL_MS
+  if (!isTimerBudget(maxStallMs)) {
+    throw new TypeError(`dsh-mywork: maxStallMs must be a positive timer budget, received ${JSON.stringify(options.maxStallMs)}`)
+  }
   /** Each open stream's ending function. */
   const open = new Set<() => void>()
 
@@ -457,6 +318,45 @@ export function createBoardRouteSet(options: BoardRoutesOptions): BoardRouteSet 
         // The service turns an unreadable graph into a degraded snapshot, so an
         // exception here is a defect; it is reported without its message.
         sendFailure(res, 500, 'internal', {}, head)
+      }
+    },
+  })
+
+  // D-31-4: a deep link outside the snapshot asks the graph where the task
+  // stands. The route is read-only and never implies `archived`: only the
+  // graph's optional `lookup` can say that.
+  const task: BoardWebRoute = Object.freeze({
+    kind: 'exact',
+    path: BOARD_TASK_PATH,
+    async handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+      if (req.method !== 'GET') {
+        sendFailure(res, 405, 'method-not-allowed', { allow: 'GET' })
+        return
+      }
+      if (!passesFence(connection, req, res, false)) return
+      let params: URLSearchParams
+      try {
+        params = new URL(req.url ?? '/', 'http://localhost').searchParams
+      } catch {
+        sendFailure(res, 400, 'invalid-request')
+        return
+      }
+      if (params.getAll('taskId').length !== 1) {
+        sendFailure(res, 400, 'invalid-request')
+        return
+      }
+      const taskId = (params.get('taskId') ?? '').trim()
+      if (taskId === '' || taskId.length > 128 || !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(taskId)) {
+        sendFailure(res, 400, 'invalid-request')
+        return
+      }
+      try {
+        const value = board.taskAvailability === undefined
+          ? Object.freeze({ taskId, state: 'unknown', source: 'none', reason: 'lookup-unsupported' })
+          : await board.taskAvailability(taskId)
+        sendJson(res, 200, { ok: true, value })
+      } catch {
+        sendFailure(res, 500, 'internal')
       }
     },
   })
@@ -488,45 +388,123 @@ export function createBoardRouteSet(options: BoardRoutesOptions): BoardRouteSet 
       let held = resumeCursorOf(req)
       let heartbeat: unknown
       let unsubscribe: (() => void) | undefined
+      /**
+       * Backpressure (T11): a stream that pushed past its high-water mark keeps
+       * at most one latest invalidation. The response buffer already holds the
+       * chunk whose `write()` returned false; replacing that one pending frame
+       * bounds our own queue to one frame. `stall` ends the stream when the
+       * client has not drained within {@link BOARD_SSE_MAX_STALL_MS}.
+       */
+      let blocked = false
+      let pending: { readonly cursor: string; readonly chunk: string } | undefined
+      let stall: unknown
 
+      const clearStall = (): void => {
+        if (stall === undefined) return
+        oneShot.clearTimeout?.(stall)
+        stall = undefined
+      }
       const close = (): void => {
         if (closed) return
         closed = true
+        pending = undefined
         open.delete(end)
+        clearStall()
         if (heartbeat !== undefined) timers.clearInterval(heartbeat)
+        res.off?.('drain', flush)
         unsubscribe?.()
         unsubscribe = undefined
       }
       /** End the stream from this side: the browser sees the close and reconnects. */
       const end = (): void => {
+        const wasBlocked = blocked
         close()
         try {
           res.end()
         } catch {
           // A response that is already gone has nothing left to end.
         }
+        if (wasBlocked) {
+          // A peer that never reads would otherwise keep the FD after `end()`
+          // queued its FIN. Disposal (`closeAll`) and the stall path both take
+          // this branch (T11 review).
+          try {
+            res.destroy()
+          } catch {
+            // Already gone.
+          }
+        }
       }
       open.add(end)
+      const armStall = (): void => {
+        if (stall !== undefined || closed) return
+        const set = oneShot.setTimeout
+        if (set === undefined) return
+        stall = set(() => {
+          stall = undefined
+          end()
+          // `end()` queues a FIN behind bytes the peer never reads; a stalled
+          // socket must be released too, or a slow authenticated client could
+          // hold an FD after the stream left `openStreams()` (T11 review M4).
+          try {
+            res.destroy()
+          } catch {
+            // Already gone.
+          }
+        }, maxStallMs)
+      }
       const write = (chunk: string): boolean => {
         if (closed) return false
         try {
-          if (res.write(chunk) !== false) return true
+          if (res.write(chunk) !== false) {
+            clearStall()
+            blocked = false
+            return true
+          }
         } catch {
-          // A failed or backpressured stream reconnects through the current snapshot.
+          // A failed stream reconnects through the current snapshot.
+          close()
+          res.destroy()
+          return false
         }
-        close()
-        res.destroy()
+        // The chunk is accepted into the response buffer; from here on we do not
+        // grow it. `drain` sends the one frame that arrived meanwhile.
+        blocked = true
+        armStall()
         return false
+      }
+      /**
+       * Deliver the one frame kept while blocked. A `write()` that answers false
+       * again only re-arms the same bound: the chunk it accepted is already in
+       * the buffer and is not queued twice.
+       */
+      const flush = (): void => {
+        if (closed || !blocked) return
+        blocked = false
+        clearStall()
+        const next = pending
+        pending = undefined
+        if (next === undefined) return
+        held = next.cursor
+        write(next.chunk)
       }
       const send = (frame: BoardEventFrame): void => {
         if (closed || frame.cursor === held) return
+        const chunk = `id: ${frame.cursor}\ndata: ${JSON.stringify(frame)}\n\n`
+        if (blocked) {
+          // One latest invalidation, not a queue: the next cursor replaces the
+          // previous pending one, so bytes stay bounded by a single frame.
+          pending = { cursor: frame.cursor, chunk }
+          return
+        }
         held = frame.cursor
-        write(`id: ${frame.cursor}\ndata: ${JSON.stringify(frame)}\n\n`)
+        write(chunk)
       }
 
       req.once('close', close)
       res.once('close', close)
-      if (!write(`retry: ${String(BOARD_SSE_RETRY_MS)}\n\n`)) return
+      res.on?.('drain', flush)
+      if (!write(`retry: ${String(BOARD_SSE_RETRY_MS)}\n\n`) && closed) return
       // A board that stops (the controller unloading) ends the stream with it.
       unsubscribe = board.subscribe(send, end)
       // `subscribe` may have run listeners synchronously or the stream may have
@@ -536,7 +514,11 @@ export function createBoardRouteSet(options: BoardRoutesOptions): BoardRouteSet 
         unsubscribe = undefined
         return
       }
-      heartbeat = timers.setInterval(() => write(': ping\n\n'), heartbeatMs)
+      heartbeat = timers.setInterval(() => {
+        // A blocked stream has no room for a keep-alive; its stall timer is the
+        // only thing that should decide its fate.
+        if (!blocked) write(': ping\n\n')
+      }, heartbeatMs)
 
       let frame = board.current()
       if (frame === undefined) {
@@ -776,9 +758,33 @@ export function createBoardRouteSet(options: BoardRoutesOptions): BoardRouteSet 
   const deliveryRoutes: readonly BoardWebRoute[] = options.delivery === undefined
     ? []
     : createDecisionDeliveryRoutes({ connection, deliveries: options.delivery })
+  const doctor = options.doctor
+  const doctorRoutes: readonly BoardWebRoute[] = doctor === undefined ? [] : [Object.freeze({
+    kind: 'exact',
+    path: DOCTOR_PATH,
+    async handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+      if (req.method !== 'GET') {
+        sendFailure(res, 405, 'method-not-allowed', { allow: 'GET' })
+        return
+      }
+      if (!passesFence(connection, req, res, false)) return
+      try {
+        sendJson(res, 200, { ok: true, value: doctor() })
+      } catch {
+        sendFailure(res, 500, 'internal')
+      }
+    },
+  })]
+
+  const publishRoutes: readonly BoardWebRoute[] = options.publish === undefined
+    ? []
+    : createPublishRoutes({ connection, publish: options.publish })
+  const rerequestRoutes: readonly BoardWebRoute[] = options.rerequest === undefined
+    ? []
+    : createWorkAcceptanceRoutes({ connection, rerequest: options.rerequest })
 
   return Object.freeze({
-    routes: Object.freeze([snapshot, events, moves, ...evidenceRoutes, ...decisionRoutes, ...attentionRoutes, ...deliveryRoutes]),
+    routes: Object.freeze([snapshot, task, events, moves, ...evidenceRoutes, ...decisionRoutes, ...attentionRoutes, ...deliveryRoutes, ...doctorRoutes, ...publishRoutes, ...rerequestRoutes]),
     closeAll(): void {
       for (const end of [...open]) end()
     },
