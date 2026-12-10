@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { pnpmLaunch, resolveCommandOnPath } from '../scripts/lib/process.mjs'
+import { launchablePnpmOf, pnpmLaunch, resolveCommandOnPath } from '../scripts/lib/process.mjs'
 
 /** The extensionless store link quoted from `.tmp/pack-logs/pnpm-pack.err.log`. */
 const STORE_SHIM = 'H:\\.pnpm-store\\v11\\links\\@\\pnpm\\12.4.2\\hash\\bin\\..\\node_modules\\pnpm\\pnpm'
@@ -98,4 +98,53 @@ test('an explicit Windows command path is never rewritten through PATH', () => {
   })
   assert.equal(resolved, explicit)
   assert.equal(lookedUp, false)
+})
+
+test('the PATH fallback prefers a launchable pnpm over the extensionless shim', () => {
+  assert.equal(
+    launchablePnpmOf([
+      'C:\\Users\\me\\AppData\\Local\\pnpm\\bin\\pnpm',
+      'C:\\Users\\me\\AppData\\Local\\pnpm\\bin\\pnpm.cmd',
+      'C:\\Users\\me\\.dsh\\bin\\pnpm.cmd',
+    ]),
+    'C:\\Users\\me\\AppData\\Local\\pnpm\\bin\\pnpm.cmd',
+    'a .cmd launcher is preferred over the POSIX shim `where.exe` lists first',
+  )
+  assert.equal(
+    launchablePnpmOf([
+      'C:\\Users\\me\\AppData\\Local\\pnpm\\bin\\pnpm',
+      'C:\\Users\\me\\AppData\\Local\\pnpm\\pnpm.exe',
+    ]),
+    'C:\\Users\\me\\AppData\\Local\\pnpm\\pnpm.exe',
+    'a real executable wins over a .cmd launcher',
+  )
+  assert.equal(
+    launchablePnpmOf(['C:\\store\\pnpm']),
+    undefined,
+    'an extensionless-only PATH is reported absent, not handed to a doomed spawn',
+  )
+})
+
+test('a .cmd pnpm on PATH runs through an explicit cmd.exe with shell off', () => {
+  const shim = 'C:\\Users\\me\\AppData\\Local\\pnpm\\bin\\pnpm.cmd'
+  const launch = pnpmLaunch({
+    env: {},
+    probe: probe({ pnpmOnPath: () => shim }),
+  })
+  assert.equal(launch.kind, 'cmd-shim')
+  assert.equal(launch.shell, false)
+  assert.equal(launch.shim, shim)
+  assert.equal(launch.command, 'cmd.exe', 'the shim runs through an explicit cmd.exe from ComSpec, never shell:true')
+})
+
+test('an extensionless PATH hit is unavailable with an honest reason, not a doomed spawn', () => {
+  const shim = 'C:\\Users\\me\\AppData\\Local\\pnpm\\bin\\pnpm'
+  const launch = pnpmLaunch({
+    env: {},
+    probe: probe({ pnpmOnPath: () => shim }),
+  })
+  assert.equal(launch.kind, 'unavailable')
+  assert.equal(launch.shell, false)
+  assert.match(launch.reason, /cannot start without a shell/)
+  assert.match(launch.reason, /pnpm\\bin\\pnpm/)
 })

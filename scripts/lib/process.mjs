@@ -139,17 +139,32 @@ function defaultCorepackEntry() {
 }
 
 /**
+ * The launchable `pnpm` among `where.exe` lines: a real `.exe`, then a
+ * `.cmd`/`.bat` launcher. An extensionless POSIX shim is skipped, because
+ * Node's shell-free spawn cannot start it on Windows.
+ * @param {string[]} lines - non-empty trimmed `where.exe` output lines.
+ * @returns {string | undefined} the launchable path, or undefined.
+ */
+export function launchablePnpmOf(lines) {
+  return lines.find(line => /\.exe$/i.test(line))
+    ?? lines.find(line => /\.(?:cmd|bat)$/i.test(line))
+}
+
+/**
  * Resolve `pnpm` through `PATH` without asking a shell to do it.
  *
- * Only a real executable is returned; `.cmd`/`.bat` shims are reported
- * separately because they still need `cmd.exe` (but never `shell: true`).
- * @returns {string | undefined} absolute path of the first `pnpm` on `PATH`.
+ * `where.exe` orders names alphabetically, so the standalone installer's
+ * extensionless POSIX shim (`...\Local\pnpm\bin\pnpm`) usually comes first;
+ * Node's shell-free spawn cannot execute it (ENOENT). Prefer a real `.exe`,
+ * then a `.cmd`/`.bat` launcher, and report nothing when PATH holds only
+ * unusable names — {@link pnpmLaunch} then says so instead of a doomed spawn.
+ * @returns {string | undefined} the first launchable `pnpm` on `PATH`.
  */
 function defaultPnpmOnPath() {
   const result = spawnSync('where.exe', ['pnpm'], { encoding: 'utf8', shell: false })
   if (result.status !== 0 || typeof result.stdout !== 'string') return undefined
   const lines = result.stdout.split(/\r?\n/).map(line => line.trim()).filter(line => line !== '')
-  return lines[0]
+  return launchablePnpmOf(lines)
 }
 
 /**
@@ -194,6 +209,7 @@ export function pnpmLaunch(options = {}) {
     return { kind: 'corepack', command: process.execPath, args: [corepack, 'pnpm'], shell: false }
   }
 
+  let unusableOnPath
   const onPath = probe.pnpmOnPath()
   if (onPath !== undefined) {
     if (/\.(cmd|bat)$/i.test(onPath)) {
@@ -206,10 +222,16 @@ export function pnpmLaunch(options = {}) {
         shell: false,
       }
     }
-    return { kind: 'exe', command: onPath, args: [], shell: false }
+    if (/\.exe$/i.test(onPath)) return { kind: 'exe', command: onPath, args: [], shell: false }
+    // An extensionless PATH hit is a POSIX shim: Node's shell-free spawn
+    // cannot start it (ENOENT), so report honestly instead of a doomed spawn.
+    unusableOnPath = onPath
   }
 
-  const seen = execPath === undefined ? 'npm_execpath is not set' : `npm_execpath=${execPath}`
+  const execPathSeen = execPath === undefined ? 'npm_execpath is not set' : `npm_execpath=${execPath}`
+  const seen = unusableOnPath === undefined
+    ? execPathSeen
+    : `${execPathSeen}; PATH resolved ${unusableOnPath}, which cannot start without a shell`
   return {
     kind: 'unavailable',
     shell: false,
