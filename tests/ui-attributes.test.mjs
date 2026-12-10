@@ -52,6 +52,12 @@ const EXPECTED_ATTRIBUTES = [
   'data-mw-banner',
   'data-mw-board',
   'data-mw-board-state',
+  // T12: multiselect bar, batch limit guard, per-card outcomes, and scope.
+  'data-mw-bulk-bar',
+  'data-mw-bulk-limit',
+  'data-mw-bulk-outcome',
+  'data-mw-bulk-report',
+  'data-mw-bulk-scope',
   'data-mw-card',
   'data-mw-card-expanded',
   // T10: the live-session marker on a card.
@@ -103,6 +109,10 @@ const EXPECTED_ATTRIBUTES = [
   'data-mw-reconnect-at',
   'data-mw-reconnect-attempts',
   'data-mw-refusal',
+  // T12: search input, per-card selection checkbox, and selected card state.
+  'data-mw-search',
+  'data-mw-select',
+  'data-mw-selected',
   // T10: the guarded session chip: the link, the Host membership state, whether
   // it is live, why, and the disabled reason.
   'data-mw-session',

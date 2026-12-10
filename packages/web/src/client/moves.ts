@@ -16,7 +16,16 @@
  * @module
  */
 
-import type { BoardCard, BoardSnapshot, EpochMs, RezoneTarget } from '@dsh-mywork/contracts'
+import type {
+  BoardCard,
+  BoardMoveResult,
+  BoardSnapshot,
+  BoardZone,
+  DropIntent,
+  EpochMs,
+  RezoneTarget,
+  TaskState,
+} from '@dsh-mywork/contracts'
 import type { BoardFeed } from './feed.ts'
 import {
   intentFor,
@@ -30,6 +39,13 @@ import {
   type DropVerdict,
   type LaneSlot,
 } from './board/moves.ts'
+import {
+  BATCH_OPERATION_ID_MAX_LENGTH,
+  BOARD_MOVE_BATCH_MAX,
+  bulkIntentsFor,
+  bulkLegalTargets,
+  observedZonesOf,
+} from './board/selection.ts'
 import { laneOfState } from './board/lanes.ts'
 
 /** Move route, relative to the page base. */
@@ -115,14 +131,90 @@ export interface MovesState {
   readonly hover?: LaneSlot
   /** The open sheet. */
   readonly sheet?: MoveSheet
+  /** The open bulk move sheet. */
+  readonly bulkSheet?: BulkSheet
+  /** Per-card results of the latest bulk move, until dismissed or replaced. */
+  readonly bulkReport?: BulkReport
+  /** Summary announcement of the latest bulk move. */
+  readonly bulkNotice?: BulkNotice
   /** Cards with a move in flight. */
   readonly pending: readonly string[]
   /** The last answer. */
   readonly notice?: MoveNotice
   /** Card that should take focus back, once it is where the board shows it. */
   readonly returnFocus?: string
-  /** Which control of that card takes it: the move button (after the sheet) or the title (after a key). */
-  readonly returnTo?: 'move' | 'toggle'
+  /** Which control of that card takes it: the move button (after the sheet), the title (after a key), or the card itself. */
+  readonly returnTo?: 'move' | 'toggle' | 'card'
+}
+
+/** Per-card outcome status of a batch move. */
+export type BulkMemberStatus = 'succeeded' | 'replayed' | 'refused' | 'unknown'
+
+/** Per-card outcome inside a {@link BulkReport}. */
+export interface BulkMemberOutcome {
+  /** Participant task id. */
+  readonly taskId: string
+  /** Member idempotency key (`${batchOperationId}:${index}`). */
+  readonly operationId: string
+  /** Outcome classification for this card. */
+  readonly status: BulkMemberStatus
+  /** Folded refusal/unknown code (`KNOWN_REFUSALS` or `'other'`), when not succeeded/replayed. */
+  readonly code?: string
+  /** Card state before this batch move. */
+  readonly fromState: TaskState
+  /** Requested target state. */
+  readonly toState: RezoneTarget
+}
+
+/** The bulk move sheet for a multiselected set of cards. */
+export interface BulkSheet {
+  /** Participant task ids, bounded by {@link BOARD_MOVE_BATCH_MAX}. */
+  readonly taskIds: readonly string[]
+  /** Exact intersection of legal targets across all participants. */
+  readonly states: readonly RezoneTarget[]
+  /** Chosen target, once picked when a reason is required. */
+  readonly chosen?: RezoneTarget
+  /** Zone revisions observed when the sheet opened, keyed by source zone. */
+  readonly observed: ReadonlyMap<BoardZone, number>
+  /** Reason being typed. */
+  readonly reason: string
+  /** True while the batch request is in flight. */
+  readonly sending?: boolean
+  /** Envelope or validation error shown inside the sheet. */
+  readonly error?: string
+  /** Present when the requested selection exceeded {@link BOARD_MOVE_BATCH_MAX} and was sliced. */
+  readonly truncated?: { readonly max: number; readonly total: number }
+}
+
+/** Per-card report of a completed (or partially failed) batch move. */
+export interface BulkReport {
+  /** Request-level idempotency key reused on retry. */
+  readonly batchOperationId: string
+  /** Target state requested for the batch. */
+  readonly target: RezoneTarget
+  /** Reason sent with the batch, if any. */
+  readonly reason?: string
+  /** One outcome per participant in request order. */
+  readonly outcomes: readonly BulkMemberOutcome[]
+  /** True when at least one card was refused or unknown and the batch can be retried replay-safely. */
+  readonly canRetry: boolean
+  /** True while a retry of this batch is in flight. */
+  readonly sending?: boolean
+  /** Envelope-level refusal/unknown code if the HTTP request itself failed. */
+  readonly error?: string
+  /** Clock reading of the report. */
+  readonly at: EpochMs
+}
+
+/** Live-region summary counts for a bulk move. */
+export interface BulkNotice {
+  readonly succeeded: number
+  readonly replayed: number
+  readonly refused: number
+  readonly unknown: number
+  readonly total: number
+  readonly target: RezoneTarget
+  readonly at: EpochMs
 }
 
 /** The browser facilities the moves need, injectable for tests. */
@@ -168,6 +260,22 @@ export interface BoardMoves {
   dismiss(): void
   /** The view moved focus back to the card; forget the request. */
   focusReturned(): void
+  /** Open the bulk move menu for the given selected cards. */
+  openBulkMenu(cards: readonly BoardCard[]): void
+  /** Close the bulk move sheet without moving. */
+  closeBulkSheet(): void
+  /** Pick a target in the bulk move sheet; sends at once unless a reason is needed. */
+  chooseBulk(state: RezoneTarget): void
+  /** Type the reason in the bulk move sheet. */
+  setBulkReason(text: string): void
+  /** Send the bulk move sheet with its reason. */
+  confirmBulk(): void
+  /** Replay-safe retry of the last batch with the same `batchOperationId` and participant `intents`. */
+  retryBulk(): void
+  /** Dismiss the bulk move report and its notice. */
+  dismissBulkReport(): void
+  /** Read the moves clock (for monotonic live-region announcement ordering). */
+  now?(): EpochMs
   /** Cancel timers and stop watching the feed; idempotent. */
   stop(): void
 }
@@ -267,6 +375,14 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
   let state: MovesState = Object.freeze({ pending: Object.freeze([]) })
   const listeners = new Set<() => void>()
   let noticeTimer: unknown
+  let bulkNoticeTimer: unknown
+  let lastBatch: {
+    readonly batchOperationId: string
+    readonly target: RezoneTarget
+    readonly reason?: string
+    readonly participants: readonly { readonly taskId: string; readonly fromState: TaskState }[]
+    readonly intents: readonly DropIntent[]
+  } | undefined
 
   const publish = (next: Partial<{ [K in keyof MovesState]: MovesState[K] | undefined }>): void => {
     const merged = Object.entries({ ...state, ...next }).filter(([, value]) => value !== undefined)
@@ -291,6 +407,17 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
     }, NOTICE_MS)
   }
 
+  const notifyBulk = (bulkNotice: BulkNotice): void => {
+    if (bulkNoticeTimer !== undefined) env.clearTimeout(bulkNoticeTimer)
+    bulkNoticeTimer = undefined
+    publish({ bulkNotice })
+    if (bulkNotice.refused > 0 || bulkNotice.unknown > 0) return
+    bulkNoticeTimer = env.setTimeout(() => {
+      bulkNoticeTimer = undefined
+      if (state.bulkNotice === bulkNotice) publish({ bulkNotice: undefined })
+    }, NOTICE_MS)
+  }
+
   // A sheet or a drag about a card the board no longer shows (moved by somebody
   // else, deleted) would otherwise come back with stale choices when it returns,
   // or keep the lanes dimmed: both end when the card leaves the snapshot.
@@ -300,6 +427,33 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
     const gone = (taskId: string | undefined): boolean => taskId !== undefined && cardOf(snapshot, taskId) === undefined
     if (gone(state.sheet?.taskId) && state.sheet?.sending !== true) publish({ sheet: undefined })
     if (gone(state.dragging)) publish({ dragging: undefined, hover: undefined })
+    const currentBulk = state.bulkSheet
+    if (currentBulk !== undefined && currentBulk.sending !== true) {
+      const remaining = currentBulk.taskIds
+        .map(id => cardOf(snapshot, id))
+        .filter((card): card is BoardCard => card !== undefined && laneOfState(card.exactState) !== 'closed')
+      if (remaining.length === 0) {
+        publish({ bulkSheet: undefined, returnFocus: currentBulk.taskIds[0], returnTo: 'card' })
+      } else {
+        const nextStates = bulkLegalTargets(remaining, snapshot.moves)
+        const statesChanged = nextStates.length !== currentBulk.states.length
+          || nextStates.some((target, index) => target !== currentBulk.states[index])
+        if (remaining.length < currentBulk.taskIds.length || statesChanged) {
+          const chosen = currentBulk.chosen !== undefined && nextStates.includes(currentBulk.chosen)
+            ? currentBulk.chosen
+            : undefined
+          const { chosen: _prevChosen, ...rest } = currentBulk
+          publish({
+            bulkSheet: Object.freeze({
+              ...rest,
+              taskIds: Object.freeze(remaining.map(card => card.taskId)),
+              states: nextStates,
+              ...(chosen === undefined ? {} : { chosen }),
+            }),
+          })
+        }
+      }
+    }
   })
 
   /**
@@ -366,6 +520,248 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
     }))
   }
 
+  /**
+   * Execute a prepared batch (`lastBatch`) via a single POST and reconcile
+   * per-card outcomes after refreshing the board snapshot.
+   */
+  const executeBatch = async (batch: NonNullable<typeof lastBatch>): Promise<void> => {
+    const taskIds = batch.participants.map(p => p.taskId)
+    if (taskIds.some(id => state.pending.includes(id))) return
+    const nextPending = Object.freeze([...state.pending, ...taskIds])
+    publish({
+      pending: nextPending,
+      ...(state.bulkSheet === undefined ? {} : { bulkSheet: Object.freeze({ ...state.bulkSheet, sending: true }) }),
+      ...(state.bulkReport?.batchOperationId === batch.batchOperationId
+        ? { bulkReport: Object.freeze({ ...state.bulkReport, sending: true }) }
+        : {}),
+    })
+
+    let answer: { readonly status: number; readonly body: unknown } | undefined
+    let threw = false
+    try {
+      answer = await env.post(MOVES_URL, { operationId: batch.batchOperationId, intents: batch.intents })
+    } catch {
+      threw = true
+    }
+
+    try {
+      await feed.refresh()
+    } catch {
+      // The feed reports its own failure; the batch answer below still stands.
+    }
+    const landed = feed.getState().snapshot
+
+    const bodyRecord = answer?.body as { ok?: unknown; value?: { results?: unknown } } | undefined
+    const batchOk = !threw
+      && answer?.status === 200
+      && bodyRecord?.ok === true
+      && Array.isArray(bodyRecord.value?.results)
+
+    let topError: string | undefined
+    const outcomes: BulkMemberOutcome[] = []
+
+    if (batchOk) {
+      const results = bodyRecord.value!.results as readonly unknown[]
+      for (let i = 0; i < batch.participants.length; i += 1) {
+        const participant = batch.participants[i]!
+        const intent = batch.intents[i]!
+        const entry = results[i] as { ok?: unknown; value?: BoardMoveResult; error?: unknown } | undefined
+        if (entry?.ok === true) {
+          outcomes.push(Object.freeze({
+            taskId: participant.taskId,
+            operationId: intent.operationId,
+            status: entry.value?.replayed === true ? 'replayed' : 'succeeded',
+            fromState: participant.fromState,
+            toState: batch.target,
+          }))
+        } else if (entry?.ok === false) {
+          const code = codeOf(200, entry)
+          if (code === 'offline') {
+            if (cardOf(landed, participant.taskId)?.exactState === batch.target) {
+              outcomes.push(Object.freeze({
+                taskId: participant.taskId,
+                operationId: intent.operationId,
+                status: 'succeeded',
+                fromState: participant.fromState,
+                toState: batch.target,
+              }))
+            } else {
+              outcomes.push(Object.freeze({
+                taskId: participant.taskId,
+                operationId: intent.operationId,
+                status: 'unknown',
+                code: 'offline',
+                fromState: participant.fromState,
+                toState: batch.target,
+              }))
+            }
+          } else {
+            outcomes.push(Object.freeze({
+              taskId: participant.taskId,
+              operationId: intent.operationId,
+              status: 'refused',
+              code,
+              fromState: participant.fromState,
+              toState: batch.target,
+            }))
+          }
+        } else {
+          // Missing/malformed entry in results array: unknown unless snapshot settled it.
+          const settled = cardOf(landed, participant.taskId)?.exactState === batch.target
+          outcomes.push(Object.freeze({
+            taskId: participant.taskId,
+            operationId: intent.operationId,
+            status: settled ? 'succeeded' : 'unknown',
+            ...(settled ? {} : { code: 'offline' }),
+            fromState: participant.fromState,
+            toState: batch.target,
+          }))
+        }
+      }
+    } else {
+      topError = threw || answer === undefined ? 'offline' : codeOf(answer.status, answer.body)
+      for (let i = 0; i < batch.participants.length; i += 1) {
+        const participant = batch.participants[i]!
+        const intent = batch.intents[i]!
+        if (topError === 'offline') {
+          const settled = cardOf(landed, participant.taskId)?.exactState === batch.target
+          outcomes.push(Object.freeze({
+            taskId: participant.taskId,
+            operationId: intent.operationId,
+            status: settled ? 'succeeded' : 'unknown',
+            ...(settled ? {} : { code: 'offline' }),
+            fromState: participant.fromState,
+            toState: batch.target,
+          }))
+        } else {
+          outcomes.push(Object.freeze({
+            taskId: participant.taskId,
+            operationId: intent.operationId,
+            status: 'refused',
+            code: topError,
+            fromState: participant.fromState,
+            toState: batch.target,
+          }))
+        }
+      }
+    }
+
+    const taskSet = new Set(taskIds)
+    const at = env.now()
+    let succeeded = 0
+    let replayed = 0
+    let refused = 0
+    let unknown = 0
+    for (const outcome of outcomes) {
+      if (outcome.status === 'succeeded') succeeded += 1
+      else if (outcome.status === 'replayed') replayed += 1
+      else if (outcome.status === 'refused') refused += 1
+      else unknown += 1
+    }
+    const canRetry = refused > 0 || unknown > 0
+    const bulkReport: BulkReport = Object.freeze({
+      batchOperationId: batch.batchOperationId,
+      target: batch.target,
+      ...(batch.reason === undefined ? {} : { reason: batch.reason }),
+      outcomes: Object.freeze(outcomes),
+      canRetry,
+      ...(topError === undefined ? {} : { error: topError }),
+      at,
+    })
+
+    const returningTaskId = batch.participants[0]?.taskId
+    publish({
+      pending: Object.freeze(state.pending.filter(id => !taskSet.has(id))),
+      bulkSheet: undefined,
+      bulkReport,
+      ...(returningTaskId === undefined ? {} : { returnFocus: returningTaskId, returnTo: 'card' }),
+    })
+    notifyBulk(Object.freeze({
+      succeeded,
+      replayed,
+      refused,
+      unknown,
+      total: outcomes.length,
+      target: batch.target,
+      at,
+    }))
+  }
+
+  /** Build a new batch from the current snapshot and execute it. */
+  const sendBulk = async (
+    cards: readonly BoardCard[],
+    target: RezoneTarget,
+    reason: string | undefined,
+    observed: ReadonlyMap<BoardZone, number>,
+  ): Promise<void> => {
+    const snapshot = feed.getState().snapshot
+    if (snapshot === undefined || cards.length === 0) return
+    const capped = cards.slice(0, BOARD_MOVE_BATCH_MAX)
+    if (capped.some(card => state.pending.includes(card.taskId))) return
+
+    let batchOperationId = ''
+    try {
+      batchOperationId = env.operationId().trim().slice(0, BATCH_OPERATION_ID_MAX_LENGTH)
+    } catch {
+      batchOperationId = ''
+    }
+
+    const trimmedReason = reason !== undefined && reason.trim() !== '' ? reason.trim() : undefined
+
+    if (batchOperationId === '') {
+      const at = env.now()
+      const outcomes: readonly BulkMemberOutcome[] = Object.freeze(capped.map(card => Object.freeze({
+        taskId: card.taskId,
+        operationId: '',
+        status: 'unknown' as const,
+        code: 'offline',
+        fromState: card.exactState,
+        toState: target,
+      })))
+      const firstParticipant = capped[0]?.taskId
+      publish({
+        bulkSheet: undefined,
+        ...(firstParticipant === undefined ? {} : { returnFocus: firstParticipant, returnTo: 'card' }),
+        bulkReport: Object.freeze({
+          batchOperationId: '',
+          target,
+          ...(trimmedReason === undefined ? {} : { reason: trimmedReason }),
+          outcomes,
+          canRetry: false,
+          error: 'offline',
+          at,
+        }),
+      })
+      notifyBulk(Object.freeze({
+        succeeded: 0,
+        replayed: 0,
+        refused: 0,
+        unknown: outcomes.length,
+        total: outcomes.length,
+        target,
+        at,
+      }))
+      return
+    }
+
+    const intents = bulkIntentsFor(
+      snapshot,
+      capped,
+      { toState: target, ...(trimmedReason === undefined ? {} : { reason: trimmedReason }) },
+      batchOperationId,
+      observed,
+    )
+    const batch = {
+      batchOperationId,
+      target,
+      ...(trimmedReason === undefined ? {} : { reason: trimmedReason }),
+      participants: Object.freeze(capped.map(card => Object.freeze({ taskId: card.taskId, fromState: card.exactState }))),
+      intents,
+    }
+    lastBatch = batch
+    await executeBatch(batch)
+  }
+
   /** The drop point of a gap for a card landing in `zone`. */
   const pointFor = (card: BoardCard, slot: LaneSlot | undefined, zone: string): DropPoint => {
     const snapshot = feed.getState().snapshot
@@ -386,7 +782,7 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
       }
     },
     beginDrag(taskId) {
-      publish({ dragging: taskId, hover: undefined, sheet: undefined })
+      publish({ dragging: taskId, hover: undefined, sheet: undefined, bulkSheet: undefined })
     },
     hoverAt(slot) {
       const now = state.hover
@@ -434,6 +830,7 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
       publish({
         dragging: undefined,
         hover: undefined,
+        bulkSheet: undefined,
         sheet: Object.freeze({
           taskId: card.taskId,
           states: targets,
@@ -492,9 +889,109 @@ export function createBoardMoves(feed: BoardFeed, env: MovesEnvironment): BoardM
     focusReturned() {
       if (state.returnFocus !== undefined) publish({ returnFocus: undefined, returnTo: undefined })
     },
+    openBulkMenu(cards) {
+      const unique: BoardCard[] = []
+      const seen = new Set<string>()
+      for (const card of cards) {
+        if (!seen.has(card.taskId)) {
+          seen.add(card.taskId)
+          unique.push(card)
+        }
+      }
+      if (unique.length === 0) return
+      const truncated = unique.length > BOARD_MOVE_BATCH_MAX
+        ? Object.freeze({ max: BOARD_MOVE_BATCH_MAX, total: unique.length })
+        : undefined
+      const capped = unique.slice(0, BOARD_MOVE_BATCH_MAX)
+      if (capped.some(card => state.pending.includes(card.taskId))) return
+      const snapshot = feed.getState().snapshot
+      const states = bulkLegalTargets(capped, snapshot?.moves)
+      const observed: ReadonlyMap<BoardZone, number> = snapshot === undefined
+        ? new Map(capped.map(card => [card.zone, card.columnRevision]))
+        : observedZonesOf(snapshot, capped)
+      publish({
+        dragging: undefined,
+        hover: undefined,
+        sheet: undefined,
+        bulkSheet: Object.freeze({
+          taskIds: Object.freeze(capped.map(card => card.taskId)),
+          states,
+          observed,
+          reason: '',
+          ...(truncated === undefined ? {} : { truncated }),
+        }),
+      })
+    },
+    closeBulkSheet() {
+      const bulk = state.bulkSheet
+      if (bulk !== undefined && bulk.sending !== true) {
+        const firstTaskId = bulk.taskIds[0]
+        publish({
+          bulkSheet: undefined,
+          ...(firstTaskId === undefined ? {} : { returnFocus: firstTaskId, returnTo: 'card' }),
+        })
+      }
+    },
+    chooseBulk(target) {
+      const bulk = state.bulkSheet
+      if (bulk === undefined || bulk.sending === true || !bulk.states.includes(target)) return
+      const snapshot = feed.getState().snapshot
+      const cards = bulk.taskIds
+        .map(id => cardOf(snapshot, id))
+        .filter((card): card is BoardCard => card !== undefined)
+      if (cards.length === 0) {
+        publish({ bulkSheet: undefined })
+        return
+      }
+      if (needsReason(snapshot?.moves, target)) {
+        const { error: _shown, ...rest } = bulk
+        publish({ bulkSheet: Object.freeze({ ...rest, chosen: target }) })
+        return
+      }
+      void sendBulk(cards, target, undefined, bulk.observed)
+    },
+    setBulkReason(text) {
+      if (state.bulkSheet !== undefined && state.bulkSheet.sending !== true) {
+        publish({ bulkSheet: Object.freeze({ ...state.bulkSheet, reason: text }) })
+      }
+    },
+    confirmBulk() {
+      const bulk = state.bulkSheet
+      if (bulk?.chosen === undefined || bulk.sending === true || bulk.reason.trim() === '') return
+      const snapshot = feed.getState().snapshot
+      const cards = bulk.taskIds
+        .map(id => cardOf(snapshot, id))
+        .filter((card): card is BoardCard => card !== undefined)
+      if (cards.length === 0) {
+        publish({ bulkSheet: undefined })
+        return
+      }
+      void sendBulk(cards, bulk.chosen, bulk.reason, bulk.observed)
+    },
+    retryBulk() {
+      if (lastBatch === undefined || state.bulkReport?.sending === true || state.bulkReport?.canRetry !== true) return
+      void executeBatch(lastBatch)
+    },
+    dismissBulkReport() {
+      if (state.bulkReport?.sending === true) return
+      if (bulkNoticeTimer !== undefined) env.clearTimeout(bulkNoticeTimer)
+      bulkNoticeTimer = undefined
+      lastBatch = undefined
+      const firstTaskId = state.bulkReport?.outcomes[0]?.taskId
+      if (state.bulkReport !== undefined || state.bulkNotice !== undefined) {
+        publish({
+          bulkReport: undefined,
+          bulkNotice: undefined,
+          ...(firstTaskId === undefined ? {} : { returnFocus: firstTaskId, returnTo: 'card' }),
+        })
+      }
+    },
+    now: () => env.now(),
     stop() {
       if (noticeTimer !== undefined) env.clearTimeout(noticeTimer)
       noticeTimer = undefined
+      if (bulkNoticeTimer !== undefined) env.clearTimeout(bulkNoticeTimer)
+      bulkNoticeTimer = undefined
       unwatch()
     },
   }

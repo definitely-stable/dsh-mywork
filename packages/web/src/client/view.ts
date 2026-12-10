@@ -17,7 +17,7 @@
  * @module
  */
 
-import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
 import type {
   AttentionEvidence,
   AttentionRefusalReason,
@@ -38,10 +38,43 @@ import { BOARD_INSPECTOR_MIN_WIDTH_PX } from './board/layout.ts'
 import { createBoardMotion } from './board/motion.ts'
 import { createDragScroll } from './board/drag-scroll.ts'
 import { isFinal, laneVerdict, needsReason, stepPoint, type DropVerdict, type LaneSlot } from './board/moves.ts'
+import {
+  BOARD_MOVE_BATCH_MAX,
+  EMPTY_SELECTION,
+  bulkLegalTargets,
+  clearSelection,
+  isSelectionAtLimit,
+  rangeSelect,
+  reconcileSelection,
+  selectAllInLane,
+  selectedCardsOf,
+  toggleSelect,
+  type SelectionState,
+} from './board/selection.ts'
+import {
+  cardTabIndex,
+  focusDomTarget,
+  handleBoardKeyDown,
+  handleCardKeyDown,
+  resolveEscapeAction,
+  resolveFocusTarget,
+  resolveRovingFocus,
+  type BoardKeyAction,
+  type BoardKeyInput,
+  type LaneGroupSlice,
+} from './board/keyboard.ts'
 import type { BoardFeed, EvidenceBodies, FeedLink, FeedState } from './feed.ts'
 import { glyph } from './icons.ts'
 import type { RefusalCode, Translate, WordKey } from './locales.ts'
-import { KNOWN_REFUSALS, type BoardMoves as MovesHandle, type MovesState } from './moves.ts'
+import {
+  KNOWN_REFUSALS,
+  type BoardMoves as MovesHandle,
+  type BulkMemberOutcome,
+  type BulkNotice,
+  type BulkReport,
+  type BulkSheet,
+  type MovesState,
+} from './moves.ts'
 import {
   ATTENTION_REFUSALS,
   type AttentionHandle,
@@ -75,6 +108,17 @@ const ATTENTION_REFUSAL_KEYS: Readonly<Record<string, RefusalCode>> = Object.fre
   offline: 'offline',
   other: 'other',
 })
+
+/**
+ * The words for a move or batch refusal code.
+ * @param code - refusal discriminant or `drop.*` key.
+ * @param t - translate.
+ */
+function refusalText(code: string, t: Translate): string {
+  if (code.startsWith('drop.')) return t(code as WordKey)
+  const key = KNOWN_REFUSAL_WORDS.has(code) ? (code as RefusalCode) : 'other'
+  return t(`refusal.${key}`)
+}
 
 /**
  * The words for an attention refusal: the discriminator the server put in
@@ -200,6 +244,107 @@ export interface SessionNavigation {
   open(sessionId: string): boolean
 }
 
+/** Notice shown when multiselect reaches or is truncated at the server batch limit. */
+export interface SelectionLimitNotice {
+  readonly max: number
+  readonly total?: number
+  readonly at: number
+}
+
+/** Recorded card location for deterministic focus fallback when a card leaves the board. */
+export interface LastFocusLocation {
+  readonly taskId: string
+  readonly lane: BoardLane
+  readonly index: number
+}
+
+/** Transient board interaction UI state held outside the persisted slot store. */
+export interface BoardUiState {
+  readonly selection: SelectionState
+  readonly searchQuery: string
+  readonly activeTaskId: string | null
+  readonly lastFocus: LastFocusLocation | null
+  readonly limitNotice: SelectionLimitNotice | null
+  readonly selectionAnnouncement?: { readonly text: string; readonly at: number }
+}
+
+/** Store handle for transient multiselect, search filter, and roving focus state. */
+export interface BoardUiHandle {
+  getState(): BoardUiState
+  subscribe(listener: () => void): () => void
+  setSelection(selection: SelectionState, limitNotice?: SelectionLimitNotice | null): void
+  setSearchQuery(query: string): void
+  setActiveTaskId(taskId: string | null, lane?: BoardLane | null, index?: number): void
+  setLimitNotice(notice: SelectionLimitNotice | null): void
+  announceSelection(text: string, at: number): void
+}
+
+/**
+ * Create a per-mount transient UI store for multiselect, search filter, and
+ * roving focus (T12). Kept separate from {@link BoardViewState} so the slot
+ * store keeps its exact persisted schema.
+ */
+export function createBoardUiStore(): BoardUiHandle {
+  let state: BoardUiState = Object.freeze({
+    selection: EMPTY_SELECTION,
+    searchQuery: '',
+    activeTaskId: null,
+    lastFocus: null,
+    limitNotice: null,
+  })
+  const listeners = new Set<() => void>()
+  const publish = (next: BoardUiState): void => {
+    state = Object.freeze(next)
+    for (const listener of [...listeners]) {
+      try {
+        listener()
+      } catch {
+        // One broken subscriber must not starve the others.
+      }
+    }
+  }
+  return {
+    getState: () => state,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    setSelection(selection, limitNotice = null) {
+      if (state.selection === selection && state.limitNotice === limitNotice) return
+      publish({ ...state, selection, limitNotice })
+    },
+    setSearchQuery(searchQuery) {
+      if (state.searchQuery === searchQuery) return
+      publish({ ...state, searchQuery })
+    },
+    setActiveTaskId(activeTaskId, lane, index) {
+      const nextLastFocus: LastFocusLocation | null = activeTaskId === null
+        ? null
+        : lane !== undefined && lane !== null && index !== undefined
+          ? { taskId: activeTaskId, lane, index }
+          : state.lastFocus
+      const sameLast = state.lastFocus === nextLastFocus || (
+        state.lastFocus !== null
+        && nextLastFocus !== null
+        && state.lastFocus.taskId === nextLastFocus.taskId
+        && state.lastFocus.lane === nextLastFocus.lane
+        && state.lastFocus.index === nextLastFocus.index
+      )
+      if (state.activeTaskId === activeTaskId && sameLast) return
+      publish({ ...state, activeTaskId, lastFocus: nextLastFocus })
+    },
+    setLimitNotice(limitNotice) {
+      if (state.limitNotice === limitNotice) return
+      publish({ ...state, limitNotice })
+    },
+    announceSelection(text, at) {
+      publish({ ...state, selectionAnnouncement: Object.freeze({ text, at }) })
+    },
+  }
+}
+
 /** Everything the page receives from the seat. */
 export interface BoardPanelProps {
   /** Store read, from the seat. */
@@ -222,6 +367,8 @@ export interface BoardPanelProps {
    * then keeps its existing states.
    */
   readonly bootSelfCheck?: BoardBootSelfCheck
+  /** Transient T12 UI store (selection, search, roving focus), from `inject`. */
+  readonly ui?: BoardUiHandle
   /** Translate, from the registration's `inject`. */
   readonly t: Translate
 }
@@ -236,6 +383,20 @@ interface MoveContext {
   readonly allowed: BoardMoves | undefined
   /** The card being dragged, if any. */
   readonly dragged: BoardCard | undefined
+  /** Current multiselect state. */
+  readonly selection: SelectionState
+  /** Active roving-focus card id. */
+  readonly activeTaskId: string | null
+  /** Visible groups slice for keyboard routing. */
+  readonly shownGroups: readonly LaneGroupSlice[]
+  /** Whether any card is currently selected. */
+  readonly hasSelection: boolean
+  /** Single-pointer / keyboard selection toggle handler. */
+  readonly onSelectToggle: (taskId: string, lane: BoardLane, shiftKey: boolean) => void
+  /** Card focus handler to keep roving tabindex synced. */
+  readonly onCardFocus: (taskId: string, lane: BoardLane, index: number) => void
+  /** Board keyboard action dispatcher. */
+  readonly onCardKeyAction: (action: BoardKeyAction | undefined, event: KeyEvent) => void
 }
 
 /** Cards of one lane, in board order. */
@@ -311,6 +472,26 @@ function isLive(card: BoardCard): boolean {
   return card.exactState === 'executing' || card.exactState === 'reviewing' || card.exactState === 'integrating'
 }
 
+/** Whether a card matches the active search/filter query. */
+function matchesSearch(card: BoardCard, needle: string): boolean {
+  if (needle === '') return true
+  return card.taskId.toLowerCase().includes(needle)
+    || card.title.toLowerCase().includes(needle)
+    || (card.roleId?.toLowerCase().includes(needle) ?? false)
+    || (card.assignee?.toLowerCase().includes(needle) ?? false)
+    || (card.moveReason?.toLowerCase().includes(needle) ?? false)
+}
+
+/** Filter lane groups by the search query while preserving lane order. */
+function filterGroups(groups: readonly LaneGroup[], query: string): readonly LaneGroup[] {
+  const needle = query.trim().toLowerCase()
+  if (needle === '') return groups
+  return Object.freeze(groups.map(group => Object.freeze({
+    ...group,
+    cards: Object.freeze(group.cards.filter(card => matchesSearch(card, needle))),
+  })))
+}
+
 /**
  * The page. Retains the feed while mounted, so the stream is open only while
  * someone is looking at the board.
@@ -318,6 +499,10 @@ function isLive(card: BoardCard): boolean {
  */
 export function BoardPanel(props: BoardPanelProps): ReactElement {
   const { feed, t, actions, moves, attention, sessions, evidenceBodies, bootSelfCheck } = props
+  const fallbackUi = useRef<BoardUiHandle | undefined>(undefined)
+  if (fallbackUi.current === undefined) fallbackUi.current = createBoardUiStore()
+  const ui = props.ui ?? fallbackUi.current
+  const uiState = useSyncExternalStore(ui.subscribe, ui.getState)
   const state = useSyncExternalStore(feed.subscribe, feed.getState)
   const interaction = useSyncExternalStore(moves.subscribe, moves.getState)
   const attentionState = useSyncExternalStore(attention.subscribe, attention.getState)
@@ -334,8 +519,189 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
   const view = props.useStore(snapshot => snapshot)
   const snapshot = state.snapshot
   const groups = useMemo(() => snapshot === undefined ? [] : groupByLane(snapshot), [snapshot])
+  const filteredGroups = useMemo(() => filterGroups(groups, uiState.searchQuery), [groups, uiState.searchQuery])
+  const focus = view.focusLane !== null && BOARD_LANES.includes(view.focusLane) ? view.focusLane : null
+  const shownGroups = useMemo(
+    () => (focus === null ? filteredGroups : filteredGroups.filter(group => group.lane === focus)),
+    [filteredGroups, focus],
+  )
   const visibleCards = groups.flatMap(group => group.cards)
+  const shownCards = shownGroups.flatMap(group => group.cards)
   const selected = visibleCards.find(card => card.taskId === view.expandedCardId)
+  const selection = useMemo(() => reconcileSelection(uiState.selection, snapshot), [uiState.selection, snapshot])
+  const selectedCards = useMemo(() => selectedCardsOf(snapshot, selection), [snapshot, selection])
+  const hasSelection = selectedCards.length > 0
+  const resolvedActiveId = useMemo(() => {
+    if (uiState.activeTaskId !== null) {
+      const prev = uiState.lastFocus?.taskId === uiState.activeTaskId ? uiState.lastFocus : null
+      const resolved = resolveFocusTarget(shownGroups, uiState.activeTaskId, prev?.lane ?? focus, prev?.index ?? 0)
+      if (resolved.kind === 'card') return resolved.taskId
+    }
+    return resolveRovingFocus(shownGroups, uiState.activeTaskId)
+  }, [shownGroups, uiState.activeTaskId, uiState.lastFocus, focus])
+  const boardRef = useRef<HTMLElement | null>(null)
+  const searchRef = useRef<HTMLInputElement | null>(null)
+
+  const activeScopeLane: BoardLane | null = focus !== null
+    ? focus
+    : (resolvedActiveId !== null
+        ? shownGroups.find(group => group.cards.some(card => card.taskId === resolvedActiveId))?.lane
+        : undefined)
+      ?? selection.scopeLane
+      ?? shownGroups.find(group => group.cards.length > 0)?.lane
+      ?? null
+
+  const scopeWords = (scopeLane: BoardLane | null): string =>
+    scopeLane !== null ? t(`lane.${scopeLane}`) : t('selection.scopeAll')
+
+  const selectionClock = (): number => moves.now?.() ?? state.now
+
+  const updateSelection = (next: SelectionState, limitNotice: SelectionLimitNotice | null = null): void => {
+    const now = selectionClock()
+    ui.setSelection(next, limitNotice)
+    if (next.selectedIds.length === 0) {
+      ui.announceSelection(t('selection.cleared'), now)
+    } else {
+      ui.announceSelection(t('selection.announced', { n: next.selectedIds.length, scope: scopeWords(next.scopeLane) }), now)
+    }
+  }
+
+  const applySelectAll = (lane: BoardLane): void => {
+    const now = selectionClock()
+    const laneCards = shownGroups.find(group => group.lane === lane)?.cards ?? []
+    const result = selectAllInLane(laneCards, lane, BOARD_MOVE_BATCH_MAX)
+    updateSelection(
+      result.state,
+      result.truncated ? { max: BOARD_MOVE_BATCH_MAX, total: result.totalInLane, at: now } : null,
+    )
+  }
+
+  const applyToggleSelect = (taskId: string, lane: BoardLane, shiftKey: boolean): void => {
+    const now = selectionClock()
+    if (shiftKey) {
+      const laneCards = shownGroups.find(group => group.lane === lane)?.cards ?? []
+      const next = rangeSelect(selection, laneCards, taskId, lane, BOARD_MOVE_BATCH_MAX)
+      updateSelection(next, isSelectionAtLimit(next) ? { max: BOARD_MOVE_BATCH_MAX, at: now } : null)
+      return
+    }
+    const alreadySelected = selection.selectedIds.includes(taskId)
+    if (!alreadySelected && isSelectionAtLimit(selection)) {
+      ui.setLimitNotice({ max: BOARD_MOVE_BATCH_MAX, at: now })
+      ui.announceSelection(t('selection.limit', { max: BOARD_MOVE_BATCH_MAX }), now)
+      return
+    }
+    const next = toggleSelect(selection, taskId, lane, BOARD_MOVE_BATCH_MAX)
+    updateSelection(next, isSelectionAtLimit(next) ? { max: BOARD_MOVE_BATCH_MAX, at: now } : null)
+  }
+
+  const focusSearch = (): void => {
+    const input = searchRef.current ?? (typeof document === 'undefined' ? null : document.querySelector<HTMLInputElement>('[data-mw-search]'))
+    input?.focus()
+    input?.select?.()
+  }
+
+  const handleEscape = (): void => {
+    const empty = snapshot === undefined || snapshot.panelState === 'empty' || (snapshot.panelState === 'ready' && visibleCards.length === 0)
+    const allCards = snapshot?.zones.flatMap(zone => zone.cards) ?? []
+    const visibleSheet = !empty && interaction.sheet !== undefined && allCards.some(card => card.taskId === interaction.sheet?.taskId)
+    const visibleAttentionSheet = !empty && attentionState.sheet !== undefined && allCards.some(card => card.taskId === attentionState.sheet?.taskId)
+    const target = resolveEscapeAction({
+      hasBulkSheet: interaction.bulkSheet !== undefined,
+      hasMoveSheet: visibleSheet,
+      hasAttentionSheet: visibleAttentionSheet,
+      hasInspector: selected !== undefined,
+      hasSelection,
+      hasBulkReport: interaction.bulkReport !== undefined,
+    })
+    switch (target) {
+      case 'bulk-sheet':
+        moves.closeBulkSheet()
+        break
+      case 'move-sheet':
+        moves.closeSheet()
+        break
+      case 'attention-sheet':
+        attention.close()
+        break
+      case 'inspector':
+        if (selected !== undefined) actions.toggleCard(selected.taskId)
+        break
+      case 'selection':
+        updateSelection(clearSelection(), null)
+        break
+      case 'bulk-report':
+        moves.dismissBulkReport()
+        break
+      case 'none':
+        break
+    }
+  }
+
+  const dispatchKeyAction = (action: BoardKeyAction | undefined, event: KeyEvent): void => {
+    if (action === undefined) return
+    event.preventDefault()
+    event.stopPropagation?.()
+    const root = boardRef.current ?? (typeof document === 'undefined' ? null : document)
+    switch (action.kind) {
+      case 'focus-card': {
+        const laneCards = shownGroups.find(group => group.lane === action.lane)?.cards ?? []
+        const index = laneCards.findIndex(card => card.taskId === action.taskId)
+        ui.setActiveTaskId(action.taskId, action.lane, Math.max(0, index))
+        focusDomTarget(root, { kind: 'card', lane: action.lane, taskId: action.taskId }, 'card')
+        break
+      }
+      case 'toggle-select':
+        applyToggleSelect(action.taskId, action.lane, false)
+        break
+      case 'range-select':
+        applyToggleSelect(action.taskId, action.lane, true)
+        break
+      case 'select-all-lane':
+        applySelectAll(action.lane)
+        break
+      case 'clear-selection':
+        updateSelection(clearSelection(), null)
+        break
+      case 'open-move':
+        if (hasSelection && selectedCards.length > 0) {
+          if (!selectedCards.some(card => interaction.pending.includes(card.taskId))) {
+            moves.openBulkMenu(selectedCards)
+          }
+        } else {
+          const card = visibleCards.find(entry => entry.taskId === action.taskId)
+          if (card !== undefined && snapshot?.moves !== undefined && !interaction.pending.includes(card.taskId)) {
+            moves.openMenu(card)
+          }
+        }
+        break
+      case 'step-card': {
+        const group = shownGroups.find(entry => entry.cards.some(card => card.taskId === action.taskId))
+        const card = group?.cards.find(entry => entry.taskId === action.taskId)
+        if (group !== undefined && card !== undefined) {
+          const index = group.cards.findIndex(entry => entry.taskId === card.taskId)
+          ui.setActiveTaskId(card.taskId, group.lane, Math.max(0, index))
+          moves.step(card, group.cards, action.direction)
+        }
+        break
+      }
+      case 'open-details':
+        actions.toggleCard(action.taskId)
+        break
+      case 'focus-search':
+        focusSearch()
+        break
+      case 'close-surface':
+        handleEscape()
+        break
+    }
+  }
+
+  useEffect(() => {
+    if (selection !== uiState.selection) {
+      ui.setSelection(selection, selection.selectedIds.length < BOARD_MOVE_BATCH_MAX ? null : uiState.limitNotice)
+    }
+  }, [selection, uiState.selection, uiState.limitNotice, ui])
+
   useEffect(() => feed.retain(), [feed])
   // The end of a drag reaches the document in most browsers even when its card
   // unmounted mid-way; where it does not, the moves store ends the drag itself
@@ -351,11 +717,18 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
       document.removeEventListener('drop', end)
     }
   }, [moves])
-  // Focus follows the card (B-34). After a keyboard move the card is rendered
-  // anew where the server put it — often in another lane, so its old node and
-  // the focus on it are gone — and the sheet's buttons left with the sheet. The
-  // store asks for focus only once the moved card is in the snapshot, so this
-  // runs after the card is where the person sees it.
+  const setResolvedActive = (resolved: ReturnType<typeof resolveFocusTarget>): void => {
+    if (resolved.kind !== 'card') {
+      ui.setActiveTaskId(null)
+      return
+    }
+    const laneCards = shownGroups.find(group => group.lane === resolved.lane)?.cards ?? []
+    const index = laneCards.findIndex(card => card.taskId === resolved.taskId)
+    ui.setActiveTaskId(resolved.taskId, resolved.lane, Math.max(0, index))
+  }
+
+  // Focus follows the card (B-34) with deterministic fallback (next -> prev ->
+  // lane header -> all-lanes) via kb-a11y's resolver.
   const returnFocus = interaction.returnFocus
   const returnTo = interaction.returnTo
   useEffect(() => {
@@ -365,19 +738,18 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
       moves.focusReturned()
       return
     }
-    const card = [...document.querySelectorAll<HTMLElement>('[data-mw-card]')].find(node => node.getAttribute('data-mw-card') === returnFocus)
-    const move = card?.querySelector<HTMLElement>('.mw-card-move')
-    const toggle = card?.querySelector<HTMLElement>('.mw-card-toggle')
-    const control = returnTo === 'move' ? move ?? toggle : toggle ?? move
-    // The moved task may have left the focused lane and no longer have a node.
-    const target = control ?? document.querySelector<HTMLElement>('[data-mw-all]')
-    target?.focus()
+    const targetId = returnTo === 'card' && uiState.activeTaskId !== null
+      ? uiState.activeTaskId
+      : returnFocus
+    const prev = uiState.lastFocus?.taskId === targetId ? uiState.lastFocus : null
+    const resolved = resolveFocusTarget(shownGroups, targetId, prev?.lane ?? focus, prev?.index ?? 0)
+    const control = returnTo === 'move' ? 'move' : returnTo === 'toggle' ? 'toggle' : 'card'
+    focusDomTarget(boardRef.current ?? document, resolved, control)
+    setResolvedActive(resolved)
     moves.focusReturned()
-  }, [returnFocus, returnTo, moves, selected?.taskId])
+  }, [returnFocus, returnTo, moves, selected?.taskId, shownGroups, focus, ui, uiState.activeTaskId, uiState.lastFocus])
 
-  // The resolve sheet asks for focus back the same way: to the card's own title
-  // control, if the card is still on the board, and to "all statuses" when the
-  // server's answer took it off the board (a cancelled card has no node).
+  // The resolve sheet asks for focus back the same way.
   const attentionFocus = attentionState.returnFocus
   useEffect(() => {
     if (attentionFocus === undefined || typeof document === 'undefined') return
@@ -385,12 +757,31 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
       attention.focusReturned()
       return
     }
-    const card = [...document.querySelectorAll<HTMLElement>('[data-mw-card]')].find(node => node.getAttribute('data-mw-card') === attentionFocus.taskId)
-    const control = card?.querySelector<HTMLElement>('.mw-card-toggle')
-    const target = control ?? document.querySelector<HTMLElement>('[data-mw-all]')
-    target?.focus()
+    const prev = uiState.lastFocus?.taskId === attentionFocus.taskId ? uiState.lastFocus : null
+    const resolved = resolveFocusTarget(shownGroups, attentionFocus.taskId, prev?.lane ?? focus, prev?.index ?? 0)
+    focusDomTarget(boardRef.current ?? document, resolved, 'toggle')
+    setResolvedActive(resolved)
     attention.focusReturned()
-  }, [attentionFocus, attention, selected?.taskId])
+  }, [attentionFocus, attention, selected?.taskId, shownGroups, focus, ui, uiState.lastFocus])
+
+  // Keep roving focus valid when cards leave the board or filter out.
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const activeId = uiState.activeTaskId
+    if (activeId === null) return
+    if (shownGroups.some(group => group.cards.some(card => card.taskId === activeId))) return
+    const prev = uiState.lastFocus?.taskId === activeId ? uiState.lastFocus : null
+    const resolved = resolveFocusTarget(shownGroups, activeId, prev?.lane ?? focus, prev?.index ?? 0)
+    setResolvedActive(resolved)
+    const root = boardRef.current
+    const activeEl = document.activeElement
+    const lost = activeEl === null
+      || activeEl === document.body
+      || (root !== null && root.contains(activeEl) && activeEl.closest?.('[data-mw-card]') === null)
+    if (lost && interaction.returnFocus === undefined && attentionState.returnFocus === undefined) {
+      focusDomTarget(root ?? document, resolved, 'card')
+    }
+  }, [shownGroups, uiState.activeTaskId, uiState.lastFocus, focus, interaction.returnFocus, attentionState.returnFocus, ui])
 
   // `offline` is the panel's own word: the controller did not answer at all,
   // which is not the contract's `unavailable` (answered, but no task graph).
@@ -404,9 +795,49 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
     interaction,
     allowed: snapshot?.moves,
     dragged: interaction.dragging === undefined ? undefined : allCards.find(card => card.taskId === interaction.dragging),
+    selection,
+    activeTaskId: resolvedActiveId,
+    shownGroups,
+    hasSelection,
+    onSelectToggle: applyToggleSelect,
+    onCardFocus: (taskId, lane, index) => {
+      ui.setActiveTaskId(taskId, lane, index)
+    },
+    onCardKeyAction: dispatchKeyAction,
   }
+  const activeLaneCardCount = activeScopeLane === null
+    ? 0
+    : (shownGroups.find(group => group.lane === activeScopeLane)?.cards.length ?? 0)
   const children: ReactNode[] = [
-    h(Header, { key: 'head', state, t, view, actions, context }),
+    h(Header, {
+      key: 'head',
+      state,
+      groups,
+      t,
+      view,
+      actions,
+      context,
+      searchQuery: uiState.searchQuery,
+      searchRef,
+      onSearchChange: (query: string) => ui.setSearchQuery(query),
+      onSearchClear: () => {
+        ui.setSearchQuery('')
+        focusSearch()
+      },
+      onSearchEscape: () => {
+        if (uiState.searchQuery !== '') {
+          ui.setSearchQuery('')
+        } else {
+          const target = resolveFocusTarget(shownGroups, resolvedActiveId, focus, 0)
+          focusDomTarget(boardRef.current ?? (typeof document === 'undefined' ? null : document), target, 'card')
+        }
+      },
+      activeScopeLane,
+      activeLaneCardCount,
+      onSelectAllLane: () => {
+        if (activeScopeLane !== null) applySelectAll(activeScopeLane)
+      },
+    }),
     // The keyboard hint every movable card points at with `aria-describedby`.
     h('span', { key: 'keys', id: MOVE_KEYS_ID, className: 'mw-visually-hidden' }, t('move.keys')),
   ]
@@ -469,9 +900,18 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
         t('status.retryAt', { t: attemptAt })),
       h('button', { type: 'button', className: 'mw-button', onClick: () => void feed.refresh() }, t('banner.retry'))))
     }
+    const searchEmpty = !empty && uiState.searchQuery.trim() !== '' && shownCards.length === 0
     // The polite region is always in the document, so a screen reader announces
     // the text put into it rather than missing a region that arrived with it.
-    children.push(h(Announcer, { key: 'announce', notice: interaction.notice, resolved: attentionState.notice, snapshot, t }))
+    children.push(h(Announcer, {
+      key: 'announce',
+      notice: interaction.notice,
+      resolved: attentionState.notice,
+      bulkNotice: interaction.bulkNotice,
+      ...(uiState.selectionAnnouncement === undefined ? {} : { selectionAnnouncement: uiState.selectionAnnouncement }),
+      snapshot,
+      t,
+    }))
     if (interaction.notice?.kind === 'refused' && !visibleSheet) {
       children.push(h(Notice, { key: 'notice', notice: interaction.notice, snapshot, moves, t }))
     }
@@ -480,17 +920,54 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
     if (resolveAnswer !== undefined && resolveAnswer.kind !== 'resolved' && attentionSheet === undefined) {
       children.push(h(AttentionNoticeView, { key: 'attention-notice', notice: resolveAnswer, snapshot, attention, t }))
     }
+    if (!empty && (hasSelection || uiState.limitNotice !== null)) {
+      children.push(h(BulkBar, {
+        key: 'bulk-bar',
+        selectedCards,
+        selection,
+        limitNotice: uiState.limitNotice,
+        activeScopeLane,
+        context,
+        t,
+        onSelectAllLane: () => {
+          if (activeScopeLane !== null) applySelectAll(activeScopeLane)
+        },
+        onClear: () => updateSelection(clearSelection(), null),
+      }))
+    }
+    if (!empty && interaction.bulkReport !== undefined) {
+      children.push(h(BulkReportView, {
+        key: 'bulk-report',
+        report: interaction.bulkReport,
+        snapshot,
+        moves,
+        t,
+      }))
+    }
     if (empty) {
       children.push(h(BoardState, { key: 'state', kind: 'empty', t }))
+    } else if (searchEmpty) {
+      children.push(h('div', { className: 'mw-state', key: 'search-empty', role: 'status' },
+        h('p', { className: 'mw-state-body' }, t('search.empty', { query: uiState.searchQuery.trim() })),
+        h('button', {
+          type: 'button',
+          className: 'mw-button',
+          onClick: () => {
+            ui.setSearchQuery('')
+            focusSearch()
+          },
+        }, t('search.clear'))))
     } else {
       children.push(h('div', { key: 'workspace', className: 'mw-workspace' },
-        h(Lanes, { groups, view, actions, t, now: state.now, context }),
+        h(Lanes, { groups: filteredGroups, view, actions, t, now: state.now, context }),
         selected === undefined ? null : h(Inspector, {
           card: selected, laneCards: groups.find(group => group.lane === laneOfState(selected.exactState))?.cards ?? [], t, context,
           attention, attentionState, snapshot, sessions, evidenceBodies, now: state.now,
           onClose: () => actions.toggleCard(selected.taskId),
         })))
-      if (sheet !== undefined && sheetCard !== undefined) {
+      if (interaction.bulkSheet !== undefined) {
+        children.push(h(BulkMoveSheetView, { key: 'bulk-sheet', bulk: interaction.bulkSheet, context, t }))
+      } else if (sheet !== undefined && sheetCard !== undefined) {
         const laneCards = groups.find(group => group.lane === laneOfState(sheetCard.exactState))?.cards ?? []
         children.push(h(MoveSheetView, { key: 'sheet', card: sheetCard, laneCards, context, snapshot, t }))
       }
@@ -532,6 +1009,7 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
   }
 
   return h('section', {
+    ref: boardRef,
     'data-mw-panel': MYWORK_PANEL_ID,
     'data-mw-board': '',
     'data-mw-panel-state': panelState,
@@ -540,18 +1018,34 @@ export function BoardPanel(props: BoardPanelProps): ReactElement {
     'data-mw-fail-state': bootFailState,
     'data-mw-dragging': interaction.dragging === undefined ? undefined : '',
     'aria-label': t('board.title'),
+    onKeyDown: (event: KeyEvent) => {
+      const action = handleBoardKeyDown(toBoardKeyInput(event), { activeLane: activeScopeLane, hasSelection })
+      dispatchKeyAction(action, event)
+    },
   }, ...children)
 }
 
-/** Header: title, live status, and the flow rail. */
+/** Header: title, live status, flow rail, and search/filter bar. */
 function Header(props: {
   readonly state: FeedState
+  readonly groups: readonly LaneGroup[]
   readonly view: BoardViewState
   readonly actions: BoardViewActions
   readonly t: Translate
   readonly context: MoveContext
+  readonly searchQuery: string
+  readonly searchRef: { current: HTMLInputElement | null }
+  readonly onSearchChange: (query: string) => void
+  readonly onSearchClear: () => void
+  readonly onSearchEscape: () => void
+  readonly activeScopeLane: BoardLane | null
+  readonly activeLaneCardCount: number
+  readonly onSelectAllLane: () => void
 }): ReactElement {
-  const { state, t, view, actions, context } = props
+  const {
+    state, groups, t, view, actions, context, searchQuery, searchRef,
+    onSearchChange, onSearchClear, onSearchEscape, activeScopeLane, activeLaneCardCount, onSelectAllLane,
+  } = props
   const snapshot = state.snapshot
   return h('header', { className: 'mw-head' },
     h('div', { className: 'mw-head-row' },
@@ -560,7 +1054,45 @@ function Header(props: {
         h('p', { className: 'mw-subtitle' }, t('board.subtitle'))),
       h(Status, { link: state.link, snapshot, now: state.now, t })),
     snapshot !== undefined && snapshot.panelState !== 'unavailable'
-      ? h(FlowRail, { groups: groupByLane(snapshot), focus: view.focusLane, actions, t, context })
+      ? h('div', { className: 'mw-head-tools' },
+        h(FlowRail, { groups, focus: view.focusLane, actions, t, context }),
+        h('div', { className: 'mw-search' },
+          h('label', { className: 'mw-visually-hidden', htmlFor: 'mw-search-input' }, t('search.label')),
+          h('input', {
+            id: 'mw-search-input',
+            ref: searchRef,
+            type: 'search',
+            className: 'mw-search-input',
+            'data-mw-search': '',
+            value: searchQuery,
+            placeholder: t('search.placeholder'),
+            'aria-label': t('search.label'),
+            'aria-keyshortcuts': '/',
+            onChange: (event: { readonly target: { readonly value: string } }) => onSearchChange(event.target.value),
+            onKeyDown: (event: KeyEvent) => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                event.stopPropagation?.()
+                onSearchEscape()
+              }
+            },
+          }),
+          searchQuery === ''
+            ? null
+            : h('button', {
+              type: 'button',
+              className: 'mw-button mw-search-clear',
+              'aria-label': t('search.clear'),
+              onClick: onSearchClear,
+            }, t('search.clear')),
+          activeScopeLane !== null && activeLaneCardCount > 0
+            ? h('button', {
+              type: 'button',
+              className: 'mw-button',
+              'aria-keyshortcuts': 'Control+A',
+              onClick: onSelectAllLane,
+            }, t('selection.selectAll', { lane: t(`lane.${activeScopeLane}`) }))
+            : null))
       : null)
 }
 
@@ -741,7 +1273,6 @@ function Lanes(props: {
     className: 'mw-lanes', ref: laneRoot, id: 'mw-lanes',
     role: 'group',
     'aria-label': t('board.title'),
-    tabIndex: 0,
     'data-mw-lanes': '',
     style: { '--mw-lane-count': String(shown.length) },
   }, ...shown.map(group => h(Lane, { key: group.lane, group, view, actions, t, now, context }))),
@@ -812,12 +1343,15 @@ function Lane(props: {
   /** The cards as rendered, with the insertion line in the gap the pointer is over. */
   const body: ReactNode[] = []
   let gap = 0
+  let cardIndex = 0
   for (const card of group.cards) {
     const moving = card.taskId === dragged?.taskId
     if (!moving && gap === lineAt) body.push(h('div', { key: 'drop-line', className: 'mw-drop-line', 'aria-hidden': 'true' }))
     body.push(h(Card, {
       key: card.taskId,
       card,
+      lane: group.lane,
+      index: cardIndex,
       laneCards: group.cards,
       expanded: view.expandedCardId === card.taskId,
       onToggle: () => actions.toggleCard(card.taskId),
@@ -825,6 +1359,7 @@ function Lane(props: {
       now,
       context,
     }))
+    cardIndex += 1
     if (!moving) gap += 1
   }
   if (lineAt !== undefined && lineAt >= others.length) body.push(h('div', { key: 'drop-line', className: 'mw-drop-line', 'aria-hidden': 'true' }))
@@ -866,7 +1401,7 @@ function Lane(props: {
       : verdict?.kind === 'rezone'
         ? h('span', { className: 'mw-drop-note' }, glyph('move', 12), verdict.states.map(state => t(`state.${state}`)).join(' · '))
         : null),
-  h('div', { className: 'mw-lane-body', role: 'list', 'aria-labelledby': headingId, tabIndex: 0 },
+  h('div', { className: 'mw-lane-body', role: 'list', 'aria-labelledby': headingId },
     group.cards.length === 0 && lineAt === undefined
       ? h('p', { className: 'mw-lane-empty' }, t('lane.empty'))
       : body))
@@ -890,7 +1425,7 @@ function Priority(props: { readonly priority: number; readonly t: Translate }): 
   }, props.t('card.priority.short', { n: level }))
 }
 
-/** A key event, as much of it as a card uses. */
+/** A key event, compatible with both React synthetic events and DOM/test objects. */
 interface KeyEvent {
   readonly key: string
   /** The physical key, independent of the keyboard layout. */
@@ -899,12 +1434,35 @@ interface KeyEvent {
   readonly ctrlKey: boolean
   readonly metaKey: boolean
   readonly shiftKey: boolean
+  readonly isComposing?: boolean
+  readonly nativeEvent?: { readonly code?: string; readonly isComposing?: boolean }
+  readonly target?: unknown
+  readonly currentTarget?: unknown
   preventDefault(): void
+  stopPropagation?(): void
+}
+
+/** Adapt a React or test key event into {@link BoardKeyInput} for `board/keyboard.ts`. */
+function toBoardKeyInput(event: KeyEvent): BoardKeyInput {
+  const code = event.code ?? event.nativeEvent?.code
+  const isComposing = event.isComposing ?? event.nativeEvent?.isComposing
+  return {
+    key: event.key,
+    ...(code === undefined ? {} : { code }),
+    altKey: event.altKey,
+    ctrlKey: event.ctrlKey,
+    metaKey: event.metaKey,
+    shiftKey: event.shiftKey,
+    ...(isComposing === undefined ? {} : { isComposing }),
+    ...(event.target === undefined ? {} : { target: event.target as Exclude<BoardKeyInput['target'], undefined> }),
+  }
 }
 
 /** One card (B-31), draggable and keyboard-movable on a board that can write (B-34, B-35). */
 function Card(props: {
   readonly card: BoardCard
+  readonly lane: BoardLane
+  readonly index: number
   readonly laneCards: readonly BoardCard[]
   readonly expanded: boolean
   readonly onToggle: () => void
@@ -912,7 +1470,7 @@ function Card(props: {
   readonly now: EpochMs
   readonly context: MoveContext
 }): ReactElement {
-  const { card, laneCards, expanded, onToggle, t, now, context } = props
+  const { card, lane, index, expanded, onToggle, t, now, context } = props
   const { moves, interaction, allowed, dragged } = context
   const scheduledDrag = useRef<(() => void) | undefined>(undefined)
   useEffect(() => () => { scheduledDrag.current = undefined }, [])
@@ -926,9 +1484,12 @@ function Card(props: {
   }, [answer?.at, card.taskId])
   const pending = interaction.pending.includes(card.taskId)
   const movable = allowed !== undefined && !pending
+  const selectedForBulk = context.selection.selectedIds.includes(card.taskId)
+  const tabIndex = cardTabIndex(card.taskId, context.activeTaskId)
   // Where a dragged card lands is the lane's to decide, from the pointer's gap
   // between cards (`Lane`); a card is not a drop target of its own.
   const detailsId = `mw-inspector-${card.taskId}`
+  const titleId = `mw-card-title-${card.taskId}`
   const meta: ReactNode[] = [h('span', { key: 'id', className: 'mw-card-id' }, card.taskId)]
   if (card.priority !== undefined) meta.push(h(Priority, { key: 'priority', priority: card.priority, t }))
   if (card.roleId !== undefined) meta.push(h('span', { key: 'role', className: 'mw-meta-item' }, glyph('role', 12), card.roleId))
@@ -945,9 +1506,12 @@ function Card(props: {
   return h('div', {
     className: 'mw-card',
     role: 'listitem',
+    tabIndex,
+    'aria-labelledby': titleId,
     'data-mw-card': card.taskId,
     'data-mw-state': card.exactState,
     'data-mw-tone': toneOfCard(card),
+    'data-mw-selected': selectedForBulk ? '' : undefined,
     'data-mw-card-expanded': expanded ? '' : undefined,
     'data-mw-live': isLive(card) && !pending ? '' : undefined,
     'data-mw-attention': trigger.reason ?? (card.exactState === 'needs-attention' ? 'unrecorded' : undefined),
@@ -956,6 +1520,7 @@ function Card(props: {
     'aria-busy': pending ? 'true' : undefined,
     draggable: movable ? 'true' : undefined,
     onClick: onToggle,
+    onFocus: () => context.onCardFocus(card.taskId, lane, index),
     onDragStart: (event: BoardDragEvent) => {
       if (!movable) return
       event.dataTransfer?.setData?.('text/plain', card.taskId)
@@ -976,17 +1541,22 @@ function Card(props: {
       moves.endDrag()
     },
     onKeyDown: (event: KeyEvent) => {
-      if (!movable || event.ctrlKey || event.metaKey) return
-      // By the physical key as well as the character: on a Russian layout the
-      // M key types "ь".
-      const isM = event.code === 'KeyM' || event.key === 'm' || event.key === 'M'
-      if (isM && !event.altKey && !event.shiftKey) {
-        event.preventDefault()
-        moves.openMenu(card)
-      } else if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-        event.preventDefault()
-        moves.step(card, laneCards, event.key === 'ArrowUp' ? -1 : 1)
+      const targetEl = event.target as { readonly tagName?: string } | null | undefined
+      const nestedButton = targetEl !== null
+        && targetEl !== undefined
+        && targetEl !== event.currentTarget
+        && targetEl.tagName?.toUpperCase() === 'BUTTON'
+      if (nestedButton && (event.key === 'Enter' || event.key === ' ' || event.code === 'Space')) {
+        return
       }
+      const action = handleCardKeyDown(toBoardKeyInput(event), {
+        lane,
+        taskId: card.taskId,
+        groups: context.shownGroups,
+        hasSelection: context.hasSelection,
+        movable,
+      })
+      context.onCardKeyAction(action, event)
     },
   },
   h('span', { ref: confirmation, className: 'mw-confirmation', 'aria-hidden': 'true' }),
@@ -1007,8 +1577,21 @@ function Card(props: {
             moves.openMenu(card)
           },
         }, glyph('move', 14))
-        : null)),
-  h('h3', { className: 'mw-card-title' },
+        : null,
+      h('button', {
+        type: 'button',
+        role: 'checkbox',
+        className: 'mw-card-select',
+        'data-mw-select': card.taskId,
+        'aria-checked': selectedForBulk ? 'true' : 'false',
+        'aria-label': t('selection.toggle', { title }),
+        tabIndex: -1,
+        onClick: (event: { readonly shiftKey?: boolean; stopPropagation(): void }) => {
+          event.stopPropagation()
+          context.onSelectToggle(card.taskId, lane, Boolean(event.shiftKey))
+        },
+      }, selectedForBulk ? '✓' : ''))),
+  h('h3', { className: 'mw-card-title', id: titleId },
     h('button', {
       type: 'button',
       className: 'mw-card-toggle',
@@ -1209,13 +1792,13 @@ function Inspector(props: {
       'aria-labelledby': `${id}-title`,
       onCancel: (event: { preventDefault(): void }) => { event.preventDefault(); close() },
       onKeyDown: (event: KeyEvent) => {
-        if (!overlay && event.key === 'Escape') { event.preventDefault(); close(); return }
+        if (!overlay && event.key === 'Escape') { event.preventDefault(); event.stopPropagation?.(); close(); return }
         if (context.allowed === undefined || context.interaction.pending.includes(card.taskId) || event.ctrlKey || event.metaKey) return
         const isM = event.code === 'KeyM' || event.key === 'm' || event.key === 'M'
         if (isM && !event.altKey && !event.shiftKey) {
-          event.preventDefault(); close(false); context.moves.openMenu(card)
+          event.preventDefault(); event.stopPropagation?.(); close(false); context.moves.openMenu(card)
         } else if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-          event.preventDefault(); close(false); context.moves.step(card, props.laneCards, event.key === 'ArrowUp' ? -1 : 1)
+          event.preventDefault(); event.stopPropagation?.(); close(false); context.moves.step(card, props.laneCards, event.key === 'ArrowUp' ? -1 : 1)
         }
       },
       onClick: overlay ? (event: { readonly target: EventTarget; readonly currentTarget: HTMLDialogElement; readonly clientX: number; readonly clientY: number }) => {
@@ -1417,18 +2000,20 @@ function nameOf(snapshot: BoardSnapshot, taskId: string): string {
 }
 
 /**
- * The polite live region. Always present; it holds the words of the last move or
- * resolution that landed — the card changing is the visible answer, this is the
- * audible one. One region for both surfaces, because two polite regions would
- * make a screen reader race them against each other.
+ * The live regions: one polite region (moves, resolved attention, selection
+ * changes, and clean bulk results) and one assertive region (bulk results with
+ * refusals or unknown outcomes). Always present in the document so screen
+ * readers announce updates reliably.
  */
 function Announcer(props: {
   readonly notice: MovesState['notice']
   readonly resolved: AttentionNoticeState | undefined
+  readonly bulkNotice: BulkNotice | undefined
+  readonly selectionAnnouncement?: { readonly text: string; readonly at: number }
   readonly snapshot: BoardSnapshot
   readonly t: Translate
 }): ReactElement {
-  const { notice, resolved, snapshot, t } = props
+  const { notice, resolved, bulkNotice, selectionAnnouncement, snapshot, t } = props
   const moved = notice?.kind !== 'moved'
     ? ''
     : notice.position !== undefined
@@ -1437,12 +2022,275 @@ function Announcer(props: {
   const resolvedWords = resolved?.kind !== 'resolved' || resolved.toState === undefined
     ? ''
     : t('attention.resolved', { title: nameOf(snapshot, resolved.taskId), state: t(`state.${resolved.toState}`) })
-  const words = moved === '' ? resolvedWords : moved
-  // The words sit in a child keyed by the answer, so the same words for a second
-  // answer (Alt+Down twice) are a new node — and are announced again.
-  const at = moved === '' ? resolved?.at : notice?.at
-  return h('div', { className: 'mw-visually-hidden', role: 'status', 'aria-live': 'polite' },
-    words === '' ? null : h('span', { key: String(at ?? 0) }, words))
+  const bulkWords = bulkNotice === undefined
+    ? ''
+    : t('bulk.summary', {
+        state: t(`state.${bulkNotice.target}` as WordKey),
+        succeeded: bulkNotice.succeeded,
+        replayed: bulkNotice.replayed,
+        refused: bulkNotice.refused,
+        unknown: bulkNotice.unknown,
+      })
+  const bulkAssertive = bulkNotice !== undefined && (bulkNotice.refused > 0 || bulkNotice.unknown > 0)
+  const candidates: readonly { readonly text: string; readonly at: number }[] = [
+    ...(selectionAnnouncement === undefined || selectionAnnouncement.text === '' ? [] : [selectionAnnouncement]),
+    ...(moved === '' ? [] : [{ text: moved, at: notice?.at ?? 0 }]),
+    ...(resolvedWords === '' ? [] : [{ text: resolvedWords, at: resolved?.at ?? 0 }]),
+    ...(!bulkAssertive && bulkWords !== '' ? [{ text: bulkWords, at: bulkNotice?.at ?? 0 }] : []),
+  ]
+  const latest = candidates.reduce<{ readonly text: string; readonly at: number } | undefined>(
+    (best, item) => (best === undefined || item.at >= best.at ? item : best),
+    undefined,
+  )
+  return h(Fragment, null,
+    h('div', { className: 'mw-visually-hidden', role: 'status', 'aria-live': 'polite' },
+      latest === undefined ? null : h('span', { key: String(latest.at) }, latest.text)),
+    h('div', { className: 'mw-visually-hidden mw-live-assertive', 'aria-live': 'assertive', 'aria-atomic': 'true' },
+      bulkAssertive ? h('span', { key: String(bulkNotice?.at ?? 0) }, bulkWords) : null))
+}
+
+/** Visible selection summary, explicit scope, batch limit guard, and bulk actions (T12). */
+function BulkBar(props: {
+  readonly selectedCards: readonly BoardCard[]
+  readonly selection: SelectionState
+  readonly limitNotice: SelectionLimitNotice | null
+  readonly activeScopeLane: BoardLane | null
+  readonly context: MoveContext
+  readonly t: Translate
+  readonly onSelectAllLane: () => void
+  readonly onClear: () => void
+}): ReactElement {
+  const { selectedCards, selection, limitNotice, activeScopeLane, context, t, onSelectAllLane, onClear } = props
+  const { moves, interaction, allowed } = context
+  const count = selectedCards.length
+  const bulkBusy = interaction.bulkSheet?.sending === true
+    || interaction.bulkReport?.sending === true
+    || selectedCards.some(card => interaction.pending.includes(card.taskId))
+  const legalTargets = useMemo(() => bulkLegalTargets(selectedCards, allowed), [selectedCards, allowed])
+  const scopeLabel = selection.scopeLane !== null ? t(`lane.${selection.scopeLane}`) : t('selection.scopeAll')
+  const showLimit = isSelectionAtLimit(selection) || limitNotice !== null
+  const limitText = limitNotice?.total !== undefined
+    ? t('selection.truncated', { max: limitNotice.max, total: limitNotice.total })
+    : t('selection.limit', { max: BOARD_MOVE_BATCH_MAX })
+  return h('div', {
+    className: 'mw-bulk-bar',
+    role: 'region',
+    'aria-label': t('bulk.title', { n: count }),
+    'data-mw-bulk-bar': '',
+  },
+  h('div', { className: 'mw-bulk-info' },
+    h('span', { className: 'mw-bulk-count' }, t('selection.count', { n: count })),
+    count > 0
+      ? h('span', { className: 'mw-bulk-scope', 'data-mw-bulk-scope': selection.scopeLane ?? 'multi' },
+        t('selection.scope', { scope: scopeLabel }))
+      : null,
+    showLimit
+      ? h('span', { className: 'mw-bulk-limit', 'data-mw-bulk-limit': '' }, limitText)
+      : null),
+  h('div', { className: 'mw-bulk-actions' },
+    allowed !== undefined && count > 0
+      ? h('button', {
+          type: 'button',
+          className: 'mw-button mw-button-primary',
+          disabled: bulkBusy,
+          'aria-busy': bulkBusy ? 'true' : undefined,
+          onClick: () => moves.openBulkMenu(selectedCards),
+        }, t('bulk.move', { n: count }))
+      : null,
+    allowed !== undefined && count > 0
+      ? (legalTargets.length === 0
+          ? h('span', { className: 'mw-bulk-limit' }, t('bulk.none'))
+          : legalTargets.map((target: RezoneTarget) => h('button', {
+              key: target,
+              type: 'button',
+              className: 'mw-button',
+              disabled: bulkBusy,
+              onClick: () => {
+                moves.openBulkMenu(selectedCards)
+                moves.chooseBulk(target)
+              },
+            }, t(`state.${target}`))))
+      : null,
+    activeScopeLane !== null
+      ? h('button', {
+          type: 'button',
+          className: 'mw-button',
+          onClick: onSelectAllLane,
+        }, t('selection.selectAll', { lane: t(`lane.${activeScopeLane}`) }))
+      : null,
+    count > 0
+      ? h('button', {
+          type: 'button',
+          className: 'mw-button',
+          onClick: onClear,
+        }, t('selection.clear'))
+      : null))
+}
+
+/** Per-card mixed outcome report for a batch move, with replay-safe retry (T12). */
+function BulkReportView(props: {
+  readonly report: BulkReport
+  readonly snapshot: BoardSnapshot
+  readonly moves: MovesHandle
+  readonly t: Translate
+}): ReactElement {
+  const { report, snapshot, moves, t } = props
+  let succeeded = 0
+  let replayed = 0
+  let refused = 0
+  let unknown = 0
+  for (const outcome of report.outcomes) {
+    if (outcome.status === 'succeeded') succeeded += 1
+    else if (outcome.status === 'replayed') replayed += 1
+    else if (outcome.status === 'refused') refused += 1
+    else unknown += 1
+  }
+  const sending = report.sending === true
+  return h('section', {
+    className: 'mw-bulk-results',
+    role: 'region',
+    'aria-label': t('bulk.title', { n: report.outcomes.length }),
+    'data-mw-bulk-report': report.canRetry ? 'partial' : 'done',
+    'aria-busy': sending ? 'true' : undefined,
+  },
+  h('div', { className: 'mw-bulk-results-head' },
+    h('span', { className: 'mw-bulk-count' }, t('bulk.summary', {
+      state: t(`state.${report.target}` as WordKey),
+      succeeded,
+      replayed,
+      refused,
+      unknown,
+    })),
+    h('div', { className: 'mw-bulk-actions' },
+      report.canRetry
+        ? h('button', {
+            type: 'button',
+            className: 'mw-button mw-button-primary',
+            disabled: sending,
+            'aria-busy': sending ? 'true' : undefined,
+            onClick: () => moves.retryBulk(),
+          }, sending ? t('bulk.sending', { n: report.outcomes.length }) : t('bulk.retry'))
+        : null,
+      h('button', {
+        type: 'button',
+        className: 'mw-button',
+        disabled: sending,
+        onClick: () => moves.dismissBulkReport(),
+      }, t('bulk.dismiss')))),
+  report.error === undefined
+    ? null
+    : h('p', { className: 'mw-sheet-error', role: 'alert', 'data-mw-refusal': report.error },
+      glyph('alert', 14), refusalText(report.error, t)),
+  h('ul', { className: 'mw-bulk-list' }, ...report.outcomes.map((outcome: BulkMemberOutcome) => h('li', {
+    key: outcome.operationId || outcome.taskId,
+    className: 'mw-bulk-item',
+    'data-mw-bulk-outcome': outcome.status,
+  },
+  h('span', { className: 'mw-card-id' }, outcome.taskId),
+  h('span', null, nameOf(snapshot, outcome.taskId)),
+  h('span', null,
+    t(`bulk.outcome.${outcome.status}` as WordKey),
+    outcome.code === undefined ? '' : ` — ${refusalText(outcome.code, t)}`)))))
+}
+
+/** Bulk move dialog for choosing an intersected target and optional reason (T12). */
+function BulkMoveSheetView(props: {
+  readonly bulk: BulkSheet
+  readonly context: MoveContext
+  readonly t: Translate
+}): ReactElement {
+  const { bulk, context, t } = props
+  const { moves, allowed, interaction } = context
+  const headingId = 'mw-bulk-sheet-title'
+  const sending = bulk.sending === true
+  const busy = sending || bulk.taskIds.some(id => interaction.pending.includes(id))
+  const body: ReactNode[] = []
+  if (bulk.truncated !== undefined) {
+    body.push(h('p', { key: 'truncated', className: 'mw-bulk-limit', 'data-mw-bulk-limit': '' },
+      t('selection.truncated', { max: bulk.truncated.max, total: bulk.truncated.total })))
+  }
+  if (bulk.error !== undefined) {
+    body.push(h('p', { key: 'error', className: 'mw-sheet-error', role: 'alert', 'data-mw-refusal': bulk.error },
+      glyph('alert', 14), refusalText(bulk.error, t)))
+  }
+  if (bulk.chosen !== undefined) {
+    const chosen = bulk.chosen
+    const reasonId = 'mw-bulk-sheet-reason'
+    body.push(
+      h('p', { key: 'target', className: 'mw-sheet-target', 'data-mw-tone': LANE_TONES[laneOfState(chosen)] },
+        h('span', { className: 'mw-chip-dot', 'aria-hidden': 'true' }), t('move.to', { state: t(`state.${chosen}`) })),
+      h('label', { key: 'label', className: 'mw-sheet-label', htmlFor: reasonId }, t('move.reason')),
+      h('textarea', {
+        key: 'reason',
+        id: reasonId,
+        className: 'mw-reason',
+        rows: 3,
+        maxLength: 500,
+        autoFocus: true,
+        value: bulk.reason,
+        placeholder: t(`move.reason.${chosen}`),
+        onChange: (event: { readonly target: { readonly value: string } }) => moves.setBulkReason(event.target.value),
+        onKeyDown: (event: KeyEvent) => {
+          if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+            event.preventDefault()
+            moves.confirmBulk()
+          }
+        },
+      }),
+      h('div', { key: 'actions', className: 'mw-sheet-actions' },
+        h('button', { type: 'button', className: 'mw-button', onClick: () => moves.closeBulkSheet() }, t('move.cancel')),
+        h('button', {
+          type: 'button',
+          className: 'mw-button mw-button-primary',
+          disabled: busy || bulk.reason.trim() === '',
+          'aria-busy': busy ? 'true' : undefined,
+          onClick: () => moves.confirmBulk(),
+        }, sending ? t('bulk.sending', { n: bulk.taskIds.length }) : t('move.confirm'))),
+    )
+  } else {
+    if (bulk.states.length === 0) {
+      body.push(h('p', { key: 'none', className: 'mw-sheet-empty' }, t(allowed === undefined ? 'drop.read-only' : 'bulk.none')))
+    } else {
+      body.push(h('div', { key: 'targets', className: 'mw-sheet-targets', role: 'group', 'aria-label': t('move.targets') },
+        ...bulk.states.map((state: RezoneTarget, index: number) => h('button', {
+          key: state,
+          type: 'button',
+          className: 'mw-target',
+          'data-mw-target': state,
+          'data-mw-tone': LANE_TONES[laneOfState(state)],
+          autoFocus: index === 0,
+          disabled: busy,
+          onClick: () => moves.chooseBulk(state),
+        },
+        h('span', { className: 'mw-chip-dot', 'aria-hidden': 'true' }),
+        h('span', { className: 'mw-target-state' }, t(`state.${state}`)),
+        h('span', { className: 'mw-target-lane' }, t(laneOfState(state) === 'closed' ? 'move.leavesBoard' : `lane.${laneOfState(state)}`)),
+        needsReason(allowed, state) ? h('span', { className: 'mw-target-note' }, t('move.needsReason')) : null))))
+    }
+    body.push(h('div', { key: 'actions', className: 'mw-sheet-actions' },
+      h('button', { type: 'button', className: 'mw-button', autoFocus: bulk.states.length === 0, onClick: () => moves.closeBulkSheet() }, t('move.cancel'))))
+  }
+  return h('div', {
+    className: 'mw-sheet',
+    role: 'dialog',
+    'aria-modal': 'false',
+    'aria-labelledby': headingId,
+    'data-mw-move-menu': bulk.chosen !== undefined ? 'bulk-reason' : 'bulk',
+    'aria-busy': busy ? 'true' : undefined,
+    'data-mw-apply': busy ? 'pending' : undefined,
+    onKeyDown: (event: KeyEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation?.()
+        moves.closeBulkSheet()
+      }
+    },
+  },
+  h('header', { className: 'mw-sheet-head' },
+    h('span', { className: 'mw-sheet-kicker' }, glyph('move', 14), t('bulk.move', { n: bulk.taskIds.length })),
+    h('h2', { className: 'mw-sheet-title', id: headingId }, t('bulk.title', { n: bulk.taskIds.length })),
+    h('span', { className: 'mw-card-id' }, bulk.taskIds.join(', '))),
+  ...body)
 }
 
 /** A refusal: an alert with its reason, until dismissed or replaced by the next answer. */
@@ -1454,9 +2302,7 @@ function Notice(props: {
 }): ReactElement {
   const { notice, snapshot, moves, t } = props
   const name = nameOf(snapshot, notice.taskId)
-  const reason = notice.code.startsWith('drop.')
-    ? t(notice.code as WordKey)
-    : t(`refusal.${(KNOWN_REFUSAL_WORDS.has(notice.code) ? notice.code : 'other') as RefusalCode}`)
+  const reason = refusalText(notice.code, t)
   return h('div', { className: 'mw-notice', role: 'alert', 'data-mw-refusal': notice.code, 'data-mw-tone': 'danger' },
     h('span', { className: 'mw-banner-icon' }, glyph('alert', 18)),
     h('div', null,
@@ -1526,6 +2372,7 @@ function AttentionDialogView(props: {
     onKeyDown: (event: KeyEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
+        event.stopPropagation?.()
         attention.close()
       }
     },
@@ -1688,7 +2535,7 @@ function MoveSheetView(props: {
     const code = sheet.error
     body.push(h('p', { key: 'error', className: 'mw-sheet-error', role: 'alert', 'data-mw-refusal': code },
       glyph('alert', 14),
-      code.startsWith('drop.') ? t(code as WordKey) : t(`refusal.${(KNOWN_REFUSAL_WORDS.has(code) ? code : 'other') as RefusalCode}`)))
+      refusalText(code, t)))
   }
   if (sheet?.chosen !== undefined) {
     const chosen = sheet.chosen
@@ -1766,6 +2613,7 @@ function MoveSheetView(props: {
     onKeyDown: (event: KeyEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
+        event.stopPropagation?.()
         moves.closeSheet()
       }
     },

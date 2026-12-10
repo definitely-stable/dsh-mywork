@@ -26,6 +26,7 @@ import { BOARD_CSS, STYLE_TAG_ID } from './styles.ts'
 import {
   BoardGlyph,
   BoardPanel,
+  createBoardUiStore,
   MYWORK_PANEL_ID,
   type BoardViewState,
   type SessionNavigation,
@@ -337,6 +338,7 @@ export function mountBoard(
   // answer, never on a missing card. A test feed without the watcher stays valid.
   if (typeof feed.watchTask === 'function') feed.watchTask(initialCardId)
   const viewStore = createBoardViewStore(initialCardId)
+  const ui = createBoardUiStore()
 
   ctx.effect(mountStyles, 'mywork: stylesheet')
   if (ctx.locale !== undefined) {
@@ -363,7 +365,7 @@ export function mountBoard(
     name: 'main',
     key: MYWORK_PANEL_ID,
     store: viewStore,
-    inject: () => ({ feed, moves, attention, sessions, evidenceBodies, bootSelfCheck, t }),
+    inject: () => ({ feed, moves, attention, sessions, evidenceBodies, bootSelfCheck, ui, t }),
   }, BoardPanel)), 'mywork: board page')
 
   ctx.effect(() => () => {

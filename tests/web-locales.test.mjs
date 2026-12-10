@@ -88,3 +88,44 @@ test('P-14: staticTranslate resolves every key for every locale and never breaks
   // never silently blank.
   assert.equal(locales.staticTranslate('de')('not.a.key'), 'not.a.key')
 })
+
+test('T12: selection, bulk-move, and search keys resolve cleanly in en and ru', () => {
+  const keys = [
+    'selection.count',
+    'selection.scope',
+    'selection.scopeAll',
+    'selection.limit',
+    'selection.truncated',
+    'selection.selectAll',
+    'selection.clear',
+    'selection.toggle',
+    'selection.announced',
+    'bulk.move',
+    'bulk.title',
+    'bulk.none',
+    'bulk.sending',
+    'bulk.retry',
+    'bulk.dismiss',
+    'bulk.summary',
+    'bulk.outcome.succeeded',
+    'bulk.outcome.replayed',
+    'bulk.outcome.refused',
+    'bulk.outcome.unknown',
+    'search.label',
+    'search.placeholder',
+    'search.clear',
+    'search.empty',
+  ]
+  const en = locales.staticTranslate('en')
+  const ru = locales.staticTranslate('ru')
+  for (const key of keys) {
+    assert.ok(key in locales.DICTIONARIES.en, `${key} exists in en`)
+    assert.ok(key in locales.DICTIONARIES.ru, `${key} exists in ru`)
+    assert.notEqual(en(key), key)
+    assert.notEqual(ru(key), key)
+  }
+  assert.equal(en('selection.count', { n: 3 }), '3 selected')
+  assert.equal(ru('selection.count', { n: 3 }), 'Выбрано: 3')
+  assert.equal(en('bulk.outcome.replayed'), 'Already applied')
+  assert.equal(ru('bulk.outcome.replayed'), 'Уже применено')
+})

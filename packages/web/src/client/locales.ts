@@ -230,6 +230,32 @@ export interface Dictionary {
   readonly 'deepLink.notFound': string
   readonly 'deepLink.archived': string
   readonly 'deepLink.absent': string
+  // Multiselect, bulk moves, and search/filter (T12).
+  readonly 'selection.count': string
+  readonly 'selection.scope': string
+  readonly 'selection.scopeAll': string
+  readonly 'selection.limit': string
+  readonly 'selection.truncated': string
+  readonly 'selection.selectAll': string
+  readonly 'selection.clear': string
+  readonly 'selection.cleared': string
+  readonly 'selection.toggle': string
+  readonly 'selection.announced': string
+  readonly 'bulk.move': string
+  readonly 'bulk.title': string
+  readonly 'bulk.none': string
+  readonly 'bulk.sending': string
+  readonly 'bulk.retry': string
+  readonly 'bulk.dismiss': string
+  readonly 'bulk.summary': string
+  readonly 'bulk.outcome.succeeded': string
+  readonly 'bulk.outcome.replayed': string
+  readonly 'bulk.outcome.refused': string
+  readonly 'bulk.outcome.unknown': string
+  readonly 'search.label': string
+  readonly 'search.placeholder': string
+  readonly 'search.clear': string
+  readonly 'search.empty': string
 }
 
 /** Refusal codes the panel words (see `KNOWN_REFUSALS`), plus the catch-all. */
@@ -625,6 +651,31 @@ const en: Words = {
   'provenance.instance-bindings': 'session bindings',
   'provenance.liveness-unknown': 'session bindings (liveness unavailable)',
   'provenance.unavailable': 'unavailable',
+  'selection.count': '{n} selected',
+  'selection.scope': 'Scope: {scope}',
+  'selection.scopeAll': 'Multiple lanes',
+  'selection.limit': 'Batch limit: {max} cards',
+  'selection.truncated': 'Selected first {max} of {total} cards (batch limit)',
+  'selection.selectAll': 'Select all in {lane}',
+  'selection.clear': 'Clear selection',
+  'selection.cleared': 'Selection cleared.',
+  'selection.toggle': 'Select “{title}”',
+  'selection.announced': '{n} selected ({scope})',
+  'bulk.move': 'Move selected ({n})',
+  'bulk.title': 'Move {n} cards',
+  'bulk.none': 'No common move target is legal for all selected cards.',
+  'bulk.sending': 'Moving {n} cards…',
+  'bulk.retry': 'Retry failed',
+  'bulk.dismiss': 'Dismiss results',
+  'bulk.summary': 'Bulk move to {state}: {succeeded} moved, {replayed} replayed, {refused} refused, {unknown} unconfirmed.',
+  'bulk.outcome.succeeded': 'Moved',
+  'bulk.outcome.replayed': 'Already applied',
+  'bulk.outcome.refused': 'Refused',
+  'bulk.outcome.unknown': 'Unconfirmed',
+  'search.label': 'Filter tasks',
+  'search.placeholder': 'Filter by title or id (/)',
+  'search.clear': 'Clear filter',
+  'search.empty': 'No tasks match “{query}”.',
 }
 
 const ru: Words = {
@@ -939,6 +990,31 @@ const ru: Words = {
   'provenance.instance-bindings': 'привязки сессий',
   'provenance.liveness-unknown': 'привязки сессий (живость недоступна)',
   'provenance.unavailable': 'недоступно',
+  'selection.count': 'Выбрано: {n}',
+  'selection.scope': 'Область: {scope}',
+  'selection.scopeAll': 'Несколько полос',
+  'selection.limit': 'Лимит пакета: {max} карточек',
+  'selection.truncated': 'Выбраны первые {max} из {total} карточек (лимит пакета)',
+  'selection.selectAll': 'Выбрать все в «{lane}»',
+  'selection.clear': 'Снять выбор',
+  'selection.cleared': 'Выбор снят.',
+  'selection.toggle': 'Выбрать «{title}»',
+  'selection.announced': 'Выбрано: {n} ({scope})',
+  'bulk.move': 'Переместить выбранные ({n})',
+  'bulk.title': 'Переместить карточки ({n})',
+  'bulk.none': 'Нет общего допустимого состояния для всех выбранных карточек.',
+  'bulk.sending': 'Перемещаю карточки ({n})…',
+  'bulk.retry': 'Повторить неудачные',
+  'bulk.dismiss': 'Скрыть результаты',
+  'bulk.summary': 'Пакетное перемещение в «{state}»: перенесено {succeeded}, повторено {replayed}, отклонено {refused}, не подтверждено {unknown}.',
+  'bulk.outcome.succeeded': 'Перемещена',
+  'bulk.outcome.replayed': 'Уже применено',
+  'bulk.outcome.refused': 'Отклонена',
+  'bulk.outcome.unknown': 'Не подтверждена',
+  'search.label': 'Фильтр задач',
+  'search.placeholder': 'Поиск по названию или id (/)',
+  'search.clear': 'Сбросить фильтр',
+  'search.empty': 'По запросу «{query}» задач не найдено.',
 }
 
 /**

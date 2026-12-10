@@ -779,3 +779,405 @@ test('T10: a refused evidence body is shown as the server code and not retried b
   assert.match(textOf(refused), /refused this body/)
   assert.equal(fake.calls.length, 1, 'a refusal is not retried in a loop')
 })
+
+// ------------------------------------------------ T12 multiselect, search, a11y, bulk
+
+const WRITABLE_MOVES = {
+  rezoneTargets: {
+    draft: ['planned', 'cancelled'],
+    planned: ['ready', 'blocked', 'cancelled'],
+    ready: ['planned', 'blocked', 'cancelled'],
+    assigned: [],
+    executing: [],
+    'awaiting-review': [],
+    reviewing: [],
+    approved: [],
+    integrating: [],
+    done: [],
+    blocked: ['planned', 'ready', 'cancelled'],
+    'changes-requested': ['ready', 'cancelled'],
+    failed: ['ready', 'cancelled'],
+    cancelled: [],
+    superseded: [],
+    'needs-attention': ['ready', 'cancelled'],
+  },
+  reasonRequired: ['blocked', 'cancelled'],
+  targetZones: {
+    planned: 'backlog',
+    ready: 'ready',
+    blocked: 'blocked',
+    cancelled: 'cancelled',
+  },
+}
+
+const settleBulk = () => new Promise(resolve => setImmediate(resolve))
+
+function writableBoardPage(state, env) {
+  const { require, cleanups } = baselineRequire()
+  const exports = loadClientBundle().factory(require)
+  const context = fakeClientContext()
+  const feed = fakeFeed(state)
+  let moves
+  return source('moves.ts').then(movesModule => {
+    moves = movesModule.createBoardMoves(feed, env)
+    exports.mountBoard(context, feed, moves)
+    const main = context.registrations.find(entry => entry.options.name === 'main')
+    const instance = main.options.store.create()
+    const draw = () => render({
+      type: main.component,
+      props: { useStore: selector => selector(instance.getSnapshot()), actions: instance.actions, ...main.options.inject() },
+    })
+    return { draw, feed, moves, instance, cleanups }
+  })
+}
+
+const keyEv = (key, mods = {}) => ({
+  key,
+  code: mods.code,
+  altKey: Boolean(mods.altKey),
+  ctrlKey: Boolean(mods.ctrlKey),
+  metaKey: Boolean(mods.metaKey),
+  shiftKey: Boolean(mods.shiftKey),
+  target: mods.target ?? null,
+  preventDefault() {},
+  stopPropagation() {},
+})
+
+test('T12: search input filters cards, / focuses it, and Clear filter restores the board', () => {
+  const p = page({
+    link: 'live',
+    now: 1,
+    snapshot: snapshotWith([['T-1', 'ready', { title: 'Alpha task' }], ['T-2', 'executing', { title: 'Beta run' }]]),
+  })
+  const search = elementsWith(p.tree, 'data-mw-search')[0]
+  assert.ok(search, 'search input renders')
+  assert.equal(search.props['aria-keyshortcuts'], '/')
+
+  let searchFocused = false
+  const original = globalThis.document
+  globalThis.document = {
+    activeElement: null,
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector: sel => (sel === '[data-mw-search]' ? { focus: () => { searchFocused = true } } : null),
+    querySelectorAll: () => [],
+  }
+  try {
+    const firstCard = elementsWith(p.tree, 'data-mw-card')[0]
+    firstCard.props.onKeyDown(keyEv('/', { code: 'Slash' }))
+    assert.equal(searchFocused, true, '/ shortcut focuses the search input')
+  } finally {
+    if (original === undefined) delete globalThis.document
+    else globalThis.document = original
+  }
+
+  search.props.onChange({ target: { value: 'Beta' } })
+  const filtered = p.redraw()
+  assert.deepEqual(elementsWith(filtered, 'data-mw-card').map(node => node.props['data-mw-card']), ['T-2'])
+
+  elementsWith(filtered, 'data-mw-search')[0].props.onChange({ target: { value: 'no-match-xyz' } })
+  const emptyTree = p.redraw()
+  assert.equal(elementsWith(emptyTree, 'data-mw-card').length, 0)
+  assert.match(textOf(emptyTree), /No tasks match/)
+  const clearBtn = elementsWith(emptyTree, 'className').find(node => node.props.className === 'mw-button' && textOf(node) === 'Clear filter')
+  assert.ok(clearBtn, 'Clear filter button recovers from empty search')
+  clearBtn.props.onClick()
+  assert.equal(elementsWith(p.redraw(), 'data-mw-card').length, 2)
+})
+
+test('T12: multiselect supports single-pointer toggle, Space, Shift+Space, Ctrl+A with batch limit guard, and Esc clear', () => {
+  const states = [
+    ...Array.from({ length: 22 }, (_, i) => [`R-${i + 1}`, 'ready']),
+    ['P-1', 'planned'],
+  ]
+  const p = page({ link: 'live', now: 100, snapshot: snapshotWith(states) })
+  const selectBox = (tree, id) => elementsWith(tree, 'data-mw-select').find(node => node.props['data-mw-select'] === id)
+  const cardEl = (tree, id) => elementsWith(tree, 'data-mw-card').find(node => node.props['data-mw-card'] === id)
+
+  // Single-pointer checkbox toggles selection without expanding card.
+  selectBox(p.tree, 'R-1').props.onClick({ shiftKey: false, stopPropagation() {} })
+  let tree = p.redraw()
+  assert.equal(cardEl(tree, 'R-1').props['data-mw-selected'], '')
+  assert.equal(selectBox(tree, 'R-1').props['aria-checked'], 'true')
+  assert.equal(elementsWith(tree, 'data-mw-bulk-scope')[0].props['data-mw-bulk-scope'], 'ready')
+  assert.match(textOf(elementsWith(tree, 'data-mw-bulk-bar')[0]), /1 selected/)
+
+  // Adding card from another lane shifts explicit scope to multi.
+  selectBox(tree, 'P-1').props.onClick({ shiftKey: false, stopPropagation() {} })
+  tree = p.redraw()
+  assert.equal(elementsWith(tree, 'data-mw-bulk-scope')[0].props['data-mw-bulk-scope'], 'multi')
+  assert.match(textOf(elementsWith(tree, 'data-mw-bulk-bar')[0]), /Multiple lanes/)
+
+  // Escape clears active selection.
+  tree.props.onKeyDown(keyEv('Escape'))
+  tree = p.redraw()
+  assert.equal(elementsWith(tree, 'data-mw-bulk-bar').length, 0)
+
+  // Space + Shift+Space range selection within lane.
+  cardEl(tree, 'R-2').props.onKeyDown(keyEv(' ', { code: 'Space' }))
+  tree = p.redraw()
+  cardEl(tree, 'R-4').props.onKeyDown(keyEv(' ', { code: 'Space', shiftKey: true }))
+  tree = p.redraw()
+  assert.deepEqual(
+    elementsWith(tree, 'data-mw-selected').map(node => node.props['data-mw-card']),
+    ['R-2', 'R-3', 'R-4'],
+  )
+
+  // Ctrl+A selects at most 20 cards in the active lane and surfaces batch limit guard.
+  cardEl(tree, 'R-1').props.onKeyDown(keyEv('a', { ctrlKey: true, code: 'KeyA' }))
+  tree = p.redraw()
+  assert.equal(elementsWith(tree, 'data-mw-selected').length, 20)
+  assert.equal(elementsWith(tree, 'data-mw-bulk-limit').length, 1)
+  assert.match(textOf(elementsWith(tree, 'data-mw-bulk-limit')[0]), /20/)
+})
+
+test('T12: roving tabindex and arrow/Home/End navigation move focus cleanly', () => {
+  const p = page({
+    link: 'live',
+    now: 1,
+    snapshot: snapshotWith([['Q-1', 'planned'], ['R-1', 'ready'], ['R-2', 'ready'], ['D-1', 'done']]),
+  })
+  const cards = elementsWith(p.tree, 'data-mw-card')
+  assert.deepEqual(cards.map(c => [c.props['data-mw-card'], c.props.tabIndex]), [
+    ['Q-1', 0],
+    ['R-1', -1],
+    ['R-2', -1],
+    ['D-1', -1],
+  ])
+
+  const focusedIds = []
+  const fakeCards = ['Q-1', 'R-1', 'R-2', 'D-1'].map(id => ({
+    getAttribute: attr => (attr === 'data-mw-card' ? id : null),
+    querySelector: () => null,
+    focus: () => focusedIds.push(id),
+  }))
+  const original = globalThis.document
+  globalThis.document = {
+    activeElement: null,
+    addEventListener() {},
+    removeEventListener() {},
+    querySelectorAll: sel => (sel === '[data-mw-card]' ? fakeCards : []),
+    querySelector: () => null,
+  }
+  try {
+    cards[0].props.onKeyDown(keyEv('ArrowRight'))
+    let tree = p.redraw()
+    assert.equal(elementsWith(tree, 'data-mw-card').find(c => c.props['data-mw-card'] === 'R-1').props.tabIndex, 0)
+    assert.equal(elementsWith(tree, 'data-mw-card').find(c => c.props['data-mw-card'] === 'Q-1').props.tabIndex, -1)
+
+    elementsWith(tree, 'data-mw-card').find(c => c.props['data-mw-card'] === 'R-1').props.onKeyDown(keyEv('ArrowDown'))
+    tree = p.redraw()
+    assert.equal(elementsWith(tree, 'data-mw-card').find(c => c.props['data-mw-card'] === 'R-2').props.tabIndex, 0)
+
+    elementsWith(tree, 'data-mw-card').find(c => c.props['data-mw-card'] === 'R-2').props.onKeyDown(keyEv('Home', { ctrlKey: true }))
+    tree = p.redraw()
+    assert.equal(elementsWith(tree, 'data-mw-card').find(c => c.props['data-mw-card'] === 'Q-1').props.tabIndex, 0)
+    assert.deepEqual(focusedIds, ['R-1', 'R-2', 'Q-1'])
+  } finally {
+    if (original === undefined) delete globalThis.document
+    else globalThis.document = original
+  }
+})
+
+test('T12: BulkBar, intersected move targets, reason picker, mixed results, replay-safe retry, and live announcements', async () => {
+  const posts = []
+  const answers = [
+    {
+      status: 200,
+      body: {
+        ok: true,
+        value: {
+          results: [
+            { ok: true, value: { operationId: 'batch-1:0', command: 'board.rezone', taskId: 'P-1', fromState: 'planned', toState: 'blocked', zone: 'blocked', order: '0', boardRevision: 8, replayed: false } },
+            { ok: false, error: { code: 'TASK_CONFLICT', message: 'conflict' } },
+          ],
+        },
+      },
+    },
+    {
+      status: 200,
+      body: {
+        ok: true,
+        value: {
+          results: [
+            { ok: true, value: { operationId: 'batch-1:0', command: 'board.rezone', taskId: 'P-1', fromState: 'planned', toState: 'blocked', zone: 'blocked', order: '0', boardRevision: 8, replayed: true } },
+            { ok: true, value: { operationId: 'batch-1:1', command: 'board.rezone', taskId: 'R-1', fromState: 'ready', toState: 'blocked', zone: 'blocked', order: '1', boardRevision: 9, replayed: false } },
+          ],
+        },
+      },
+    },
+  ]
+  let seq = 0
+  const env = {
+    post: async (url, body) => {
+      posts.push({ url, body })
+      return answers.shift()
+    },
+    operationId: () => `batch-${(seq += 1)}`,
+    now: () => 50_000,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  }
+  const state = {
+    link: 'live',
+    now: 50_000,
+    snapshot: snapshotWith([['P-1', 'planned'], ['R-1', 'ready']], { moves: WRITABLE_MOVES }),
+  }
+  const p = await writableBoardPage(state, env)
+
+  let tree = p.draw()
+  elementsWith(tree, 'data-mw-select').find(n => n.props['data-mw-select'] === 'P-1').props.onClick({ shiftKey: false, stopPropagation() {} })
+  tree = p.draw()
+  elementsWith(tree, 'data-mw-select').find(n => n.props['data-mw-select'] === 'R-1').props.onClick({ shiftKey: false, stopPropagation() {} })
+  tree = p.draw()
+
+  // Intersected legal targets for planned + ready are blocked and cancelled.
+  const bulkBar = elementsWith(tree, 'data-mw-bulk-bar')[0]
+  assert.ok(bulkBar)
+  assert.match(textOf(bulkBar), /Blocked/)
+  assert.match(textOf(bulkBar), /Cancelled/)
+  assert.doesNotMatch(textOf(bulkBar), /\bReady\b/)
+
+  // Open bulk sheet and choose Blocked (needs reason).
+  elementsWith(bulkBar, 'className').find(n => n.props.className === 'mw-button mw-button-primary').props.onClick()
+  tree = p.draw()
+  const sheet = elementsWith(tree, 'data-mw-move-menu')[0]
+  assert.equal(sheet.props['data-mw-move-menu'], 'bulk')
+  assert.deepEqual(elementsWith(sheet, 'data-mw-target').map(n => n.props['data-mw-target']), ['blocked', 'cancelled'])
+
+  elementsWith(sheet, 'data-mw-target').find(n => n.props['data-mw-target'] === 'blocked').props.onClick()
+  tree = p.draw()
+  assert.equal(elementsWith(tree, 'data-mw-move-menu')[0].props['data-mw-move-menu'], 'bulk-reason')
+  const textarea = elementsWith(tree, 'className').find(n => n.props.className === 'mw-reason')
+  textarea.props.onChange({ target: { value: 'needs approval' } })
+  tree = p.draw()
+  const confirmBtn = elementsWith(elementsWith(tree, 'data-mw-move-menu')[0], 'className')
+    .find(n => n.props.className === 'mw-button mw-button-primary')
+  confirmBtn.props.onClick()
+  await settleBulk()
+
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].url, 'api/mywork/v1/board/moves')
+  assert.equal(posts[0].body.operationId, 'batch-1')
+  assert.deepEqual(posts[0].body.intents.map(i => [i.operationId, i.taskId, i.toState, i.reason]), [
+    ['batch-1:0', 'P-1', 'blocked', 'needs approval'],
+    ['batch-1:1', 'R-1', 'blocked', 'needs approval'],
+  ])
+
+  tree = p.draw()
+  const report = elementsWith(tree, 'data-mw-bulk-report')[0]
+  assert.equal(report.props['data-mw-bulk-report'], 'partial')
+  assert.deepEqual(
+    elementsWith(report, 'data-mw-bulk-outcome').map(n => n.props['data-mw-bulk-outcome']),
+    ['succeeded', 'refused'],
+  )
+  const assertive = elementsWith(tree, 'aria-live').find(n => n.props['aria-live'] === 'assertive')
+  assert.match(textOf(assertive), /1 moved.*1 refused/)
+
+  // Retry preserves exact batchOperationId and participant taskIds.
+  const retryBtn = elementsWith(report, 'className').find(n => n.props.className === 'mw-button mw-button-primary')
+  retryBtn.props.onClick()
+  await settleBulk()
+
+  assert.equal(posts.length, 2)
+  assert.equal(posts[1].body.operationId, 'batch-1')
+  assert.deepEqual(posts[1].body.intents.map(i => [i.operationId, i.taskId]), [
+    ['batch-1:0', 'P-1'],
+    ['batch-1:1', 'R-1'],
+  ])
+
+  tree = p.draw()
+  const doneReport = elementsWith(tree, 'data-mw-bulk-report')[0]
+  assert.equal(doneReport.props['data-mw-bulk-report'], 'done')
+  assert.deepEqual(
+    elementsWith(doneReport, 'data-mw-bulk-outcome').map(n => n.props['data-mw-bulk-outcome']),
+    ['replayed', 'succeeded'],
+  )
+  const polite = elementsWith(tree, 'aria-live').find(n => n.props['aria-live'] === 'polite' && n.props.className === 'mw-visually-hidden')
+  assert.match(textOf(polite), /1 moved, 1 replayed/)
+  p.moves.stop()
+})
+
+test('T12: focus retention falls back deterministically to next sibling when active card is removed', () => {
+  const state = {
+    link: 'live',
+    now: 1,
+    snapshot: snapshotWith([['R-1', 'ready'], ['R-2', 'ready'], ['R-3', 'ready']]),
+  }
+  const p = page(state)
+  const focused = []
+  const fakeCards = idList => idList.map(id => ({
+    getAttribute: attr => (attr === 'data-mw-card' ? id : null),
+    querySelector: () => null,
+    focus: () => focused.push(id),
+  }))
+  const original = globalThis.document
+  globalThis.document = {
+    activeElement: { closest: () => null },
+    body: null,
+    addEventListener() {},
+    removeEventListener() {},
+    querySelectorAll: sel => (sel === '[data-mw-card]' ? fakeCards(['R-1', 'R-3']) : []),
+    querySelector: () => null,
+  }
+  globalThis.document.body = globalThis.document.activeElement
+  try {
+    elementsWith(p.tree, 'data-mw-card').find(c => c.props['data-mw-card'] === 'R-2').props.onFocus()
+    state.snapshot = snapshotWith([['R-1', 'ready'], ['R-3', 'ready']], { boardRevision: 8 })
+    const nextTree = p.redraw()
+    assert.deepEqual(focused, ['R-3'], 'focus moved deterministically to next sibling R-3')
+    assert.equal(elementsWith(nextTree, 'data-mw-card').find(c => c.props['data-mw-card'] === 'R-3').props.tabIndex, 0)
+  } finally {
+    if (original === undefined) delete globalThis.document
+    else globalThis.document = original
+  }
+})
+
+test('T12: Announcer announces selection changes even when feed clock lags behind move env.now()', async () => {
+  let clock = 50_000
+  const env = {
+    post: async () => ({
+      status: 200,
+      body: {
+        ok: true,
+        value: {
+          results: [
+            { ok: true, value: { operationId: 'batch-1:0', command: 'board.rezone', taskId: 'P-1', fromState: 'planned', toState: 'blocked', zone: 'blocked', order: '0', boardRevision: 8, replayed: false } },
+          ],
+        },
+      },
+    }),
+    operationId: () => 'batch-1',
+    now: () => (clock += 100),
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  }
+  const state = {
+    link: 'live',
+    // Feed clock remains frozen at 1_000 while moves.now() advances past 50_000.
+    now: 1_000,
+    snapshot: snapshotWith([['P-1', 'planned'], ['R-1', 'ready']], { moves: WRITABLE_MOVES }),
+  }
+  const p = await writableBoardPage(state, env)
+  let tree = p.draw()
+  elementsWith(tree, 'data-mw-select').find(n => n.props['data-mw-select'] === 'P-1').props.onClick({ shiftKey: false, stopPropagation() {} })
+  tree = p.draw()
+  const bulkBar = elementsWith(tree, 'data-mw-bulk-bar')[0]
+  elementsWith(bulkBar, 'className').find(n => n.props.className === 'mw-button mw-button-primary').props.onClick()
+  tree = p.draw()
+  const sheet = elementsWith(tree, 'data-mw-move-menu')[0]
+  elementsWith(sheet, 'data-mw-target').find(n => n.props['data-mw-target'] === 'blocked').props.onClick()
+  tree = p.draw()
+  elementsWith(tree, 'className').find(n => n.props.className === 'mw-reason').props.onChange({ target: { value: 'hold' } })
+  tree = p.draw()
+  elementsWith(elementsWith(tree, 'data-mw-move-menu')[0], 'className').find(n => n.props.className === 'mw-button mw-button-primary').props.onClick()
+  await settleBulk()
+
+  // After bulk move completes (at ~50_200), selecting R-1 while state.now is still 1_000 must still announce.
+  tree = p.draw()
+  elementsWith(tree, 'data-mw-select').find(n => n.props['data-mw-select'] === 'R-1').props.onClick({ shiftKey: false, stopPropagation() {} })
+  tree = p.draw()
+  const polite = elementsWith(tree, 'aria-live').find(n => n.props['aria-live'] === 'polite' && n.props.className === 'mw-visually-hidden')
+  assert.match(textOf(polite), /2 selected \(Multiple lanes\)/)
+  p.moves.stop()
+})

@@ -50,6 +50,14 @@ export function moveTargets(card: BoardCard, moves: BoardMoves | undefined): rea
 }
 
 /**
+ * Alias of {@link moveTargets} for callers asking for a card's legal drop
+ * targets from the server's `moves` table.
+ * @param card - the card.
+ * @param moves - the snapshot's moves, if the board can write.
+ */
+export const legalDropTargets = moveTargets
+
+/**
  * Whether a card is finished: its lane is `done` or `closed`, where every state
  * is terminal. Said apart from `locked`, because "its run moves it" would be
  * false for a card nothing moves any more.
