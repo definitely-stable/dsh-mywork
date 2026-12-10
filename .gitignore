@@ -7,6 +7,7 @@
 /.dsh/
 /.analysis/
 /.forge/
+/.claude/
 # Archive snapshots of the workspace (e.g. DSH-MyWork.rar, 41 MB) must never be committed.
 /*.rar
 /*.zip
