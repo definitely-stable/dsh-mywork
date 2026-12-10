@@ -2,10 +2,16 @@
 /**
  * Pack the MyWork bundles the way an installed consumer receives them.
  *
- * There are two, because there are two halves (D18): `@dsh-mywork/controller`
- * carries the host composition root, and `@dsh-mywork/web` carries the board
- * panel's browser half together with the profile row that mounts it. Each ships
+ * There are three: `@dsh-mywork/controller` carries the host composition root,
+ * `@dsh-mywork/web` carries the board panel's browser half together with the
+ * profile row that mounts it, and `@dsh-mywork/beads-adapter` carries the
+ * taskgraph row a live deployment mounts so the board has a backend. Each ships
  * its own patch, so a profile installs each as its own tarball.
+ *
+ * The 2026-11-19 live cutover shipped only the first two, so the live board
+ * answered `unavailable`: the taskgraph row a profile could reference had no
+ * publication channel behind it. This third channel exists so that row is
+ * actually receivable — the review lesson F-1 applied to the beads adapter.
  *
  * `pnpm pack` honours the package's `files` allowlist and rewrites workspace
  * protocol ranges, so a tarball is exactly what `dsh plugin add` installs
@@ -35,6 +41,18 @@ const controllerDir = join(repoRoot, 'packages', 'controller')
  * could receive (review A, finding F-1).
  */
 const uiDir = join(repoRoot, 'packages', 'web')
+
+/**
+ * Directory of the beads adapter bundle package.
+ *
+ * It is a bundle of its own: its taskgraph row is what a live deployment mounts
+ * so the board's taskgraph half has a backend, and the row belongs to this
+ * package's own patch, so a consumer installs it exactly like the controller —
+ * as another tarball. Packing it here is what makes that channel real: the
+ * 2026-11-19 live cutover shipped only the controller and web tarballs, so the
+ * live board answered `unavailable` (review lesson F-1 applied to this row).
+ */
+const beadsDir = join(repoRoot, 'packages', 'beads-adapter')
 
 /**
  * The tarball name `pnpm pack` derives from a manifest. pnpm drops the scope:
@@ -118,11 +136,26 @@ export function packUi(options = {}) {
   return packPackage('web', uiDir, options)
 }
 
+/**
+ * Pack `@dsh-mywork/beads-adapter`, the package that owns the taskgraph row a
+ * live deployment mounts.
+ * @param {{ outDir?: string }} [options] - destination; defaults to `.tmp/pack`.
+ * @returns {string} absolute path of the produced tarball.
+ */
+export function packBeads(options = {}) {
+  return packPackage('beads-adapter', beadsDir, options)
+}
+
 const invokedDirectly = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (invokedDirectly) {
-  // Both bundles: the controller owns the host half and the panel's row lives in
-  // the web package's own patch, so a consumer receives two tarballs.
-  for (const [directory, tarball] of [[controllerDir, packController()], [uiDir, packUi()]]) {
+  // All three bundles: the controller owns the host half, the panel's row lives
+  // in the web package's own patch, and the beads adapter owns the taskgraph row
+  // a live deployment mounts, so a consumer receives three tarballs.
+  for (const [directory, tarball] of [
+    [controllerDir, packController()],
+    [uiDir, packUi()],
+    [beadsDir, packBeads()],
+  ]) {
     const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'))
     console.log(`pack: ${manifest.name}@${manifest.version}`)
     console.log(tarball)

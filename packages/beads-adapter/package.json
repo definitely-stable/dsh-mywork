@@ -23,8 +23,14 @@
     "./package.json": "./package.json"
   },
   "files": [
-    "lib"
+    "lib",
+    "cordis.patch.yml"
   ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
   "scripts": {
     "build": "node --max-old-space-size=8192 ../../node_modules/tsdown/dist/run.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json"

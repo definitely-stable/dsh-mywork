@@ -1,0 +1,22 @@
+# The dsh-mywork beads adapter bundle patch: a profile that lists
+# `@dsh-mywork/beads-adapter` in `dsh.profile.bundles` gains this row.
+#
+# The row names the package instead of a path, so the module resolves from the
+# profile's installed copy — the same publication shape as the shipped bundles
+# (docs/user/develop/basic/publish.md). Configure the row from a profile's own
+# `cordis.patch.yml`; a later layer wins per row:
+#
+#   - id: mywork-beads-taskgraph
+#     config:
+#       cwd: 'H:/Repo/DSH-MyWork'
+#       timeoutMs: 60000
+#
+# The row deliberately does not create a workspace, start `bd serve`, or write
+# to the database (ADR023): it registers what it finds, and every operation
+# answers a typed refusal carrying the init command when the workspace is
+# missing. The Beads memory row (`@dsh-mywork/beads-adapter/memory-plugin`)
+# stays opt-in: a profile that wants the memory provider inserts that row in
+# its own patch.
+- insert:
+    - id: mywork-beads-taskgraph
+      name: '@dsh-mywork/beads-adapter/plugin'
